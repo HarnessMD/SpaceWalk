@@ -171,4 +171,18 @@ struct PanelHostTests {
         #expect(host.dragOffset == 40)
         #expect(host.scope == .screen)
     }
+
+    /// God's item 2: the panel gets the task app's visibility. Only a task app known to be in
+    /// front draws the outline.
+    @Test func windowVisibilityFollowsTheTaskScope() async {
+        let host = Self.host()
+        #expect(host.windowVisibility == .frontmost, "no task yet")
+        host.handle(.taskScope(app: "Notes", visibility: .front))
+        #expect(host.windowVisibility == .frontmost)
+        host.handle(.taskScope(app: "Notes", visibility: .covered))
+        #expect(host.windowVisibility == .covered(app: "Notes"))
+        host.handle(.taskScope(app: "Notes", visibility: .unknown))
+        #expect(host.windowVisibility == .covered(app: "Notes"))
+        #expect(!host.windowVisibility.allowsOutline)
+    }
 }

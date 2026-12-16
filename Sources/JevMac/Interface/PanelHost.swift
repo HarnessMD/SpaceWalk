@@ -27,6 +27,12 @@ public final class PanelHost: PanelCommands {
     /// outline. Nil app before a task has started.
     public private(set) var taskApp: String?
     public private(set) var visibility: WindowVisibility = .unknown
+    /// What the panel's "Seeing" row and outline get. Only a task app known to be in front draws
+    /// the outline; covered or unread hides it and names the app. No task yet: nothing to hide.
+    public var windowVisibility: PanelWindowVisibility {
+        guard let taskApp else { return .frontmost }
+        return visibility == .front ? .frontmost : .covered(app: taskApp)
+    }
     /// The agent cursor's last state, so the views map it themselves (acting, showing): the
     /// host never parses its label.
     public private(set) var cursor: AgentCursorState?
@@ -164,6 +170,10 @@ public final class PanelHost: PanelCommands {
                     reason = outcome.result.detail
                     changed = true
                 }
+            case .notice(let sentence):
+                // The loop's sentence when a request ends without being done (TypedSession).
+                // Shown like the last failure; a takeover or stop has already said why.
+                if !interrupted { notice = sentence }
             case .taskScope(let app, let v):
                 taskApp = app; visibility = v
             case .cancelled(let why):

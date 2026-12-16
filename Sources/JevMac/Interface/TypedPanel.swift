@@ -1,0 +1,56 @@
+import Foundation
+import Synchronization
+import JevCore
+
+/// The typed path, assembled (wiring card, item 2; the join agreed with Jim). It builds one
+/// perception for the loop and the runner, the live sink over that perception's element
+/// references, the runner, and the panel's host on top.
+///
+/// The loop's own events (`.executed` for each step, `.notice` when a request ends without being
+/// done) go to the host and to `onEvent` (RunUI). The runner's events reach the host by
+/// themselves, and `onEvent` too. Give the perception no ScreenReader until the frames gate (#54)
+/// is in: no screen frame reaches a model before private windows are caught.
+@MainActor
+public struct TypedPanel {
+    public let host: PanelHost
+    public let session: TypedSession
+    /// The perception the loop and the runner share; the live sink resolves ids through it.
+    public let perception: LiveElements
+
+    /// - Parameters:
+    ///   - inner: runs the steps the runner delegates once they pass the gate: opening an app,
+    ///     menu commands, searches, scrolling.
+    ///   - sink: the event sink. Leave it nil in the app for the live sink, which refuses
+    ///     everything without SPACEWALK_LIVE_INPUT=vm-only. Tests pass a recording sink.
+    public init(perception base: any Perceiving & ElementResolving, decider: any Decider, inner: (any Executing)?,
+                confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false,
+                sink: (any EventSink)? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+        let live = LiveElements(base)
+        // The session is made before the host, and calls in off the main actor.
+        let link = HostLink()
+        let session = TypedSession(perception: live, decider: decider) { event in
+            onEvent(event)
+            Task { @MainActor in link.host?.handle(event) }
+        }
+        let sink = sink ?? live.sink()
+        host = PanelHost(replanner: session) { events in
+            let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer,
+                                      onEvent: { events($0); onEvent($0) })
+            session.attach(runner)
+            return runner
+        }
+        link.host = host
+        self.session = session
+        perception = live
+    }
+}
+
+/// A weak way back to the host: the host holds the session, so the session must not hold it.
+private final class HostLink: Sendable {
+    private struct Weak { weak var host: PanelHost? }
+    private let ref = Mutex(Weak())
+    var host: PanelHost? {
+        get { ref.withLock { $0.host } }
+        set { ref.withLock { $0.host = newValue } }
+    }
+}
