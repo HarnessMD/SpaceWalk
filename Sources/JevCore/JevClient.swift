@@ -84,22 +84,24 @@ public final class JevClient: JevDeciding, Sendable {
     public var baseURL: URL { endpoint.baseURL }
     public var model: String { endpoint.model }
     private let apiKey: String
-    private let session: URLSession
+    private let transport: any HTTPTransport
     private let maxRetryDelayMs: Int
 
     /// `endpoint` defaults to the configured one (`JEV_ENDPOINT`, see `JevEndpoint`); `apiKey`
     /// defaults to that endpoint's credential from the environment or `.env`.
-    public init(endpoint: JevEndpoint? = nil, apiKey: String? = nil, timeout: TimeInterval = 5, maxRetryDelayMs: Int = 2000) throws {
+    public init(
+        endpoint: JevEndpoint? = nil,
+        apiKey: String? = nil,
+        timeout: TimeInterval = 5,
+        maxRetryDelayMs: Int = 2000,
+        transport: (any HTTPTransport)? = nil
+    ) throws {
         let endpoint = try endpoint ?? JevEndpoint.current()
         guard let key = apiKey ?? Env.secret(endpoint.keyName), !key.isEmpty else { throw JevError.missingAPIKey(endpoint.keyName) }
         self.endpoint = endpoint
         self.apiKey = key
         self.maxRetryDelayMs = maxRetryDelayMs
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeout
-        cfg.timeoutIntervalForResource = timeout * 2
-        cfg.httpAdditionalHeaders = ["User-Agent": "jev-cua/0.1"]
-        session = URLSession(configuration: cfg)
+        self.transport = transport ?? URLSessionHTTPTransport(timeout: timeout, userAgent: "jev-cua/0.1")
     }
 
     public func systemOne(state: JSONValue, questions: [String: Question], model: String? = nil) async throws -> JevResponse {
@@ -152,8 +154,7 @@ public final class JevClient: JevDeciding, Sendable {
     public func listModels() async throws -> [ModelCard] {
         var req = URLRequest(url: baseURL.appending(path: "/v1/models"))
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw JevError.transport("no HTTP response") }
+        let (data, http) = try await sendRequest(req)
         guard (200..<300).contains(http.statusCode) else {
             throw JevError.http(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "")
         }
@@ -185,13 +186,23 @@ public final class JevClient: JevDeciding, Sendable {
         req.httpBody = body
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await sendRequest(req)
+    }
+
+    private func sendRequest(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { throw JevError.transport("no HTTP response") }
-            return (data, http)
+            return try await transport.send(req)
         } catch let e as JevError {
             throw e
+        } catch HTTPTransportError.cancelled {
+            throw JevError.cancelled
+        } catch HTTPTransportError.timedOut(let ms) {
+            throw JevError.transport("timed out after \(ms) ms")
+        } catch let e as HTTPTransportError {
+            throw JevError.transport(e.description)
         } catch let e as URLError where e.code == .cancelled {
+            throw JevError.cancelled
+        } catch is CancellationError {
             throw JevError.cancelled
         } catch {
             throw JevError.transport(String(describing: error))
