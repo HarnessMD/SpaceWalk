@@ -157,10 +157,10 @@ public struct CGEventSink: EventSink {
     public typealias Poster = @Sendable (CGEvent, pid_t?) -> Void
     /// Presses an element by id through accessibility (AXPress); true when it did. The app
     /// wires this to the perception layer's element references (jev-cua's `ElementResolving`).
-    public typealias Presser = @Sendable (String) -> Bool
+    public typealias Presser = @Sendable (String) async -> Bool
     /// What is under a screen point, compared with the element id the click is meant for.
     /// The app wires `AXHitTester`; the default knows nothing, so every positional click is refused.
-    public typealias HitTester = @Sendable (ScreenPoint, String) -> HitCheck
+    public typealias HitTester = @Sendable (ScreenPoint, String) async -> HitCheck
     private let targetPid: @Sendable () -> pid_t?
     private let poster: Poster
     private let presser: Presser
@@ -179,12 +179,12 @@ public struct CGEventSink: EventSink {
     /// before posting. AXPress needs no check: it acts on the element itself.
     public func check(_ point: ScreenPoint, isOn elementId: String) async throws {
         guard allowed else { throw LiveInputError.disabled }
-        try checkPoint(point, isOn: elementId)
+        try await checkPoint(point, isOn: elementId)
     }
 
-    func checkPoint(_ p: ScreenPoint, isOn id: String?) throws {
+    func checkPoint(_ p: ScreenPoint, isOn id: String?) async throws {
         guard let id else { throw EventSinkError.wrongElement("I don't know what to click", detail: "a click with no target id") }
-        switch hitTester(p, id) {
+        switch await hitTester(p, id) {
         case .target:
             return
         case .inside(let label, let targetLabel):
@@ -204,11 +204,15 @@ public struct CGEventSink: EventSink {
     }
 
     /// The live sink, wired to the perception layer's element references: AXPress first, and
-    /// the hit test for every positional click. Use this, not the bare init, in the app.
+    /// the hit test for every positional click. Use `LiveElements.sink()` in the app, which
+    /// resolves ids in the snapshot the runner judged.
     public static func live(targetPid: @escaping @Sendable () -> pid_t?,
-                            resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink {
+                            resolve: @escaping @Sendable (String) async -> AXUIElement?) -> CGEventSink {
         CGEventSink(targetPid: targetPid,
-                    presser: { id in resolve(id).map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false },
+                    presser: { id in
+                        guard let el = await resolve(id) else { return false }
+                        return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                    },
                     hitTester: AXHitTester.make(resolve: resolve))
     }
 
@@ -221,14 +225,14 @@ public struct CGEventSink: EventSink {
         if case .press(let id, _) = event {
             // Background mode uses accessibility actions only (Kevin, #16/#22): a posted click
             // goes to whatever window is on top at that point, which may be another app's.
-            if presser(id) { return }
+            if await presser(id) { return }
             throw EventSinkError.backgroundUnavailable("accessibility could not press the target")
         }
         let ev = try CGEventFactory.make(event)
         switch event {
         case .press: return
         case .mouseDown(_, let p, let id):
-            try checkPoint(p, isOn: id)
+            try await checkPoint(p, isOn: id)
             poster(ev, nil)
         case .mouseMove, .mouseUp, .scroll:
             poster(ev, nil)
@@ -261,9 +265,9 @@ public enum HitCheck: Sendable, Equatable {
 /// The live hit test: `AXUIElementCopyElementAtPosition`, then up the parents to the target.
 /// `resolve` maps an element id to the perception layer's element reference.
 public enum AXHitTester {
-    public static func make(resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink.HitTester {
+    public static func make(resolve: @escaping @Sendable (String) async -> AXUIElement?) -> CGEventSink.HitTester {
         { point, id in
-            guard let target = resolve(id) else { return .unknown }
+            guard let target = await resolve(id) else { return .unknown }
             var found: AXUIElement?
             let system = AXUIElementCreateSystemWide()
             guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
