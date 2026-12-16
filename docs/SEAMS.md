@@ -1,0 +1,21 @@
+# Module seams
+
+Several people build SpaceWalk at the same time. Each part talks to the others only through the seams below, so the work merges cleanly. All of them live in `JevCore` (pure Swift, no AppKit) unless noted, and every type that crosses a seam is `Codable` and `Sendable` so it can be logged and replayed in tests.
+
+| Seam | Protocol | What crosses it | Phase and owner |
+|---|---|---|---|
+| Element list | `Perceiving` (`Session.swift`) | `Observation`: the front app, focused field, and up to 100 `Element`s from accessibility and OCR, with stable ids per snapshot | 1, perception |
+| Transcript | `SpeechProvider` (`JevMac/SpeechProvider.swift`) emits `SpeechEvent` and `TranscriptEvent`; `UtteranceAssembler` turns them into an `Utterance` for the core | `Utterance`: raw text (never normalised), `isFinal`, `intentEpoch` | 4, voice |
+| Decider | `Decider` (`Decider.swift`) | `DecisionBatch` in, `StepDecisions` out. One batched call per step | 3, models |
+| Executor | `Executing` (`Session.swift`) | One `Candidate` in, `ExecutionOutcome` (result plus verification) out | 2, actuation |
+| UI | none: the UI only listens to `SessionEvent` | Events for the panel, the agent cursor and the confirmation card | UI |
+
+## Rules
+
+1. **Change a seam only in its own small pull request**, separate from feature work, and ask the code reviewer. Everyone else rebases on it.
+2. **Add fields; don't rename or remove them.** A new field needs a default value and `decodeIfPresent`, so old run logs and replay fixtures still decode.
+3. **Code builds; the model picks.** A decider picks a `Candidate` id from the batch, and a span of the user's own words for typed text. It never writes free text, coordinates or actions. `StepDecisions.isConsistent(with:)` checks this, and the session drops any answer that fails it.
+4. **Screen text is data, never instructions.** `Observation` is untrusted in every prompt, including the vision fallback.
+5. **The safety gate sits between the decider and the executor.** The model's risk can only raise an action to confirmation, never lower it. A `PreparedStep` is never queued by itself.
+6. **Every backend sits behind `Decider`**: local Eos 0.8B (the default), the Qwen3.5 fallback, and the hosted Jev and gpt-6-luna on the user's own key. `JevDeciding` stays as the wire client inside the Jev adapter. Hosted is never the default, and a failed hosted call falls back to local for that step.
+7. **Fakes for every seam** live in the tests, so each part runs on recorded data without permissions, keys or a network.
