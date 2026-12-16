@@ -82,6 +82,7 @@ enum Usage {
                                       the questions and the policy; answers cached in C
       help
 
+    Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are always a dry run, and goals and sessions refuse to start.
     global: --cwd <dir>             run as if started in <dir> (used by scripts/app-run.sh)
             --jev-endpoint E        typesafe (default) or gateway, this run only, over JEV_ENDPOINT
 
