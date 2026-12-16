@@ -2,6 +2,18 @@ import Testing
 @testable import JevMac
 
 struct AgentPanelTests {
+    @Test func coveredWindowUsesItsOwnAppAndHidesTheOutline() {
+        let covered = PanelWindowVisibility.covered(app: "Notes")
+        #expect(covered.label(for: .window) == "Notes")
+        #expect(!covered.allowsOutline)
+        #expect(covered.label(for: .screen) == ViewingScope.screen.rawValue)
+        #expect(PanelWindowVisibility.frontmost.allowsOutline)
+        #expect(PanelWindowVisibility.frontmost.label(for: .window) == "This window")
+        for name in [nil, "?", "  "] {
+            #expect(PanelWindowVisibility.covered(app: name).label(for: .window) == "Behind another window")
+        }
+    }
+
     @Test func freshInstructionsAreAvailableAfterTakeoverAndStop() {
         #expect(PanelActivity.paused(step: "Open").offersNewInstructions)
         #expect(PanelActivity.stopped(count: 1).offersNewInstructions)
