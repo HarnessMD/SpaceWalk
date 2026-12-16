@@ -1,9 +1,11 @@
 # SpaceWalk motion
 
-- Place the panel above the active window, centred at the top. Keep Stop in the top right. Change the scope, text and safety controls immediately. Never animate an approval into the path of a pending click.
-- Draw the violet SpaceWalk pointer in a separate, nonactivating, mouse-transparent overlay. Pass local points from the top left. Move to each new target in 480 ms along a dashed quadratic arc with smoothstep easing (3t² − 2t³). Show a 300 ms expanding ripple only on a reported click. The ring marks the target. Motion is feedback only and never triggers an action.
-- On takeover, supply the last observed position and discard pending movement. Immediately replace the moving layer with an amber ring and a pause label. The panel stays paused until explicit Resume. Stop removes the cursor immediately.
-- During push to talk, ease microphone bars to the latest amplitude over 80 ms (ease out). No idle loop. Expose the microphone state and transcript as text.
-- With Reduce Motion, fade in at the target over 100 ms without travel or ripple and show a static waveform. Keep labels, ring, contrast and timing of safety decisions unchanged. A confirmation uses whole seconds, never an animated progress bar.
+- Anchor the panel to the screen’s top centre for the task. Keep it in place across app switches. Follow header drags and dock left, centre or right. The host moves it clear of an obscured target before any action. Keep Stop at top right and outline the visible scope in violet. Never move an approval under a pending click.
+- Use a nonactivating, click-through cursor surface in local top-left points. Host the optional Clear control in its own small interactive region. The shell keeps the confirmation card nonactivating and routes double Escape even during text editing.
+- Travel along a dashed quadratic arc with smoothstep easing (3t² − 2t³), 600 ms per screen width, minimum 100 ms. The executor waits for arrival and at least 250 ms of visible target ring before acting. If travel must be skipped, show the ring first and keep the dwell. Only a reported click produces the 300 ms ripple. Animation never initiates an action.
+- Sample CursorFlight.position(at:reduceMotion:) at takeover before dropping the flight. Immediately freeze there with the outlined amber ring and pause label. Discard queued actions. Resume only on explicit request. Stop removes the cursor.
+- Show the app, reason, expected duration and takeover instruction in the panel at least one second before any real-pointer event. Announce it to VoiceOver. Outline the real pointer throughout. Any user movement ends borrowing and pauses immediately.
+- While listening, ease microphone bars to the latest amplitude over 80 ms (ease out). No idle loop. Keep the live transcript visible above any reversible step.
+- Reduce Motion fades in at the target over 100 ms without travel or ripple. Keep live levels without interpolation. Preserve the dwell, labels and decision deadlines. The solid panel supports Reduce Transparency.
 
-The shell owns overlay windows, global shortcuts, draft retention, microphone lifetime, cancellation and the actual gate. Render only redacted, trusted display values. Never treat a view disappearing as approval.
+The shell owns windows, shortcuts, microphone lifetime, cancellation and policy enforcement. Display redacted values. A view disappearing never constitutes approval.

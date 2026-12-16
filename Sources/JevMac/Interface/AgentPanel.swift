@@ -1,18 +1,43 @@
 import SwiftUI
 
+public enum PanelDock: Int, CaseIterable { case left, center, right }
+public enum ViewingScope: String, CaseIterable {
+    case screen = "Whole screen", window = "This window", pointer = "Near cursor"
+}
+public enum PanelModel: String {
+    case local = "Eos · On this Mac · Free", jev = "Jev · Your key", luna = "gpt-6-luna · Your key"
+}
+public struct PointerNotice: Equatable {
+    public let text: String
+    public init(app: String, reason: String, seconds: Int) {
+        text = "SpaceWalk is using your pointer. Move the mouse to take it back. \(app) · \(reason) · About \(seconds) s"
+    }
+}
+
 /// The host supplies redacted display text. No screen, audio or input access here.
 @MainActor public protocol PanelCommands {
     func stopAll()
-    func dock(trailing: Bool)
+    func dock(_ position: PanelDock)
+    func drag(horizontalOffset: CGFloat)
+    func setScope(_ scope: ViewingScope)
+    func revokeHostedVision()
     func resume()
     func submit(_ draft: String)
 }
 
 public enum PanelActivity: Equatable {
     case ready
-    case listening(transcript: String, level: Double)
+    case listening(transcript: String, level: Double, step: String? = nil)
     case acting(step: String)
-    case paused(step: String)
+    case paused(step: String, reason: String = "You took over.")
+    case stopped(count: Int)
+
+    var active: Bool {
+        switch self {
+        case .ready, .stopped: false
+        default: true
+        }
+    }
 
     var title: String {
         switch self {
@@ -20,24 +45,36 @@ public enum PanelActivity: Equatable {
         case .listening: "Listening"
         case .acting: "Acting"
         case .paused: "Paused"
+        case .stopped: "Stopped"
         }
     }
 }
 
 public struct AgentPanel: View {
     let activity: PanelActivity
-    let scope: String
-    let model: String
+    let scope: ViewingScope
+    let model: PanelModel
     let completed: [String]
     let fallback: String?
+    let pointer: PointerNotice?
+    let heard: String?
+    let hostedVision: Bool
+    let showHints: Bool
+    let dock: PanelDock
     @State private var escape: ContinuousClock.Instant?
     let commands: any PanelCommands
     @Binding var draft: String
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    public init(activity: PanelActivity, scope: String, draft: Binding<String>, commands: any PanelCommands,
-                model: String = "Eos · On this Mac · Free", completed: [String] = [],
-                fallback: String? = nil) {
+    public init(activity: PanelActivity, scope: ViewingScope, draft: Binding<String>, commands: any PanelCommands,
+                model: PanelModel = .local, completed: [String] = [],
+                fallback: String? = nil, pointer: PointerNotice? = nil, heard: String? = nil,
+                hostedVision: Bool = false, showHints: Bool = true, dock: PanelDock = .center) {
+        self.pointer = pointer
+        self.heard = heard
+        self.hostedVision = hostedVision
+        self.showHints = showHints
+        self.dock = dock
         self.model = model
         self.completed = completed
         self.fallback = fallback
@@ -56,11 +93,16 @@ public struct AgentPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Label("SpaceWalk", systemImage: "cursorarrow.rays").font(.headline)
-                    .gesture(DragGesture(minimumDistance: 20).onEnded {
-                        commands.dock(trailing: $0.translation.width > 0)
-                    })
-                    .accessibilityAction(named: "Dock top left") { commands.dock(trailing: false) }
-                    .accessibilityAction(named: "Dock top right") { commands.dock(trailing: true) }
+                    .gesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        .onChanged { commands.drag(horizontalOffset: $0.translation.width) }
+                        .onEnded {
+                            let delta = $0.translation.width
+                            let shift = abs(delta) < 36 ? 0 : (delta > 0 ? 1 : -1)
+                            commands.dock(PanelDock(rawValue: dock.rawValue + shift) ?? dock)
+                        })
+                    .accessibilityAction(named: "Dock top left") { commands.dock(.left) }
+                    .accessibilityAction(named: "Dock top centre") { commands.dock(.center) }
+                    .accessibilityAction(named: "Dock top right") { commands.dock(.right) }
                 Text(activity.title).bold()
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(paused ? Color.yellow : Color(red: 0.36, green: 0.24, blue: 0.96), in: Capsule())
@@ -70,15 +112,20 @@ public struct AgentPanel: View {
                     Label("Stop", systemImage: "stop.fill").fontWeight(.semibold)
                         .padding(.horizontal, 12).padding(.vertical, 3)
                 }
-                .buttonStyle(.borderedProminent).tint(Color(red: 0.70, green: 0.09, blue: 0.09))
+                .buttonStyle(.borderedProminent).tint(activity.active ? Color(red: 0.70, green: 0.09, blue: 0.09) : Color.gray)
+                .disabled(!activity.active)
                 .accessibilityLabel("Stop all actions")
             }
-            HStack {
-                Label("Seeing: \(scope)", systemImage: "eye")
-                    .padding(6).background(.quaternary, in: Capsule())
-                Spacer()
-                Text(verbatim: model).font(.callout)
+            context
+            if let pointer {
+                Label(pointer.text, systemImage: "cursorarrow")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10).background(.yellow.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+                    .onChange(of: pointer.text, initial: true) {
+                        AccessibilityNotification.Announcement(pointer.text).post()
+                    }
             }
+            if let heard, activity.active { Text("You said “\(heard)”") }
             if let fallback {
                 Label(fallback, systemImage: "exclamationmark.triangle.fill")
                     .padding(8).background(.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
@@ -88,9 +135,10 @@ public struct AgentPanel: View {
                     .font(.callout)
             }
             content.font(.title3).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack {
-                Label("Esc twice to stop", systemImage: "escape")
+            if showHints || paused {
+                Divider()
+                HStack {
+                Text("esc  esc   Stop").accessibilityLabel("Escape twice to stop")
                 Spacer()
                 if paused {
                     Button("Resume", action: commands.resume)
@@ -100,6 +148,7 @@ public struct AgentPanel: View {
                     Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
                 }
             }.foregroundStyle(.secondary)
+            }
         }
         .padding(18).frame(width: 470, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 20))
@@ -116,19 +165,46 @@ public struct AgentPanel: View {
         }
     }
 
+    @ViewBuilder private var context: some View {
+        HStack {
+            Menu {
+                ForEach(ViewingScope.allCases, id: \.self) { choice in
+                    Button(choice.rawValue) { commands.setScope(choice) }
+                }
+            } label: {
+                Label("Seeing: \(scope.rawValue)", systemImage: "eye")
+            }.fixedSize()
+            Spacer()
+            if model == .local {
+                Text(model.rawValue)
+            } else {
+                Label(model.rawValue, systemImage: "cloud.fill")
+                    .padding(6).background(.orange.opacity(0.25), in: Capsule())
+            }
+        }.font(.callout)
+        if hostedVision {
+            HStack {
+                Label("Hosted vision · This session", systemImage: "cloud.fill")
+                Spacer()
+                Button("Revoke", action: commands.revokeHostedVision)
+                    .accessibilityLabel("Revoke hosted vision for this session")
+            }.padding(8).background(.orange.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
     @ViewBuilder private var content: some View {
         switch activity {
         case .ready:
             TextField("Ask SpaceWalk…", text: $draft)
                 .textFieldStyle(.plain).accessibilityLabel("Your request")
                 .onSubmit { if !draft.isEmpty { commands.submit(draft) } }
-        case let .listening(transcript, level):
+        case let .listening(transcript, level, step):
             HStack(spacing: 12) {
                 Image(systemName: "mic.fill").accessibilityLabel("Microphone on")
                 HStack(spacing: 3) {
                     ForEach(0..<9) { index in
                         let sample = [4, 10, 18, 9, 22, 14, 6, 12, 4][index]
-                        Capsule().frame(width: 3, height: 4 + Double(sample) * (reduced ? 0.7 : min(max(level, 0), 1)))
+                        Capsule().frame(width: 3, height: 4 + Double(sample) * min(max(level, 0), 1))
                     }
                 }
                 .foregroundStyle(Color(red: 0.74, green: 0.69, blue: 1))
@@ -136,12 +212,18 @@ public struct AgentPanel: View {
                 .accessibilityHidden(true)
                 Text(verbatim: transcript.isEmpty ? "Speak now…" : transcript)
             }
+            if let step { Label(step, systemImage: "play.fill") }
         case .acting(let step):
             Text(verbatim: step)
-        case .paused(let step):
+        case .stopped(let count):
+            Text("Stopped. \(count) steps done. Nothing else will happen.")
+        case .paused(let step, let reason):
             VStack(alignment: .leading, spacing: 5) {
-                Label(step, systemImage: "pause.fill").foregroundStyle(.yellow)
-                Text("You took over. Choose Resume to continue.").font(.body)
+                Label { Text(verbatim: step) } icon: {
+                    Image(systemName: "pause.fill").foregroundStyle(.black)
+                        .padding(4).background(.yellow, in: Circle())
+                }
+                Text("\(reason) Choose Resume to continue.").font(.body)
             }
         }
     }
@@ -150,7 +232,10 @@ public struct AgentPanel: View {
 #if DEBUG
 struct SampleCommands: PanelCommands {
     func stopAll() {}
-    func dock(trailing: Bool) {}
+    func dock(_ position: PanelDock) {}
+    func drag(horizontalOffset: CGFloat) {}
+    func setScope(_ scope: ViewingScope) {}
+    func revokeHostedVision() {}
     func resume() {}
     func submit(_ draft: String) {}
 }
@@ -158,9 +243,9 @@ struct SampleCommands: PanelCommands {
 struct AgentPanelPreviews: PreviewProvider {
     static var previews: some View {
         VStack {
-            ForEach([PanelActivity.ready, .listening(transcript: "Find the launch notes", level: 0.8),
+            ForEach([PanelActivity.ready, .listening(transcript: "Find the launch notes", level: 0.8, step: "Opening Notes"),
                      .acting(step: "Opening Notes"), .paused(step: "Find the launch notes")], id: \.title) {
-                AgentPanel(activity: $0, scope: "Notes · This window", draft: .constant(""), commands: SampleCommands())
+                AgentPanel(activity: $0, scope: .window, draft: .constant(""), commands: SampleCommands())
             }
         }.padding()
     }
