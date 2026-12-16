@@ -62,7 +62,7 @@ public actor MacPerception: Perceiving, ElementResolving {
             let r = AXWalker.walk(pid: app.pid)
             elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; truncated = r.truncated; newRefs = r.refs
             if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")") {
-                elements = merged.elements; newRefs = merged.refs; lastTextMs = merged.ocrMs
+                elements = merged.elements; withheld = merged.withheld; newRefs = merged.refs; lastTextMs = merged.ocrMs
             }
             lastWalk = (r.nodes, r.elements.count, r.offscreen.count, r.collapsed, r.truncated, r.tookMs)
             log?.log("walk", ["nodes": .number(Double(r.nodes)), "elements": .number(Double(r.elements.count)), "offscreen": .number(Double(r.offscreen.count)),

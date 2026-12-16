@@ -69,15 +69,22 @@ struct RecordedTreeTests {
         #expect(!walk.elements.contains { $0.editable }, "the cap left the field out of the list")
         #expect(walk.shields == [try #require(field.node.frame), try #require(off.node.frame)], "a disabled field still shows what was typed")
         let typed = TextLine(text: "hunter2", confidence: 1, frame: Frame(x: 30, y: 705, width: 50, height: 14))
-        #expect(!ScreenMerger.merge(walk, lines: [typed], display: tree.display).contains { $0.text == "hunter2" })
+        #expect(!ScreenMerger.merge(walk, lines: [typed], display: tree.display).elements.contains { $0.text == "hunter2" })
     }
 
     @Test func aWalkThatWasCutShortTakesNoRecognisedText() {
         var walk = AXWalker.Walk<Int>()
         walk.windowFrame = Frame(x: 0, y: 0, width: 1000, height: 800)
         let line = TextLine(text: "Anything", confidence: 1, frame: Frame(x: 30, y: 405, width: 50, height: 14))
-        #expect(ScreenMerger.merge(walk, lines: [line], display: Self.tree.display).map(\.text) == ["Anything"])
+        #expect(ScreenMerger.merge(walk, lines: [line], display: Self.tree.display).elements.map(\.text) == ["Anything"])
         walk.cutShort = true
-        #expect(ScreenMerger.merge(walk, lines: [line], display: Self.tree.display).isEmpty)
+        #expect(ScreenMerger.merge(walk, lines: [line], display: Self.tree.display).elements.isEmpty)
+    }
+
+    @Test func withheldIdsStayUniqueWhenPixelsAddMore() {
+        let line = TextLine(text: "Delete", confidence: 1, frame: Frame(x: 300, y: 350, width: 50, height: 14))
+        let merged = ScreenMerger.merge(Self.tree.walk(), lines: [line], display: Self.tree.display)
+        #expect(merged.withheld.map(\.id) == ["w01", "w02"])
+        #expect(merged.withheld.map(\.text) == ["Send", "Delete"])
     }
 }

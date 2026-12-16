@@ -31,7 +31,7 @@ public struct ScreenFixture: Sendable {
         let walk = tree.walk(), t0 = Mono.now()
         let lines = ScreenMerger.recognise(image, display: shown, walk: walk, accurate: accurate)
         let ocrMs = (Mono.now() - t0) * 1000
-        return (ScreenMerger.merge(walk, lines: lines ?? [], display: shown), lines, ocrMs)
+        return (ScreenMerger.merge(walk, lines: lines ?? [], display: shown).elements, lines, ocrMs)
     }
 
     /// Judged against every visible static text in the recorded tree: how many the merged list holds,
