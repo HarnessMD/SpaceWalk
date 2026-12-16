@@ -4,7 +4,7 @@ import Testing
 @testable import JevCore
 
 /// A notes app with one button and one field: typing fills the field, the button opens a new note.
-private final class Screen: Perceiving {
+final class TypedScreen: Perceiving {
     struct State { var elements: [Element]; var field = ""; var looks = 0; var ran: [String] = []; var risks: [Bool] = []; var spans: [Range<Int>?] = []; var dead = false }
     let state: Mutex<State>
     init(_ elements: [Element]) { state = Mutex(State(elements: elements)) }
@@ -33,7 +33,7 @@ private final class Screen: Perceiving {
 }
 
 /// Answers each step with the next scripted choice; the last one repeats.
-private final class Script: Decider {
+final class ScriptedDecider: Decider {
     enum Choice { case pick(String, span: String? = nil, risk: RiskLevel = .low), wait, vision, done, notForMe, made(String), fail }
     let name = "script", capabilities = DeciderCapabilities(nativeMultiQuestion: true, acceptsImages: false, hosted: false)
     let left: Mutex<[Choice]>, onDecide: @Sendable () async -> Void
@@ -61,16 +61,16 @@ private final class Script: Decider {
 struct TypedLoopTests {
     static let button = StepCandidatesTests.element("e01", "New Note")
     static let field = StepCandidatesTests.element("e02", "Title", role: "textbox", editable: true)
-    private static func loop(_ screen: Screen, _ script: Script, steps: Int = 12) -> TypedLoop {
+    private static func loop(_ screen: TypedScreen, _ script: ScriptedDecider, steps: Int = 12) -> TypedLoop {
         var limits = TypedLoop.Limits()
         limits.settleMs = 0; limits.waitMs = 0; limits.steps = steps
-        return TypedLoop(perception: screen, decider: script, limits: limits) { c, span, risk, _ in screen.run(c, span, risk) }
+        return TypedLoop(perception: screen, decider: script, limits: limits) { screen.run($0.candidate, $0.span, $0.riskHigh) }
     }
 
     @Test func aTypedRequestRunsToItsEnd() async {
-        let screen = Screen([Self.button]), words = "make a new note and type buy olive oil"
+        let screen = TypedScreen([Self.button]), words = "make a new note and type buy olive oil"
         let span = Spans.extract(from: words).payload.first!
-        let end = await Self.loop(screen, Script([.pick("click_element"), .pick("type_text", span: span.text, risk: .high), .done])).start(words)
+        let end = await Self.loop(screen, ScriptedDecider([.pick("click_element"), .pick("type_text", span: span.text, risk: .high), .done])).start(words)
         #expect(end == .done)
         screen.state.withLock { s in
             #expect(s.ran.count == 2 && s.field == span.text)
@@ -80,48 +80,48 @@ struct TypedLoopTests {
     }
 
     @Test func doneIsNotBelievedWhenNothingChanged() async {
-        #expect(await Self.loop(Screen([Self.button]), Script([.done])).start("make a note") == .unchanged)
-        let dead = Screen([Self.button]); dead.state.withLock { $0.dead = true }
-        #expect(await Self.loop(dead, Script([.pick("click_element"), .done])).start("new note") == .unchanged)
+        #expect(await Self.loop(TypedScreen([Self.button]), ScriptedDecider([.done])).start("make a note") == .unchanged)
+        let dead = TypedScreen([Self.button]); dead.state.withLock { $0.dead = true }
+        #expect(await Self.loop(dead, ScriptedDecider([.pick("click_element"), .done])).start("new note") == .unchanged)
     }
 
     @Test func theSameActionOnTheSameScreenIsNotRepeated() async {
-        let screen = Screen([Self.button]); screen.state.withLock { $0.dead = true }
-        #expect(await Self.loop(screen, Script([.pick("click_element")])).start("new note") == .stuck)
+        let screen = TypedScreen([Self.button]); screen.state.withLock { $0.dead = true }
+        #expect(await Self.loop(screen, ScriptedDecider([.pick("click_element")])).start("new note") == .stuck)
         #expect(screen.state.withLock { $0.ran.count } == 1)
     }
 
     @Test func aFailedOrDeclinedStepEndsTheRequest() async {
-        let screen = Screen([Self.button])
-        let loop = TypedLoop(perception: screen, decider: Script([.pick("click_element")])) { c, span, risk, _ in screen.run(c, span, risk, status: .failed, detail: "You said no.") }
+        let screen = TypedScreen([Self.button])
+        let loop = TypedLoop(perception: screen, decider: ScriptedDecider([.pick("click_element")])) { screen.run($0.candidate, $0.span, $0.riskHigh, status: .failed, detail: "You said no.") }
         #expect(await loop.start("new note") == .failed("You said no."))
         #expect(screen.state.withLock { $0.ran.count } == 1)
     }
 
     @Test func nothingRunsOnAnAnswerThatIsNotFromTheList() async {
-        for choice in [Script.Choice.made("c99"), .pick("click_element", span: "rm -rf"), .fail, .vision, .notForMe, .wait] {
-            let screen = Screen([Self.button, Self.field])
-            let end = await Self.loop(screen, Script([choice])).start("type hello")
+        for choice in [ScriptedDecider.Choice.made("c99"), .pick("click_element", span: "rm -rf"), .fail, .vision, .notForMe, .wait] {
+            let screen = TypedScreen([Self.button, Self.field])
+            let end = await Self.loop(screen, ScriptedDecider([choice])).start("type hello")
             #expect(end != .done && screen.state.withLock { $0.ran.isEmpty })
         }
     }
 
     @Test func itStopsAfterTooManySteps() async {
-        let screen = Screen([Self.button])
-        #expect(await Self.loop(screen, Script([.pick("scroll_down")]), steps: 4).start("scroll down") == .tooManySteps)
+        let screen = TypedScreen([Self.button])
+        #expect(await Self.loop(screen, ScriptedDecider([.pick("scroll_down")]), steps: 4).start("scroll down") == .tooManySteps)
         #expect(screen.state.withLock { $0.ran.count } == 4)
     }
 
     @Test func stopWhileDecidingRunsNothing() async {
-        let screen = Screen([Self.button]), box = Mutex<TypedLoop?>(nil)
-        let loop = Self.loop(screen, Script([.pick("click_element")]) { await box.withLock { $0 }?.stop() })
+        let screen = TypedScreen([Self.button]), box = Mutex<TypedLoop?>(nil)
+        let loop = Self.loop(screen, ScriptedDecider([.pick("click_element")]) { await box.withLock { $0 }?.stop() })
         box.withLock { $0 = loop }
         #expect(await loop.start("new note") == .cancelled)
         #expect(screen.state.withLock { $0.ran.isEmpty })
     }
 
     @Test func resumeRunsTheSameWordsAgain() async {
-        let screen = Screen([Self.button]), loop = Self.loop(screen, Script([.pick("click_element"), .done, .pick("click_element"), .done]))
+        let screen = TypedScreen([Self.button]), loop = Self.loop(screen, ScriptedDecider([.pick("click_element"), .done, .pick("click_element"), .done]))
         #expect(await loop.resume() == .stuck, "nothing to resume")
         #expect(await loop.start("new note") == .done)
         #expect(await loop.resume() == .done)
