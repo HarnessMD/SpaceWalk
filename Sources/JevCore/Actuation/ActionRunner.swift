@@ -179,6 +179,12 @@ public actor ActionRunner {
     private var killSwitch: KillSwitch
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
+    /// What bumped `epoch` last, for the sentence when a step decided before it is refused.
+    private var lastCut: Cut?
+    private enum Cut { case stop, takeover, failure }
+    /// Requests in progress (`taskStarted` minus `taskEnded`). While one is open the user's input
+    /// counts as a takeover even with nothing queued: the loop may be deciding (Kevin, issue #57).
+    private var openTasks = 0
     private var lastPoint: ScreenPoint?
     /// Why a step was cut off: Stop (or the kill switch) or the user's own input.
     private var cutBefore: String { state == .stopped ? Self.stoppedBefore : Self.tookOverBefore }
@@ -238,6 +244,32 @@ public actor ActionRunner {
     /// `enqueue`: a step decided before a stop is then refused even if the user has resumed since.
     public var mark: Int { epoch }
 
+    /// A request starts. Until `taskEnded`, the user's input is judged by the takeover rule even
+    /// while the loop is still deciding, so a step decided meanwhile is refused (its mark is out of
+    /// date). The app in front now is the one the user means, unless a step has pinned one already.
+    public func taskStarted() async {
+        openTasks += 1
+        guard pinnedApp == nil else { return }
+        targetApp = nil   // unknown until read: any click, key or scroll counts meanwhile
+        let o = await perception.observe()
+        if pinnedApp == nil { targetApp = o.app.pid }
+    }
+
+    /// The request has ended: done, failed, stopped or replaced by a fresh one.
+    public func taskEnded() { openTasks = max(0, openTasks - 1) }
+
+    /// Why `enqueue` refused steps: paused, stopped, or decided before a takeover or stop that the
+    /// user has resumed from since.
+    public var refusal: String {
+        if state == .paused { return Self.isPaused }
+        if state == .stopped { return Self.wasStopped }
+        switch lastCut {
+        case .stop: return Self.stoppedBefore
+        case .takeover: return Self.tookOverBefore
+        case .failure, nil: return Self.couldNotFinish
+        }
+    }
+
     /// Adds steps. Refused while paused or stopped, and when `mark` is out of date: steps decided
     /// before a takeover are stale.
     @discardableResult
@@ -257,7 +289,7 @@ public actor ActionRunner {
             let outcome = await perform(step)
             results.append((step, outcome))
             switch outcome {
-            case .failed: cancelAll()
+            case .failed: cancelAll(); lastCut = .failure
             case .declined, .refused:
                 // "Press Enter 3 times": after a No, the candidate's other steps do not ask again.
                 if let id = step.origin?.id { queue.removeAll { $0.origin?.id == id } }
@@ -753,9 +785,10 @@ public actor ActionRunner {
             showing = false; showingFrame = nil
             cursor(AgentCursorState(.idle, at: lastPoint))
         }
-        guard state == .running || !queue.isEmpty else { return }
+        guard state == .running || !queue.isEmpty || openTasks > 0 else { return }
         if o.kind == .appActivated, now() < ownActivationUntil { return }
-        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) {
+        // Drive mode: during a request any input of the user's cancels, as with the pointer borrowed.
+        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed || (allowPointer && openTasks > 0)) {
             takeOver(reason: nil, taskAppInFront: !(o.kind == .appActivated && o.targetPid != targetApp))
         }
     }
@@ -766,6 +799,7 @@ public actor ActionRunner {
     private func takeOver(reason: String?, taskAppInFront: Bool) {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
+        lastCut = .takeover
         state = .paused
         note(.tookOver(dropped: dropped))
         // The ring and its Clear square mark where SpaceWalk stopped. Over another app's window
@@ -778,6 +812,7 @@ public actor ActionRunner {
     /// The kill switch or the Stop button: cancel everything and stop the task.
     public func stop() {
         let dropped = cancelAll()
+        lastCut = .stop
         state = .stopped
         beginTask()
         note(.stopped(dropped: dropped))
@@ -849,7 +884,7 @@ public struct GatedExecutor: Executing {
         let steps = Self.steps(for: candidate, span: span(candidate),
                                decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh)
         guard await runner.enqueue(steps, since: mark) else {
-            return out(.failed, await runner.state == .paused ? ActionRunner.isPaused : ActionRunner.wasStopped)
+            return out(.failed, await runner.refusal)
         }
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.

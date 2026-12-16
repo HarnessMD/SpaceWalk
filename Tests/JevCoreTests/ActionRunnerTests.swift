@@ -103,6 +103,66 @@ struct ActionRunnerTests {
         #expect(await r.state == .paused)
     }
 
+    // MARK: Issue #57. Takeover counts while the loop is deciding (nothing queued yet).
+
+    @Test func aKeyInTheTaskAppWhileTheLoopDecidesIsATakeover() async {
+        let sink = RecordingEventSink()
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.taskStarted()
+        let mark = await r.mark
+        await r.observe(InputObservation(.keyDown, key: .character("x"), targetPid: 1))
+        #expect(await r.state == .paused)
+        #expect(events.all.contains(.cancelled(reason: ActionRunner.pausedByYou)))
+        #expect(await r.enqueue([.init(.click(elementId: "e02"))], since: mark) == false)
+        await r.resume()
+        #expect(await r.enqueue([.init(.click(elementId: "e02"))], since: mark) == false, "decided before the takeover: refused even after Resume")
+        #expect(await r.refusal == ActionRunner.tookOverBefore)
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func backgroundModeWhileDecidingIgnoresMovesAndOtherApps() async {
+        let r = Self.runner(RecordingEventSink(), pointer: false)
+        await r.taskStarted()
+        await r.observe(InputObservation(.mouseMove, targetPid: 1))
+        await r.observe(InputObservation(.mouseDown, targetPid: 2))
+        await r.observe(InputObservation(.keyDown, key: .character("x"), targetPid: 2))
+        #expect(await r.state == .ready)
+        await r.observe(InputObservation(.scroll, targetPid: 1))
+        #expect(await r.state == .paused, "a scroll aimed at the task app counts")
+    }
+
+    @Test func anUnknownTargetWhileDecidingCounts() async {
+        let r = Self.runner(RecordingEventSink(), pointer: false)
+        await r.taskStarted()
+        await r.observe(InputObservation(.mouseDown))
+        #expect(await r.state == .paused)
+    }
+
+    @Test func driveModeWhileDecidingCountsAnyInput() async {
+        let r = Self.runner(RecordingEventSink(), pointer: true)
+        await r.taskStarted()
+        await r.observe(InputObservation(.mouseMove, targetPid: 2))
+        #expect(await r.state == .paused)
+    }
+
+    @Test func afterTheRequestEndsIdleInputIsNotATakeover() async {
+        let r = Self.runner(RecordingEventSink(), pointer: true)
+        await r.taskStarted()
+        await r.taskEnded()
+        await r.observe(Self.userClick)
+        #expect(await r.state == .ready)
+    }
+
+    @Test func aStepDecidedBeforeAStopSaysYouStoppedIt() async {
+        let r = Self.runner(RecordingEventSink())
+        let mark = await r.mark
+        await r.stop()
+        await r.resume()
+        #expect(await r.enqueue([.init(.click(elementId: "e02"))], since: mark) == false)
+        #expect(await r.refusal == ActionRunner.stoppedBefore)
+    }
+
     @Test func aStepCutOffByStopSaysYouStoppedSpaceWalk() async {
         // Pam: after Stop the panel must not say "You took over".
         let sink = RecordingEventSink()
