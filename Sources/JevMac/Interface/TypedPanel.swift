@@ -35,6 +35,7 @@ public struct TypedPanel {
         let sink = sink ?? live.sink()
         host = PanelHost(replanner: session) { events in
             let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer,
+                                      ownPid: ProcessInfo.processInfo.processIdentifier,
                                       onEvent: { events($0); onEvent($0) })
             session.attach(runner)
             return runner

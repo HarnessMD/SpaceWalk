@@ -164,6 +164,39 @@ struct ActionRunnerTests {
         #expect(await r.state == .paused)
     }
 
+    // MARK: God's --panel card, item 4. Input to SpaceWalk's own panel is not a takeover.
+
+    static func driveRunner(own: Int32) -> ActionRunner {
+        ActionRunner(sink: RecordingEventSink(), perception: ScreenFake(notesScreen), allowPointer: true, ownPid: own, sleep: { _ in })
+    }
+
+    @Test func driveModeIgnoresClicksAndKeysOnOurOwnPanel() async {
+        let r = Self.driveRunner(own: 99)
+        await r.taskStarted()
+        await r.observe(InputObservation(.mouseDown, targetPid: 99, location: ScreenPoint(x: 5, y: 5)))
+        await r.observe(InputObservation(.mouseUp, targetPid: 99))
+        await r.observe(InputObservation(.keyDown, key: .character("b"), targetPid: 99))
+        await r.observe(InputObservation(.scroll, targetPid: 99))
+        #expect(await r.state == .ready, "typing the next instruction or pressing a panel button")
+        await r.observe(InputObservation(.mouseDown, targetPid: 2))
+        #expect(await r.state == .paused, "a click anywhere else still is a takeover")
+    }
+
+    @Test func escTwiceOnOurPanelStillStops() async {
+        let r = Self.driveRunner(own: 99)
+        await r.taskStarted()
+        await r.observe(InputObservation(.keyDown, key: .named(.escape), targetPid: 99))
+        await r.observe(InputObservation(.keyDown, key: .named(.escape), targetPid: 99))
+        #expect(await r.state == .stopped)
+    }
+
+    @Test func anUnknownTargetStillCountsWithOurPidSet() async {
+        let r = Self.driveRunner(own: 99)
+        await r.taskStarted()
+        await r.observe(InputObservation(.mouseDown))
+        #expect(await r.state == .paused)
+    }
+
     @Test func afterTheRequestEndsIdleInputIsNotATakeover() async {
         let r = Self.runner(RecordingEventSink(), pointer: true)
         await r.taskStarted()
