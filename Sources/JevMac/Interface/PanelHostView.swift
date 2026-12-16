@@ -47,6 +47,7 @@ public struct PanelHostView: View {
                    model: settings?.panelModel ?? .local,
                    windowVisibility: host.windowVisibility, notice: host.notice,
                    fallback: settings?.fallbackNotice,
+                   heard: startup?.activeVoiceHold == nil ? host.request : nil,
                    dock: host.dock,
                    shortcut: startup?.shortcut ?? .defaultShortcut)
     }

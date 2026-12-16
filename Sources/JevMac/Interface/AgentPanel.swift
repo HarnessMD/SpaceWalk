@@ -47,6 +47,8 @@ public struct PointerNotice: Equatable {
 
 public enum PanelActivity: Equatable {
     case ready
+    /// A request was taken, and the next step isn't known yet.
+    case thinking
     case listening(transcript: String, level: Double, step: String? = nil)
     case showing(target: String)
     case acting(step: String)
@@ -70,6 +72,7 @@ public enum PanelActivity: Equatable {
     var title: String {
         switch self {
         case .ready: "Ready"
+        case .thinking: "Thinking"
         case .listening: "Listening"
         case .showing: "Showing"
         case .acting: "Acting"
@@ -253,6 +256,10 @@ public struct AgentPanel: View {
         }
     }
 
+    private func send() {
+        if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { commands.submit(draft) }
+    }
+
     private func submitNewTask() {
         guard activity.offersNewInstructions, editingInstructions,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -302,9 +309,19 @@ public struct AgentPanel: View {
     @ViewBuilder private var content: some View {
         switch activity {
         case .ready:
-            TextField("Ask SpaceWalk…", text: $draft)
-                .textFieldStyle(.plain).accessibilityLabel("Your request")
-                .onSubmit { if !draft.isEmpty { commands.submit(draft) } }
+            HStack(spacing: 10) {
+                TextField("Ask SpaceWalk…", text: $draft)
+                    .textFieldStyle(.plain).accessibilityLabel("Your request")
+                    .onSubmit(send)
+                Button("Send", action: send)
+                    .buttonStyle(.borderedProminent).font(.body)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        case .thinking:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("Thinking…")
+            }
         case let .listening(transcript, level, step):
             HStack(spacing: 12) {
                 Image(systemName: "mic.fill").accessibilityLabel("Microphone on")

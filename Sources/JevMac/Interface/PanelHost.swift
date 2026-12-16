@@ -16,6 +16,8 @@ import enum JevCore.WindowVisibility
 public final class PanelHost: PanelCommands {
     /// What the panel shows: ready, acting, paused (with the reason) or stopped.
     public private(set) var activity: PanelActivity = .ready
+    /// The words of the last request, so the panel can show what it took.
+    public private(set) var request: String?
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
     /// The takeover notice while the user has taken over ("You took over.", or the app-switch
@@ -53,6 +55,8 @@ public final class PanelHost: PanelCommands {
     @ObservationIgnored private var step: String?
     @ObservationIgnored private var reason: String?
     @ObservationIgnored private var done = 0
+    /// Requests taken and not yet ended. Between steps the panel says Thinking, not Ready.
+    @ObservationIgnored private var open = 0
     /// A takeover or a stop was heard and nothing has started since: the Paused reason or the
     /// Stopped line already says what happened, so the cut-off step's outcome is no notice (Pam).
     @ObservationIgnored private var interrupted = false
@@ -93,6 +97,7 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             guard take() else { return }
             defer { lock?.release(.panel) }
+            begin(); defer { end() }
             await runner.resume()
             reason = nil; notice = nil; interrupted = false
             await sync()
@@ -109,6 +114,8 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             guard take() else { return }
             defer { lock?.release(.panel) }
+            request = text; notice = nil
+            begin(); defer { end() }
             await runner.resume()
             await runner.beginTask()
             reason = nil; step = nil; done = 0; notice = nil; interrupted = false
@@ -117,6 +124,13 @@ public final class PanelHost: PanelCommands {
             await replanner.replan(text)
             await runner.taskEnded()
         }
+    }
+
+    /// Said at once, before anything that can wait: the user sees that the request was taken.
+    private func begin() { open += 1; activity = .thinking }
+    private func end() {
+        open -= 1
+        if open == 0, activity == .thinking { activity = .ready }
     }
 
     /// The mouse corner while voice is paused (#69): stop the task if a request is open or the
@@ -162,7 +176,7 @@ public final class PanelHost: PanelCommands {
         case .ready, .running:
             takenOver = nil
             switch activity {
-            case .paused, .stopped: activity = .ready
+            case .paused, .stopped: activity = open > 0 ? .thinking : .ready
             default: break
             }
         }
@@ -193,7 +207,7 @@ public final class PanelHost: PanelCommands {
                     if runState == .ready || runState == .running { activity = .showing(target: step ?? "") }
                 case .idle, .hidden:
                     switch activity {
-                    case .acting, .showing: activity = .ready
+                    case .acting, .showing: activity = open > 0 ? .thinking : .ready
                     default: break
                     }
                 default: break
