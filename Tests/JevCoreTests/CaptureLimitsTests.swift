@@ -55,4 +55,22 @@ struct CaptureLimitsTests {
         #expect(b.check(windows: [Self.notes, Self.vault], excluded: [2]) == .keep)
         #expect(b.check(windows: [Self.vault, Self.secretTab], excluded: [2]) == .drop(exclude: [2, 3]), "windows already covered stay covered")
     }
+
+    @Test func anExcludedAppCoversTheWindowsItOpensLater() {
+        let b = Blackout(), popup = WindowInfo(id: 9, bundleId: "com.1password.1password", title: nil, pid: 40)
+        #expect(b.check(windows: [Self.notes, popup], excluded: [], excludedApps: [40]) == .keep)
+        #expect(b.check(windows: [Self.notes, popup], excluded: [], excludedApps: [41]) == .drop(exclude: [9]), "started again: another process")
+    }
+
+    @Test func aFrameIsDroppedWhenTheWindowCameAndWentBeforeItArrived() {
+        var w = BlackoutWatch()
+        #expect(w.allows(frameAt: 10))
+        w.saw(at: 10)                                    // closed before the next look at 10.15
+        #expect(!w.allows(frameAt: 9.9), "taken just before the sighting")
+        #expect(!w.allows(frameAt: 10.1))
+        #expect(!w.allows(frameAt: 10 + BlackoutWatch.interval), "it may have been open until the next look")
+        #expect(w.allows(frameAt: 10 + BlackoutWatch.margin + 0.01))
+        w.saw(at: 8)
+        #expect(!w.allows(frameAt: 10.1), "an older sighting does not shorten it")
+    }
 }
