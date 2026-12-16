@@ -1,0 +1,229 @@
+import Foundation
+import JevCore
+import os
+
+/// Feeds a recognizer into a CommandSession (plan Phase 3, section 9.5). Utterance boundaries
+/// are decided by `UtteranceAssembler`; this class owns the tasks, the audio-level hint, and
+/// pause. Text the session did not consume by a boundary is dropped: it was judged incomplete
+/// or not a command, and the user stopped talking.
+public final class VoiceLoop: @unchecked Sendable {
+    public struct Status: Sendable, Equatable {
+        public var listening = false
+        public var utteranceId = ""
+        public var text = ""
+        public var isFinal = false
+        public var micLoud = false
+        /// Smoothed microphone RMS (0...~0.5), for level meters.
+        public var level: Float = 0
+        /// Hold-to-talk is on: `listening` is true only while the key is held.
+        public var holdToTalk = false
+    }
+
+    private let provider: any SpeechProvider
+    private let audio: AudioInput
+    private let session: CommandSession
+    private let onStatus: @Sendable (Status) -> Void
+    public let loudThreshold: Float
+    public let tickMs: Int
+
+    private struct State {
+        var status = Status()
+        var assembler: UtteranceAssembler
+        var paused = false
+        var holdToTalk = false
+        /// The hold key came up: new words are ignored, and the utterance closes once the session
+        /// has finished deciding and acting on it.
+        var released = false
+        /// Words the recognizer had not finalized when a hold was released. Its segment can span
+        /// the release, so it may send them again (alone, or ahead of the next hold's words); they
+        /// were already acted on, so only what follows them counts.
+        var carryOver: String?
+        var tasks: [Task<Void, Never>] = []
+        var lastLevelPublish: TimeInterval = 0
+        /// Room noise floor: follows the level down quickly and up slowly, so "loud" means louder
+        /// than the room, not louder than a fixed number.
+        var noiseFloor: Float = 0.005
+    }
+    private let state: OSAllocatedUnfairLock<State>
+
+    public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
+                utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in }) {
+        self.provider = provider; self.audio = audio; self.session = session
+        self.loudThreshold = loudThreshold; self.tickMs = tickMs
+        self.onStatus = onStatus
+        self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
+    }
+
+    public var status: Status { state.withLockUnchecked { $0.status } }
+    public var isPaused: Bool { state.withLockUnchecked { $0.paused } }
+    public var isHoldToTalk: Bool { state.withLockUnchecked { $0.holdToTalk } }
+
+    public func start() async throws {
+        try await provider.start()
+        let t1 = Task { [weak self] in
+            guard let self else { return }
+            for await ev in self.provider.events { await self.handle(ev) }
+        }
+        let t2 = Task { [weak self] in
+            guard let self else { return }
+            for await l in self.audio.levels { await self.handle(level: l) }
+        }
+        let t3 = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(self.tickMs))
+                await self.tick()
+            }
+        }
+        state.withLockUnchecked { $0.tasks = [t1, t2, t3]; $0.status.listening = true }
+        publish()
+    }
+
+    public func stop() async {
+        let tasks = state.withLockUnchecked { s -> [Task<Void, Never>] in let t = s.tasks; s.tasks = []; s.status.listening = false; return t }
+        tasks.forEach { $0.cancel() }
+        await provider.stop()
+        publish()
+    }
+
+    /// Pause: audio still flows to the recognizer (keeps its clock), but revisions are not
+    /// forwarded and in-flight work is cancelled. Resume starts a fresh utterance.
+    public func setPaused(_ paused: Bool) async {
+        let changed = state.withLockUnchecked { s -> Bool in
+            guard s.paused != paused else { return false }
+            s.paused = paused; s.status.listening = !paused
+            return true
+        }
+        guard changed else { return }
+        if paused { await session.cancelAll(reason: "paused") }
+        await boundary(reason: paused ? "paused" : "resumed")
+    }
+
+    // MARK: Hold-to-talk (review 2026-09-28, item 3c)
+
+    /// Switches between always listening and hold-to-talk. Hold-to-talk starts closed: nothing is
+    /// heard, decided, or sent to Jev until the key is held (for meetings, demos, narration).
+    public func setHoldToTalk(_ on: Bool) async {
+        let changed = state.withLockUnchecked { s -> Bool in
+            guard s.holdToTalk != on else { return false }
+            s.holdToTalk = on; s.status.holdToTalk = on; s.released = false; s.carryOver = nil
+            return true
+        }
+        guard changed else { return }
+        await setPaused(on)
+        publish()
+    }
+
+    /// The hold key went down: listen, starting a fresh utterance.
+    public func holdBegan() async {
+        let opened = state.withLockUnchecked { s -> Bool in
+            guard s.holdToTalk, s.paused else { return false }
+            s.paused = false; s.released = false; s.status.listening = true
+            return true
+        }
+        guard opened else { return }
+        await boundary(reason: "hold")
+    }
+
+    /// The hold key came up: what was said is complete, so release is the end-of-speech signal
+    /// and no silence window applies. The recognizer's last words trail the voice by a few
+    /// hundred ms, so they get `drainMs` to arrive; then the utterance goes to the session as
+    /// final and the gate closes without cancelling anything the session is doing.
+    public func holdEnded(drainMs: Int = 350) async {
+        guard state.withLockUnchecked({ $0.holdToTalk && !$0.paused }) else { return }
+        await provider.commitSegment()
+        try? await Task.sleep(for: .milliseconds(drainMs))
+        let final: TranscriptRevision? = state.withLockUnchecked { s in
+            guard s.holdToTalk, !s.paused else { return nil }
+            s.paused = true; s.released = true; s.status.listening = false
+            s.carryOver = s.assembler.volatile.isEmpty ? nil : s.assembler.volatile
+            return s.assembler.releaseFinal(at: Mono.now())
+        }
+        publish()
+        if let final { await session.handleTranscript(final) }
+    }
+
+    // MARK: Events
+
+    private func handle(_ ev: SpeechEvent) async {
+        guard case .transcript(let t) = ev else { return }
+        let rev: TranscriptRevision? = state.withLockUnchecked { s in
+            guard !s.paused else { return nil }
+            var text = t.segmentText
+            if let prev = s.carryOver {
+                if let tail = Transcript.stripConsumed(raw: text, consumedPrefix: prev) { text = tail } else { s.carryOver = nil }
+                if t.isFinal { s.carryOver = nil }   // that segment is done; the next one is new speech
+                if text.isEmpty { return nil }
+            }
+            let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
+            s.status.text = s.assembler.text; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
+            return r
+        }
+        publish()
+        if let rev { await session.handleTranscript(rev) }
+    }
+
+    private func handle(level: AudioLevel) async {
+        let (loud, changed) = state.withLockUnchecked { s -> (Bool, Bool) in
+            let f = s.noiseFloor
+            s.noiseFloor = level.rms < f ? f + (level.rms - f) * 0.2 : f + (level.rms - f) * 0.004
+            let loud = level.rms >= max(loudThreshold, s.noiseFloor * 3)
+            if loud { s.assembler.noteLoud(at: level.at) }
+            let was = s.status.micLoud; s.status.micLoud = loud
+            // Fast attack, slow release, so the meter follows syllables without flicker.
+            s.status.level = level.rms > s.status.level ? level.rms : s.status.level * 0.8 + level.rms * 0.2
+            let due = level.at - s.lastLevelPublish >= 0.05
+            if due || was != loud { s.lastLevelPublish = level.at }
+            return (loud, was != loud || due)
+        }
+        if loud { await session.noteAudio(loudAt: level.at) }
+        if changed { publish() }
+    }
+
+    private func tick() async {
+        let now = Mono.now()
+        // A released hold: let the session finish, then close the utterance.
+        if state.withLockUnchecked({ $0.released }) {
+            await session.tick()
+            if await session.isIdle {
+                state.withLockUnchecked { $0.released = false }
+                await boundary(reason: "released")
+            }
+            return
+        }
+        // A finalized, briefly quiet utterance becomes a final revision (see UtteranceAssembler).
+        let final: TranscriptRevision? = state.withLockUnchecked { s in
+            guard !s.paused, let f = s.assembler.pendingFinal(now: now) else { return nil }
+            s.status.isFinal = true
+            return f
+        }
+        if let final { publish(); await session.handleTranscript(final) }
+        await session.tick()
+        let (close, hasText, allFinal, quiet) = state.withLockUnchecked { s in
+            (s.assembler.shouldClose(now: now), !s.assembler.text.isEmpty, s.assembler.allFinal, s.assembler.quietMs(now: now))
+        }
+        guard hasText else { return }
+        if close { await boundary(reason: "silence"); return }
+        // A tail the recognizer has not finalized after the gap: ask it to (bounded; a no-op
+        // for providers that finalize on their own). Never close an utterance around a volatile
+        // tail, or its finalized copy would arrive as a new utterance and fire again.
+        guard allFinal else {
+            if quiet >= Double(state.withLockUnchecked { $0.assembler.gapMs }) { await provider.commitSegment() }
+            return
+        }
+        let idle = await session.isIdle
+        let consumed = await session.isConsumedEntirely
+        if idle && consumed { await boundary(reason: "consumed") }
+    }
+
+    private func boundary(reason: String) async {
+        let hadText = state.withLockUnchecked { s -> Bool in
+            let t = s.assembler.close()
+            s.status.text = ""; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
+            return !t.isEmpty
+        }
+        if hadText || reason == "paused" { await session.endUtterance(reason: reason) }
+        publish()
+    }
+
+    private func publish() { onStatus(state.withLockUnchecked { $0.status }) }
+}

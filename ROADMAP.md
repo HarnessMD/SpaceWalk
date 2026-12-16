@@ -1,6 +1,6 @@
 # Roadmap
 
-_Planned. The build starts when the go-ahead is given; details may change._
+_Phase 0 is in progress. Details may change._
 
 Order: 0 → 1 → 2 → 3, then 4 and 5 in parallel, then 6 and 7. Each phase has a test it must pass before the next one starts. The effort is a rough estimate of about 40 agent-days in all.
 

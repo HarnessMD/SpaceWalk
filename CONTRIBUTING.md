@@ -11,7 +11,14 @@ This app is designed to control a Mac's mouse and keyboard. **Run development bu
 - Not ready to code? Ideas, test results and data help just as much. Use the issue templates.
 
 ## Development setup
-_To be written in phase 0, when the code lands: building with Xcode, running the tests, and setting up the VM._
+You need a Mac with Apple silicon, macOS 26, and either Xcode 26 or the Command Line Tools (`xcode-select --install`). There are no third-party packages.
+
+```bash
+scripts/build.sh   # build
+scripts/test.sh    # run the unit tests: no permissions, keys or network needed
+```
+
+The tests are safe on any Mac. Running the app itself is not: use a VM or a spare Mac. The VM guide is still to be written, and is a good first issue.
 
 ## Pull requests
 - Keep them small and about one thing. Link the issue.

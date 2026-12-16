@@ -20,3 +20,4 @@ _Public log of what was decided and found. Times are UTC. Every figure marked "e
 
 ### 2026-12-16 · The name
 - The project is called **SpaceWalk**: one public, MIT-licensed repo, open to contributors from day one.
+- Phase 0: the repo is seeded with jev-cua's Swift code. Its 135 unit tests pass on an 8 GB M1 Mac with macOS 26.0.1, without changes to the tests.
