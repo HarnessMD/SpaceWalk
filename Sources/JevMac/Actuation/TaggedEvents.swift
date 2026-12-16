@@ -133,8 +133,10 @@ public enum CGEventFactory {
         return up
     }
 
-    /// What the input monitor reports for an event it saw.
-    public static func observation(_ event: CGEvent, type: CGEventType) -> InputObservation {
+    /// What the input monitor reports for an event it saw. The target app is the event's own
+    /// target pid when the system set it; for keys and modifiers it falls back to the frontmost
+    /// app, where they go. Unknown stays nil, which the runner treats as a takeover.
+    public static func observation(_ event: CGEvent, type: CGEventType, frontmostPid: Int32? = nil) -> InputObservation {
         let kind: InputObservation.Kind
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged: kind = .mouseMove
@@ -147,7 +149,11 @@ public enum CGEventFactory {
         default: kind = .other
         }
         let key = (kind == .keyDown || kind == .keyUp) ? self.key(for: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))) : nil
-        return InputObservation(kind, key: key, modifiers: modifiers(event.flags), isOurs: SpaceWalkEvent.isOurs(event))
+        let raw = Int32(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
+        let keyish = kind == .keyDown || kind == .keyUp || kind == .flagsChanged
+        let target: Int32? = raw > 0 ? raw : (keyish ? frontmostPid : nil)
+        return InputObservation(kind, key: key, modifiers: modifiers(event.flags), isOurs: SpaceWalkEvent.isOurs(event),
+                                targetPid: target)
     }
 }
 

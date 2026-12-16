@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import JevCore
@@ -9,6 +10,7 @@ public final class InputMonitor: @unchecked Sendable {
     public typealias Handler = @Sendable (InputObservation) -> Void
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var activation: NSObjectProtocol?
     private let handler: Handler
 
     public init(handler: @escaping Handler) { self.handler = handler }
@@ -36,13 +38,22 @@ public final class InputMonitor: @unchecked Sendable {
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        // An app coming to the front (Cmd-Tab, a Dock click) is reported too: if it is the
+        // agent's target app, the user's next keys go there (god's takeover rule).
+        let handler = self.handler
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            handler(InputObservation(.appActivated, targetPid: app?.processIdentifier))
+        }
         return true
     }
 
     public func stop() {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil; source = nil
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        tap = nil; source = nil; activation = nil
     }
 
     private func receive(_ type: CGEventType, _ event: CGEvent) {
@@ -51,7 +62,7 @@ public final class InputMonitor: @unchecked Sendable {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
-        handler(CGEventFactory.observation(event, type: type))
+        handler(CGEventFactory.observation(event, type: type, frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier))
     }
 
     deinit { stop() }

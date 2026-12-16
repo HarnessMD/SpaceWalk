@@ -49,7 +49,8 @@ struct TaggedEventTests {
         let ev = try CGEventFactory.make(.keyDown(.named(.delete), modifiers: [.command, .shift]))
         #expect(ev.getIntegerValueField(.keyboardEventKeycode) == 51)
         #expect(ev.flags.contains(.maskCommand) && ev.flags.contains(.maskShift) && !ev.flags.contains(.maskAlternate))
-        let o = CGEventFactory.observation(ev, type: .keyDown)
+        let o = CGEventFactory.observation(ev, type: .keyDown, frontmostPid: 77)
+        #expect(o.targetPid == 77, "a key goes to the frontmost app")
         #expect(o.key == .named(.delete) && o.modifiers == [.command, .shift] && o.isOurs)
     }
 
