@@ -290,13 +290,21 @@ import Testing
             preparedAt: 100.0
         )
 
-        // Happy path
+        // Happy path (shared pure `PreparedStep.check(fresh:...)` and `PreparedStepValidator`)
+        #expect(prepared.check(
+            fresh: baseObs, currentIntentEpoch: 2, userTookOver: false,
+            priorActionWorkedP: 0.90, now: 100.40
+        ) == nil)
         #expect(PreparedStepValidator.validate(
             prepared, freshObservation: baseObs, currentIntentEpoch: 2, userTookOver: false,
             priorActionWorkedP: 0.90, now: 100.40
         ) == .valid)
 
         // 1. Takeover & epoch change
+        #expect(prepared.check(
+            fresh: baseObs, currentIntentEpoch: 2, userTookOver: true,
+            priorActionWorkedP: 0.90, now: 100.40
+        ) == .userTookOver)
         #expect(PreparedStepValidator.validate(
             prepared, freshObservation: baseObs, currentIntentEpoch: 2, userTookOver: true,
             priorActionWorkedP: 0.90, now: 100.40

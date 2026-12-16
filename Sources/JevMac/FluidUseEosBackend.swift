@@ -33,7 +33,11 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         Decision2ModelStore.installedDirectory(for: model, cacheDirectory: modelsRootDirectory)
     }
 
-    /// Explicitly downloads and checksums the pinned Core ML snapshot into `modelsRootDirectory`.
+    /// Explicitly downloads and SHA-256 verifies the pinned Core ML snapshot into `modelsRootDirectory`.
+    ///
+    /// - Important: Must be called **only** from a consented onboarding step (or explicit user-initiated
+    ///   download in Settings) after verifying disk headroom — never automatically at app launch and
+    ///   never implicitly from `answer(...)`.
     public static func ensureWeightsDownloaded(
         model: Decision2Model = .eos,
         modelsRootDirectory: URL,

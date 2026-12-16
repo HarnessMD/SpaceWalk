@@ -86,6 +86,9 @@ public enum Decision2ModelStore {
 
     /// Ensure the snapshot exists in the cache directory and return its directory. Files are checksummed once per
     /// pinned revision; later launches only check that they are present.
+    ///
+    /// - Important: Must be called only from a consented onboarding step or explicit user action — never
+    ///   automatically at app launch.
     public static func ensure(
         _ model: Decision2Model = .kai, cacheDirectory: URL? = nil, progress: Progress? = nil
     ) async throws -> URL {
