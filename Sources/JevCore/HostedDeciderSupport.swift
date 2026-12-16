@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Shared infrastructure for the Phase 3 swappable hosted Decider requirement
 // (`research/10-build-path.md` §5, items 1-6):
@@ -232,6 +233,7 @@ public struct DeciderAuditEvent: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable, Equatable {
         case backendSwapped = "backend_swapped"
         case keyValidationFailed = "key_validation_failed"
+        case keyRemoved = "key_removed"
         case hostedCallSucceeded = "hosted_call_succeeded"
         case costCapReached = "cost_cap_reached"
         case fallbackToLocal = "fallback_to_local"
@@ -328,7 +330,13 @@ public actor SwappableDecider: Decider {
     public typealias HostedFactory = @Sendable (_ apiKey: String, _ costTracker: HostedCostTracker) throws -> any Decider
 
     public nonisolated let name = "swappable"
-    public nonisolated let capabilities = DeciderCapabilities(nativeMultiQuestion: true, acceptsImages: false, hosted: false)
+    private nonisolated let liveCapabilities: OSAllocatedUnfairLock<DeciderCapabilities>
+
+    /// Reflects the currently active backend's capabilities (`hosted == false` on local Eos,
+    /// `hosted == true` once a hosted backend is active), so consent and masking checks stay accurate.
+    public nonisolated var capabilities: DeciderCapabilities {
+        liveCapabilities.withLock { $0 }
+    }
 
     private let localDefault: any Decider
     private let hostedFactories: [DeciderBackendID: HostedFactory]
@@ -361,6 +369,7 @@ public actor SwappableDecider: Decider {
         // Always starts local: no hidden default to a hosted model.
         self.activeBackend = .eos
         self.activeHostedDecider = nil
+        self.liveCapabilities = OSAllocatedUnfairLock(initialState: localDefault.capabilities)
     }
 
     /// Validates a candidate key with the selected hosted provider without saving or activating.
@@ -372,10 +381,13 @@ public actor SwappableDecider: Decider {
     }
 
     /// Switches back to the local default (`eos-0.8b`) for the next step, no restart.
+    /// Preserves every saved Keychain key (human decision SWL-21); use `removeKey(_:)` to delete one.
     public func useLocal() async {
         let prev = activeBackend
         activeBackend = .eos
         activeHostedDecider = nil
+        let localCaps = localDefault.capabilities
+        liveCapabilities.withLock { $0 = localCaps }
         lastFallbackNotice = nil
         await auditLog.record(
             DeciderAuditEvent(
@@ -387,6 +399,30 @@ public actor SwappableDecider: Decider {
                 reason: "switched from \(prev.rawValue) to local \(localDefault.name)"
             )
         )
+    }
+
+    /// Deletes only `backend`'s saved credential from Keychain and records the removal in the
+    /// audit log (without the key). Refuses while `backend` is active — callers switch to Eos
+    /// via `useLocal()` first (matching `DecisionSettings` PR #33 / SWL-21).
+    public func removeKey(_ backend: DeciderBackendID) async -> Bool {
+        guard backend.isHosted else { return false }
+        guard activeBackend != backend else { return false }
+        do {
+            try await credentials.delete(for: backend)
+        } catch {
+            return false
+        }
+        await auditLog.record(
+            DeciderAuditEvent(
+                timestamp: Mono.now(),
+                kind: .keyRemoved,
+                requestedBackend: backend.rawValue,
+                actualBackend: activeBackend.rawValue,
+                fellBack: false,
+                reason: "removed saved key for \(backend.rawValue)"
+            )
+        )
+        return true
     }
 
     /// Activates a hosted backend (`jev` or `gpt-6-luna`) for the next step with no restart.
@@ -468,6 +504,8 @@ public actor SwappableDecider: Decider {
         let prev = activeBackend
         activeBackend = backend
         activeHostedDecider = built
+        let hostedCaps = built.capabilities
+        liveCapabilities.withLock { $0 = hostedCaps }
         lastFallbackNotice = nil
         let snap = await costTracker.snapshot()
         await auditLog.record(

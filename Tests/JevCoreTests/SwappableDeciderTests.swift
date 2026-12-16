@@ -271,6 +271,64 @@ import Testing
         #expect(await tracker.canSpend() == true)
         #expect(await tracker.snapshot().dailySpendUSD == 0)
     }
+
+    @Test func capabilitiesReflectActiveBackendForConsentAndMaskingChecks() async {
+        let local = StubDecider(name: "eos-0.8b", hosted: false) { Self.step(for: $0, backend: "eos-0.8b") }
+        let creds = InMemoryCredentialStore(initial: [.jev: "valid-key"])
+        let router = SwappableDecider(
+            localDefault: local,
+            hostedFactories: [
+                .jev: { _, _ in StubDecider(name: "jev", hosted: true) { Self.step(for: $0, backend: "jev") } },
+            ],
+            credentials: creds
+        )
+
+        #expect(router.capabilities.hosted == false, "starts on local Eos")
+
+        #expect(await router.switchToHosted(.jev) == true)
+        #expect(router.capabilities.hosted == true, "must report hosted=true while Jev is active")
+
+        await router.useLocal()
+        #expect(router.capabilities.hosted == false, "must return to hosted=false after switching back to Eos")
+    }
+
+    @Test func switchingToEosKeepsSavedKeysAndRemoveKeyDeletesInactiveKeyOnly() async throws {
+        let local = StubDecider(name: "eos-0.8b", hosted: false) { Self.step(for: $0, backend: "eos-0.8b") }
+        let creds = InMemoryCredentialStore(initial: [.jev: "secret-jev-1", .gpt6Luna: "secret-luna-2"])
+        let audit = RecordingDeciderAuditLog()
+        let router = SwappableDecider(
+            localDefault: local,
+            hostedFactories: [
+                .jev: { _, _ in StubDecider(name: "jev", hosted: true) { Self.step(for: $0, backend: "jev") } },
+                .gpt6Luna: { _, _ in StubDecider(name: "gpt-6-luna", hosted: true) { Self.step(for: $0, backend: "gpt-6-luna") } },
+            ],
+            credentials: creds,
+            auditLog: audit
+        )
+
+        // Activate Jev: refusing removeKey while active preserves the key.
+        #expect(await router.switchToHosted(.jev) == true)
+        #expect(await router.removeKey(.jev) == false, "must refuse removing the active backend's key")
+        #expect(await router.removeKey(.eos) == false)
+        #expect(try await creds.load(for: .jev) == "secret-jev-1")
+
+        // Switch to Eos: every saved key stays intact (human decision SWL-21).
+        await router.useLocal()
+        #expect(try await creds.load(for: .jev) == "secret-jev-1")
+        #expect(try await creds.load(for: .gpt6Luna) == "secret-luna-2")
+
+        // Now remove only Jev's key: deletes Jev, keeps gpt-6-luna, and audits without the key.
+        #expect(await router.removeKey(.jev) == true)
+        #expect(try await creds.load(for: .jev) == nil)
+        #expect(try await creds.load(for: .gpt6Luna) == "secret-luna-2")
+        #expect(await router.switchToHosted(.jev, newKey: nil) == false, "removed key cannot be reused")
+
+        let events = await audit.events
+        #expect(events.contains { $0.kind == .keyRemoved && $0.requestedBackend == "jev" })
+        let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+        #expect(!encoded.contains("secret-jev-1"))
+        #expect(!encoded.contains("secret-luna-2"))
+    }
 }
 
 private final class MutableDateBox: @unchecked Sendable {

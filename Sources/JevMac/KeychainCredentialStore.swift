@@ -9,9 +9,29 @@ import Security
 /// never logged or written to disk outside the system Keychain.
 public struct KeychainCredentialStore: CredentialStoring, Sendable {
     public let service: String
+    /// Set `true` on signed app builds to use the Data Protection Keychain
+    /// (`kSecUseDataProtectionKeychain`), where `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
+    /// is enforced natively. Unsigned CLI builds omit it to avoid `-34018` missing-entitlement errors.
+    public let useDataProtectionKeychain: Bool
 
-    public init(service: String = "io.github.harnessmd.spacewalk.decider-keys") {
+    public init(
+        service: String = "io.github.harnessmd.spacewalk.decider-keys",
+        useDataProtectionKeychain: Bool = false
+    ) {
         self.service = service
+        self.useDataProtectionKeychain = useDataProtectionKeychain
+    }
+
+    private func baseQuery(for backend: DeciderBackendID) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: backend.rawValue,
+        ]
+        if useDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
+        return query
     }
 
     public func save(key: String, for backend: DeciderBackendID) async throws {
@@ -19,11 +39,7 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
         guard !trimmed.isEmpty else { throw CredentialStoreError.emptyKey }
         let data = Data(trimmed.utf8)
 
-        let baseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: backend.rawValue,
-        ]
+        let baseQuery = self.baseQuery(for: backend)
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -47,13 +63,9 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
     }
 
     public func load(for backend: DeciderBackendID) async throws -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: backend.rawValue,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = baseQuery(for: backend)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
@@ -64,11 +76,7 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
     }
 
     public func delete(for backend: DeciderBackendID) async throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: backend.rawValue,
-        ]
+        let query = baseQuery(for: backend)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw CredentialStoreError.storageFailure(status: status, message: "SecItemDelete failed")
@@ -76,13 +84,9 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
     }
 
     public func hasKey(for backend: DeciderBackendID) async -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: backend.rawValue,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = baseQuery(for: backend)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 }
