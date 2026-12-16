@@ -31,10 +31,14 @@ public final class RecordedAudioSource: AudioBufferSource, @unchecked Sendable {
         var running = false
         var stopped = false
         var finished = false
+        var peakRMS: Float = 0
         var task: Task<Void, Never>?
         var waiters: [CheckedContinuation<Void, Never>] = []
     }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    /// Highest unmuted RMS level observed across all delivered PCM buffers so far.
+    public var peakRMS: Float { state.withLockUnchecked { $0.peakRMS } }
 
     public var muted: Bool {
         get { mutedFlag.withLock { $0 } }
@@ -67,6 +71,7 @@ public final class RecordedAudioSource: AudioBufferSource, @unchecked Sendable {
             s.running = true
             s.stopped = false
             s.finished = false
+            s.peakRMS = 0
             return false
         }
         guard !alreadyRunning else { return }
@@ -159,7 +164,11 @@ public final class RecordedAudioSource: AudioBufferSource, @unchecked Sendable {
             levelCont.yield(AudioLevel(at: ts, rms: 0))
             return
         }
-        levelCont.yield(AudioLevel(at: ts, rms: AudioInput.rms(buffer)))
+        let rms = AudioInput.rms(buffer)
+        state.withLockUnchecked { s in
+            if rms > s.peakRMS { s.peakRMS = rms }
+        }
+        levelCont.yield(AudioLevel(at: ts, rms: rms))
         onBuffer(buffer, AVAudioTime(sampleTime: samplePos, atRate: sampleRate))
     }
 

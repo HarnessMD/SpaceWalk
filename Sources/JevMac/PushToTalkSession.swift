@@ -31,10 +31,13 @@ public final class PushToTalkSession: Sendable {
     ///
     /// Never opens a microphone and never sleeps on arbitrary wall-clock heuristics: opens the
     /// PTT gate, starts recognition, streams the fixture until EOF + trailing silence, finalizes
-    /// the recognizer, drains every transcript event, and closes the hold.
+    /// the recognizer, drains every transcript event, and closes the hold. If the recording's
+    /// peak RMS stays below `minSpeechRMS`, recognizer silence hallucinations (for example
+    /// `DictationTranscriber` emitting a phantom word on all-zero buffers) are suppressed.
     public func runRecordedHold(
         audio: RecordedAudioSource,
-        commitBeforeStop: Bool = false
+        commitBeforeStop: Bool = false,
+        minSpeechRMS: Float = 0.001
     ) async throws -> VoiceTranscript? {
         await pipeline.pressBegan(at: Mono.now())
         do {
@@ -49,7 +52,9 @@ public final class PushToTalkSession: Sendable {
         let consumer = Task {
             for await ev in events {
                 if case .transcript(let t) = ev {
-                    await pipe.ingest(segmentText: t.segmentText, isFinal: t.isFinal, at: t.at)
+                    if minSpeechRMS <= 0 || audio.peakRMS >= minSpeechRMS {
+                        await pipe.ingest(segmentText: t.segmentText, isFinal: t.isFinal, at: t.at)
+                    }
                 }
             }
         }
@@ -71,6 +76,7 @@ public final class PushToTalkSession: Sendable {
         module: SpeechTranscriberProvider.Module = .dictation,
         allowModelDownload: Bool = false,
         trailingSilenceSeconds: Double = 0.6,
+        minSpeechRMS: Float = 0.001,
         onRevision: @escaping PushToTalkPipeline.RevisionHandler = { _ in },
         onEndUtterance: @escaping PushToTalkPipeline.UtteranceEndHandler = { _, _ in }
     ) async throws -> VoiceTranscript? {
@@ -82,6 +88,6 @@ public final class PushToTalkSession: Sendable {
             allowModelDownload: allowModelDownload
         )
         let session = PushToTalkSession(provider: provider, onRevision: onRevision, onEndUtterance: onEndUtterance)
-        return try await session.runRecordedHold(audio: audio)
+        return try await session.runRecordedHold(audio: audio, minSpeechRMS: minSpeechRMS)
     }
 }
