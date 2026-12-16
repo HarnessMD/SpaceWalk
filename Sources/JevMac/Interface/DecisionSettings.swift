@@ -5,6 +5,20 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
     case jev = "Jev"
     case luna = "gpt-6-luna"
 
+    /// Match Decider.name from JevCore. Display labels are not backend identifiers.
+    public var deciderName: String {
+        switch self {
+        case .eos: "eos-0.8b"
+        case .jev: "jev"
+        case .luna: "gpt-6-luna"
+        }
+    }
+
+    public init?(deciderName: String) {
+        guard let choice = Self.allCases.first(where: { $0.deciderName == deciderName }) else { return nil }
+        self = choice
+    }
+
     var provider: String {
         switch self {
         case .eos: "Local"
@@ -26,13 +40,23 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
     var cost: String {
         switch self {
         case .eos: "On this Mac · Free"
-        case .jev: "Hosted · About $0.011 per active hour"
-        case .luna: "Hosted · About $0.027 per active hour"
+        case .jev: "Hosted · Estimated $0.011 per active hour"
+        case .luna: "Hosted · Estimated $0.027 per active hour"
         }
     }
 
     func canApply(key: String, cents: Int) -> Bool {
         self == .eos || (cents > 0 && !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+}
+
+/// No credential is kept in view state for identifying an outstanding check.
+struct KeyCheck: Equatable {
+    let id = UUID()
+    let choice: DecisionChoice
+
+    func isCurrent(_ current: KeyCheck?, selected: DecisionChoice) -> Bool {
+        self == current && choice == selected
     }
 }
 
@@ -61,6 +85,8 @@ public struct DecisionSettings: View {
         return reuse || selected.canApply(key: key, cents: cap)
     }
     @State private var saving = false
+    @State private var check: KeyCheck?
+    @State private var testTask: Task<Void, Never>?
     @State private var message = ""
     private let commands: any DecisionSettingsCommands
 
@@ -104,7 +130,12 @@ public struct DecisionSettings: View {
                     .accessibilityAddTraits(selected == choice ? .isSelected : [])
                 }
             }
-            .onChange(of: selected) { key = ""; replacing = false; message = "" }
+            .onChange(of: selected) {
+                cancelTest()
+                key = ""
+                replacing = false
+                message = ""
+            }
             if selected != active { Text("Not switched yet. \(active.rawValue) still decides.") }
             Label(selected.cost, systemImage: selected == .eos ? "desktopcomputer" : "cloud")
                 .font(.headline)
@@ -120,12 +151,12 @@ public struct DecisionSettings: View {
                 Button(saving ? "Waiting…" : selected == .eos ? (active == .eos ? "In use" : "Use Eos") : "Review hosted use") {
                     save()
                 }
-                .disabled(!valid)
+                .disabled(!valid || check != nil)
             }
         }
         .disabled(saving)
-        .onChange(of: key) { if !saving { message = "" } }
-        .onDisappear { key = "" }
+        .onChange(of: key) { if !saving { cancelTest(); message = "" } }
+        .onDisappear { cancelTest(); key = "" }
         .fixedSize(horizontal: false, vertical: true)
         .padding(24).frame(width: 500, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 18))
@@ -145,15 +176,8 @@ public struct DecisionSettings: View {
                     .textFieldStyle(.plain)
                     .padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityLabel("\(selected.provider) key")
-                Button("Test") {
-                    saving = true
-                    Task {
-                        let valid = await commands.test(selected, key: key)
-                        message = valid ? "Key verified." : "Unable to verify the key. Check the key and connection. Nothing saved."
-                        saving = false
-                    }
-                }
-                .disabled(!selected.canApply(key: key, cents: 1))
+                Button(check == nil ? "Test" : "Testing…", action: testKey)
+                    .disabled(check != nil || !selected.canApply(key: key, cents: 1))
                 .accessibilityLabel("Test key with \(selected.provider)")
             }
         }
@@ -175,8 +199,29 @@ public struct DecisionSettings: View {
         }
     }
 
+    private func cancelTest() {
+        check = nil
+        testTask?.cancel()
+        testTask = nil
+    }
+
+    private func testKey() {
+        guard check == nil, !saving, selected.canApply(key: key, cents: 1) else { return }
+        let request = KeyCheck(choice: selected)
+        check = request
+        message = ""
+        testTask = Task { [key] in
+            guard !Task.isCancelled, request.isCurrent(check, selected: selected) else { return }
+            let verified = await commands.test(request.choice, key: key)
+            guard !Task.isCancelled, request.isCurrent(check, selected: selected), self.key == key else { return }
+            message = verified ? "Key verified." : "Unable to verify the key. Check the key and connection. Nothing saved."
+            check = nil
+            testTask = nil
+        }
+    }
+
     private func save() {
-        guard !saving, valid else { return }
+        guard !saving, check == nil, valid else { return }
         saving = true
         let choice = selected
         let secret = choice == .eos || reuse ? nil : key

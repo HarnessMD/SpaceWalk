@@ -26,3 +26,28 @@ struct DollarCapTests {
         }
     }
 }
+
+struct ProviderSelectionTests {
+    @Test func backendNamesAreStableAndUnknownNamesDoNotSelectAProvider() {
+        #expect(DecisionChoice(deciderName: "eos-0.8b") == .eos)
+        #expect(DecisionChoice(deciderName: "jev") == .jev)
+        #expect(DecisionChoice(deciderName: "gpt-6-luna") == .luna)
+        #expect(DecisionChoice(deciderName: "other") == nil)
+        for choice in DecisionChoice.allCases {
+            #expect(DecisionChoice(deciderName: choice.deciderName) == choice)
+        }
+    }
+
+    @Test func oldKeyCheckCannotPublishAfterSwitchOrRetry() {
+        let original = KeyCheck(choice: .jev)
+        #expect(original.isCurrent(original, selected: .jev))
+        #expect(!original.isCurrent(original, selected: .luna))
+        #expect(!original.isCurrent(nil, selected: .jev))
+        #expect(!original.isCurrent(KeyCheck(choice: .jev), selected: .jev))
+    }
+
+    @Test func hostedCostsAreEstimates() {
+        #expect(DecisionChoice.jev.cost.contains("Estimated"))
+        #expect(DecisionChoice.luna.cost.contains("Estimated"))
+    }
+}
