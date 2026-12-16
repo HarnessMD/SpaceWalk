@@ -62,6 +62,10 @@ public enum MouseButton: String, Codable, Sendable { case left, right }
 /// The lowest level the agent speaks: one synthetic input event. An `EventSink` turns each into a
 /// real event (JevMac, CGEvent, tagged as ours) or records it (tests). Nothing in JevCore posts.
 public enum InputEvent: Codable, Sendable, Equatable {
+    /// A click that never touches the user's pointer: the sink presses the element through
+    /// accessibility, else posts the click to the app's process. It throws
+    /// `EventSinkError.backgroundUnavailable` when it can do neither.
+    case press(elementId: String, at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
     case mouseDown(MouseButton, at: ScreenPoint)
     case mouseUp(MouseButton, at: ScreenPoint)
@@ -81,15 +85,24 @@ public protocol EventSink: Sendable {
     func post(_ event: InputEvent) async throws
 }
 
+public enum EventSinkError: Error, Equatable {
+    /// A background click (`press`) is not possible here; only the real pointer could do it.
+    case backgroundUnavailable(String)
+}
+
 /// A sink that keeps every event in order. For tests, and for dry runs.
 public actor RecordingEventSink: EventSink {
     public private(set) var events: [InputEvent] = []
+    /// Whether `press` works. Tests turn it off to reach the real-pointer fallback.
+    public private(set) var backgroundPress = true
+    public func setBackgroundPress(_ on: Bool) { backgroundPress = on }
     /// Runs before each event is stored. Tests use it to inject a takeover mid-action.
     private var beforePost: (@Sendable (InputEvent) async -> Void)?
     public init() {}
     public func onBeforePost(_ hook: @escaping @Sendable (InputEvent) async -> Void) { beforePost = hook }
     public func post(_ event: InputEvent) async throws {
         if let beforePost { await beforePost(event) }
+        if case .press(let id, _) = event, !backgroundPress { throw EventSinkError.backgroundUnavailable("no background press for \(id)") }
         events.append(event)
     }
 }

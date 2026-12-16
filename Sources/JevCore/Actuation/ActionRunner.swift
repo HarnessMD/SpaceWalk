@@ -1,0 +1,751 @@
+import Foundation
+
+/// Holds the first answer to one confirmation and drops every later one (a late card tap
+/// after the deadline, or a second tap).
+private final class AnswerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: ConfirmationAnswer?
+    private var waiter: CheckedContinuation<ConfirmationAnswer, Never>?
+    func resolve(_ a: ConfirmationAnswer) {
+        lock.lock()
+        guard value == nil else { lock.unlock(); return }
+        value = a
+        let w = waiter; waiter = nil
+        lock.unlock()
+        w?.resume(returning: a)
+    }
+    func wait() async -> ConfirmationAnswer {
+        await withCheckedContinuation { c in
+            lock.lock()
+            if let v = value { lock.unlock(); c.resume(returning: v) } else { waiter = c; lock.unlock() }
+        }
+    }
+}
+
+private func chunks(_ s: String, _ size: Int) -> [String] {
+    var out: [String] = [], current = ""
+    for ch in s { current.append(ch); if current.count >= size { out.append(current); current = "" } }
+    if !current.isEmpty { out.append(current) }
+    return out
+}
+
+/// Turns one gated action into input events, in groups. A group is posted whole: a key down is
+/// always followed by its key up and a mouse down by its mouse up, so a takeover can never leave
+/// a key or button stuck. Between groups the runner checks for a takeover.
+public enum EventPlanner {
+    public static let textChunk = 20
+    public static let scrollStep = 3
+
+    public struct Plan: Sendable, Equatable {
+        public var groups: [[InputEvent]]
+        /// The place the agent acts, for the agent cursor.
+        public var point: ScreenPoint?
+        /// True when the plan moves the user's real pointer (a click goes through the system
+        /// event stream at a screen point).
+        public var movesPointer: Bool
+    }
+
+    /// - Parameters:
+    ///   - lastPoint: where the agent last acted; keys and focused-field typing show the ring
+    ///     there, and a scroll with no element scrolls there.
+    ///   - usePointer: false (the default) clicks in the background with `press`, which never
+    ///     touches the user's pointer. True plans the real-pointer click, Drive mode's fallback.
+    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, usePointer: Bool = false) -> Plan? {
+        func click(_ id: String, _ button: MouseButton, _ p: ScreenPoint) -> [[InputEvent]] {
+            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]]
+                       : [[.press(elementId: id, at: p)]]
+        }
+        switch action {
+        case .click(let id, let button):
+            guard let t = target, button == .left || usePointer else { return nil }
+            let p = ScreenPoint(t.frame)
+            return Plan(groups: click(id, button, p), point: p, movesPointer: usePointer)
+        case .type(let text, let id):
+            var groups: [[InputEvent]] = []
+            var point = lastPoint
+            if let id {
+                guard let t = target else { return nil }
+                let p = ScreenPoint(t.frame)
+                point = p
+                groups = click(id, .left, p)
+            }
+            groups += chunks(text, textChunk).map { [.text($0)] }
+            return Plan(groups: groups, point: point, movesPointer: usePointer && id != nil)
+        case .key(let combo):
+            let m = combo.modifiers.union(held)
+            return Plan(groups: [[.keyDown(combo.key, modifiers: m), .keyUp(combo.key, modifiers: m)]], point: lastPoint, movesPointer: false)
+        case .scroll(let lines, _):
+            guard let at = target.map({ ScreenPoint($0.frame) }) ?? lastPoint, lines != 0 else { return nil }
+            var groups: [[InputEvent]] = []
+            var left = abs(lines)
+            while left > 0 { let s = min(scrollStep, left); groups.append([.scroll(lines: lines < 0 ? -s : s, at: at)]); left -= s }
+            return Plan(groups: groups, point: at, movesPointer: false)
+        case .holdModifiers, .releaseModifiers, .delegate:
+            return Plan(groups: [], point: nil, movesPointer: false)
+        }
+    }
+}
+
+/// Runs agent actions one at a time: gate, then a Yes if the gate asks for one, then the
+/// interruption check, then the events. Any input from the user cancels every queued action and
+/// pauses; the kill switch stops. Neither ever resumes on its own: only `resume()` does.
+///
+/// Seams (docs/SEAMS.md): it reads the screen through `Perceiving`, tells the UI everything
+/// through `SessionEvent`, and is reached from the session through `GatedExecutor: Executing`.
+public actor ActionRunner {
+    public struct Step: Sendable, Equatable {
+        public var action: AgentAction
+        public var modelRiskHigh: Bool
+        /// The candidate this step was built from, when it came through `Executing`.
+        public var origin: Candidate?
+        /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
+        /// that needs a Yes and has no span is refused: its text is not the user's words.
+        public var span: Range<Int>?
+        /// The target element as it was when the step was decided. Element ids are per-walk
+        /// indices, so the fresh element must still have the same role and text.
+        public var decided: Element?
+        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
+                    decided: Element? = nil) {
+            self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
+            self.decided = decided
+        }
+    }
+
+    public enum State: String, Sendable { case ready, running, paused, stopped }
+
+    public enum Outcome: Sendable, Equatable {
+        case done
+        /// The inner executor ran a delegated candidate; its own outcome, verification included.
+        case delegated(ExecutionOutcome)
+        case refused(String)
+        case declined(ConfirmationAnswer)
+        case cancelled(String)
+        case failed(String)
+    }
+
+    /// The runner's own log, in order. Phase 6 writes it to the audit log. Not a seam: the UI
+    /// hears about all of it through `SessionEvent`.
+    public enum Note: Sendable, Equatable {
+        case gate(action: String, verdict: GateVerdict)
+        case asked(action: String, categories: [LockedCategory])
+        case answered(action: String, answer: ConfirmationAnswer)
+        case borrowingPointer(app: String, why: String, expectedMs: Int)
+        case borrowEnded
+        case posted(action: String, events: Int)
+        case tookOver(dropped: Int)
+        case stopped(dropped: Int)
+        case resumed
+        /// What went wrong inside, for the log only: the panel gets a plain sentence (Pam).
+        case failed(action: String, detail: String)
+    }
+
+    /// The UI's motion numbers (Darrell's MOTION.md, Pam's review), which the runner keeps by
+    /// waiting. All are design numbers and can be tuned.
+    public struct Timing: Sendable, Equatable {
+        /// Agent cursor travel time for one screen width, scaled by the distance.
+        public var travelMsPerScreenWidth = 600
+        /// The cursor rests on the target ring at least this long before the action.
+        public var restMs = 250
+        /// The borrowing notice comes at least this long before a real-pointer event.
+        public var borrowNoticeMs = 1000
+        /// The confirmation deadline. The runner owns it: no answer by then is `timedOut`.
+        public var confirmTimeoutMs = 30_000
+        public var screenWidth = 1440.0
+        public init() {}
+
+        public func travelMs(from a: ScreenPoint?, to b: ScreenPoint) -> Int {
+            guard let a, screenWidth > 0 else { return 0 }
+            let d = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
+            return Int((Double(travelMsPerScreenWidth) * min(d / screenWidth, 2)).rounded())
+        }
+    }
+
+    private let sink: any EventSink
+    private let perception: any Perceiving
+    private let confirmer: any Confirmer
+    private let inner: (any Executing)?
+    private let onEvent: @Sendable (SessionEvent) -> Void
+    private let now: @Sendable () -> Double
+    private let sleep: @Sendable (Int) async -> Void
+    public let timing: Timing
+    /// Whether a click may move the user's real pointer. Off by default: the 06 spec makes this
+    /// "Drive" mode opt-in, and the human has not said otherwise for the new plan.
+    public let allowPointer: Bool
+
+    public private(set) var state: State = .ready
+    public private(set) var queue: [Step] = []
+    public private(set) var held: Modifiers = []
+    public private(set) var notes: [Note] = []
+    private var killSwitch: KillSwitch
+    /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
+    private var epoch = 0
+    private var lastPoint: ScreenPoint?
+    /// Why a step was cut off: Stop (or the kill switch) or the user's own input.
+    private var cutBefore: String { state == .stopped ? Self.stoppedBefore : Self.tookOverBefore }
+    private var cutDuring: String { state == .stopped ? Self.stoppedDuring : Self.tookOverDuring }
+    /// False after a cursor state with no position, until one with a position.
+    private var cursorShown = true
+    /// The last step left the cursor `.showing` a target (the Drive-off offer).
+    private var showing = false
+    /// The frame the showing mark points at: a click there by the user clears the mark.
+    private var showingFrame: Frame?
+    /// The app the agent is acting in, from the latest observation: background-mode takeovers
+    /// count only for input that goes to it.
+    private var targetApp: Int32?
+    /// True from the borrowing notice until the real-pointer events are done (Drive mode).
+    private var pointerBorrowed = false
+    /// A delegated step (open an app) brings its app to the front itself: activations until
+    /// this time are ours, not the user's.
+    private var ownActivationUntil: Double = -.infinity
+    /// The task's app, pinned at its first step (Pam's guard). Background mode lets the user
+    /// click into other apps, but observation and keys follow the front app, so a step must
+    /// never act in an app it was not decided for. Moves only when SpaceWalk itself opened or
+    /// activated an app (a delegated step); cleared by `beginTask()`, `resume()` and `stop()`.
+    public private(set) var pinnedApp: AppIdentity?
+    /// After a step that opens an app: the app the pin may move to at the next step. Any other
+    /// app in front then is the user's doing, and a takeover.
+    private var repinTo: (@Sendable (AppIdentity) -> Bool)?
+
+    /// A new user request starts: the next step pins whatever app it finds in front.
+    public func beginTask() { pinnedApp = nil; repinTo = nil }
+    public static let ownActivationGrace = 1.0
+
+    /// - Parameters:
+    ///   - inner: runs `.delegate` steps (open an app, a menu command) after they pass the gate.
+    ///   - onEvent: the UI seam: agent cursor, pointer borrowing, confirmation, cancellations.
+    public init(sink: any EventSink, perception: any Perceiving, confirmer: any Confirmer = DenyingConfirmer(),
+                inner: (any Executing)? = nil, allowPointer: Bool = false, killSwitch: KillSwitch = KillSwitch(),
+                timing: Timing = Timing(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
+                now: @escaping @Sendable () -> Double = { Mono.now() },
+                sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
+        self.sink = sink; self.perception = perception; self.confirmer = confirmer; self.inner = inner
+        self.allowPointer = allowPointer; self.killSwitch = killSwitch; self.timing = timing
+        self.onEvent = onEvent; self.now = now; self.sleep = sleep
+    }
+
+    private func note(_ n: Note) { notes.append(n) }
+    private func cursor(_ s: AgentCursorState) {
+        // Whether the cursor is drawn now: a state with no position (a covered target) hides it.
+        if s.phase != .idle, s.phase != .hidden { cursorShown = s.position != nil }
+        onEvent(.agentCursor(s))
+    }
+
+    // MARK: queue
+
+    /// Adds steps. Refused while paused or stopped: steps decided before a takeover are stale.
+    @discardableResult
+    public func enqueue(_ steps: [Step]) -> Bool {
+        guard state == .ready || state == .running else { return false }
+        queue += steps
+        return true
+    }
+
+    /// Runs queued steps until the queue is empty, or a takeover or stop ends the run.
+    public func run() async -> [(Step, Outcome)] {
+        guard state == .ready else { return [] }
+        var results: [(Step, Outcome)] = []
+        while state == .ready || state == .running, !queue.isEmpty {
+            state = .running
+            let step = queue.removeFirst()
+            let outcome = await perform(step)
+            results.append((step, outcome))
+            switch outcome {
+            case .failed: cancelAll()
+            case .declined, .refused:
+                // "Press Enter 3 times": after a No, the candidate's other steps do not ask again.
+                if let id = step.origin?.id { queue.removeAll { $0.origin?.id == id } }
+            default: break
+            }
+            if case .failed = outcome { break }
+        }
+        if state == .running { state = .ready }
+        // A Drive-off offer leaves the cursor showing the target; otherwise it goes idle.
+        if state == .ready, !showing { cursor(AgentCursorState(.idle, at: lastPoint)) }
+        return results
+    }
+
+    private func perform(_ step: Step) async -> Outcome {
+        let started = epoch
+        showing = false
+        let label = step.action.label
+        let observation = await perception.observe()
+        let target = step.action.elementId.flatMap { observation.element(id: $0) }
+        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
+
+        // 0. The step must act in the task's app, on the element it was decided for.
+        if pinnedApp == nil { pinnedApp = observation.app }
+        if let expected = repinTo {
+            repinTo = nil
+            if expected(observation.app) { pinnedApp = observation.app }
+        }
+        if let pin = pinnedApp, pin.pid != observation.app.pid {
+            let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
+            takeOver(reason: notice, taskAppInFront: false)
+            return .cancelled(notice)
+        }
+        targetApp = observation.app.pid
+        if let d = step.decided, target?.role != d.role || target?.text != d.text {
+            return .refused(Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField)))
+        }
+
+        // 1. The safety decision, on the fresh screen.
+        let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
+        note(.gate(action: label, verdict: verdict))
+        var fresh = observation
+        switch verdict {
+        case .deny(let why): return .refused(why)
+        case .confirm(let findings):
+            // Typed text must be the user's own words, with the span the card underlines.
+            guard let origin = Self.origin(step, app: observation.app.name) else { return .refused(Self.notYourWords) }
+            note(.asked(action: label, categories: findings.map(\.category)))
+            let request = ConfirmationRequest(category: findings[0].category,
+                                              reason: findings.map(\.why).joined(separator: "; "),
+                                              preview: Self.preview(step, target: target, held: held),
+                                              origin: origin, issuedAt: now(), app: observation.app.name,
+                                              actionKind: Self.actionKind(step.action))
+            onEvent(.pendingConfirmation(step.origin))
+            let answer = await ask(request)
+            onEvent(.pendingConfirmation(nil))
+            note(.answered(action: label, answer: answer))
+            guard answer == .yes else { return .declined(answer) }
+            // The screen may have changed while the card was open: the target must still be the same.
+            await perception.invalidate()
+            fresh = await perception.observe()
+            if let id = step.action.elementId {
+                guard let again = fresh.element(id: id), let t = target,
+                      again.role == t.role, again.text == t.text, again.secure == t.secure else {
+                    return epoch == started ? .refused(Self.screenChanged(plain))
+                                            : .cancelled(cutBefore)
+                }
+            }
+            // The Yes answered one request. Judge again on the fresh screen: anything the
+            // person did not see on the card (another app, a new reason) is not approved.
+            let approved = Set(findings.map(\.category))
+            switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh)) {
+            case .deny(let why): return .refused(why)
+            case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
+                return epoch == started ? .refused(Self.changedWhileAnswering)
+                                        : .cancelled(cutBefore)
+            default: break
+            }
+        case .allow: break
+        }
+
+        // 2. The interruption check runs after the safety decision (Freefall B2): a takeover
+        // while the card was open cancels the step even if the answer was Yes.
+        guard epoch == started, state == .running else { return .cancelled(cutBefore) }
+
+        switch step.action {
+        case .holdModifiers(let m): held.formUnion(m); return .done
+        case .releaseModifiers(let m): held.subtract(m); return .done
+        case .delegate(let c):
+            guard let inner else {
+                note(.failed(action: label, detail: "no executor"))
+                return .refused(Self.internalFault)
+            }
+            // A delegated step aimed at an element (a scroll there) waits for the cursor too.
+            if let t = c.targetElementId.flatMap({ fresh.element(id: $0) }) {
+                let to = ScreenPoint(t.frame)
+                let travel = timing.travelMs(from: lastPoint, to: to)
+                lastPoint = to
+                cursor(AgentCursorState(.acting, at: to, travelMs: travel, label: plain))
+                await sleep(travel + timing.restMs)
+                guard epoch == started else { return .cancelled(cutBefore) }
+            }
+            ownActivationUntil = .infinity
+            let out = await inner.execute(c, observation: fresh)
+            ownActivationUntil = now() + Self.ownActivationGrace
+            // SpaceWalk itself opened an app: the pin may follow it, and only to that app.
+            repinTo = Self.openedApp(by: c.action)
+            return .delegated(out)
+        default: break
+        }
+
+        let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
+        let typing: Bool = { if case .type = step.action { return true }; return false }()
+        // Anything aimed at an element waits for the agent cursor to get there first.
+        let aimed = step.action.elementId != nil
+        // First in the background: the user's pointer is never touched.
+        if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
+            switch await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
+            case .outcome(let o): return o
+            case .needsPointer: break
+            }
+        }
+        // The background click was not possible. Only Drive mode may borrow the real pointer.
+        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, usePointer: true),
+              plan.movesPointer else {
+            note(.failed(action: label, detail: "no plan for the target"))
+            return .refused(Self.notFound)
+        }
+        guard allowPointer else {
+            // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
+            cursor(AgentCursorState(.showing, at: plan.point, label: plain))
+            showing = true
+            showingFrame = target2?.frame
+            return .refused(Self.needsDrive)
+        }
+        let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        // The banner ends only if it was shown: a step refused before the borrowing notice
+        // (a covered target) sends no borrow events at all.
+        if pointerBorrowed {
+            pointerBorrowed = false
+            note(.borrowEnded)
+            onEvent(.pointerBorrow(nil))
+        }
+        if case .outcome(let o) = result { return o }
+        note(.failed(action: label, detail: "the pointer click was not sent"))
+        return .failed(Self.couldNotFinish)
+    }
+
+    /// Everything the gate needs, from one observation. The default button, the focused control
+    /// and recognised text are not on `Observation` yet, so they stay nil and the gate asks.
+    static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
+        GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
+                    modelRiskHigh: step.modelRiskHigh, dialogText: dialogText(around: target, in: o), pageHost: o.pageHost)
+    }
+
+    /// The text around a button, for the OK/Continue/Yes rule: the other elements in the
+    /// target's named container, or with none, every static text and heading on screen.
+    static func dialogText(around target: Element?, in o: Observation) -> String? {
+        guard let target else { return nil }
+        let near = o.elements.filter { e in
+            guard e.id != target.id else { return false }
+            if let c = target.container { return e.container == c }
+            return ["text", "statictext", "heading"].contains(e.role.lowercased())
+        }
+        let text = near.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+
+    /// Asks once and waits for the first answer or the deadline, whichever comes first. A later
+    /// answer for the same id is ignored, so a card can never approve a step after it lapsed.
+    private func ask(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
+        let box = AnswerBox()
+        let confirmer = self.confirmer
+        let ms = timing.confirmTimeoutMs
+        let asking = Task { box.resolve(await confirmer.confirm(request)) }
+        let deadline = Task { try? await Task.sleep(for: .milliseconds(ms)); if !Task.isCancelled { box.resolve(.timedOut) } }
+        let answer = await box.wait()
+        asking.cancel(); deadline.cancel()
+        return answer
+    }
+
+    /// The exact text the card shows: what will be typed, the control's label, or the keys.
+    static func preview(_ step: Step, target: Element?, held: Modifiers) -> String {
+        switch step.action {
+        case .type(let text, _): return text
+        case .click(let id, _): return target?.text ?? id
+        case .key(let combo): return KeyCombo(combo.key, combo.modifiers.union(held)).label
+        case .delegate(let c): return c.payload ?? c.action.humanLabel
+        default: return step.action.label
+        }
+    }
+
+    /// Typed text is the user's own words; everything else is something on screen.
+    /// Nil for typed text with no span: it is not the user's words, so there is nothing to ask.
+    static func origin(_ step: Step, app: String) -> ConfirmationRequest.Origin? {
+        switch step.action {
+        case .type(let text, _): return step.span.map { .userWords(text: text, span: $0) }
+        case .delegate(let c) where c.payload != nil: return step.span.map { .userWords(text: c.payload!, span: $0) }
+        default: return .screen(app: app)
+        }
+    }
+
+    /// The app a delegated action brings to the front, if it opens one. Menu commands, scrolls
+    /// and going back keep the pin.
+    static func openedApp(by action: Action) -> (@Sendable (AppIdentity) -> Bool)? {
+        switch action {
+        case .openApp(let id, _): let id = id.lowercased(); return { $0.bundleId.lowercased() == id }
+        case .openSite, .webSearch: return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
+        case .newNote: return { $0.bundleId.lowercased() == "com.apple.notes" }
+        default: return nil
+        }
+    }
+
+    /// "The screen changed before I could click Bold, so nothing was clicked." No element ids.
+    static func screenChanged(_ plain: String?) -> String {
+        guard let plain, let space = plain.firstIndex(of: " ") else {
+            return "The screen changed before I could do that, so nothing was done."
+        }
+        let verb = plain[..<space].lowercased()
+        let done = ["click": "clicked", "type": "typed", "press": "pressed", "scroll": "scrolled",
+                    "open": "opened", "choose": "chosen"][verb] ?? "done"
+        return "The screen changed before I could \(verb)\(plain[space...]), so nothing was \(done)."
+    }
+
+    /// The card's verb, from the action's type only.
+    static func actionKind(_ action: AgentAction) -> ConfirmationActionKind {
+        switch action {
+        case .click: return .click
+        case .type: return .type
+        case .key(let combo) where combo.key == .named(.return) || combo.key == .named(.enter): return .pressReturn
+        case .delegate(let c): return ConfirmationActionKind(c.action)
+        case .key, .scroll, .holdModifiers, .releaseModifiers: return .other
+        }
+    }
+
+    /// After a Yes, the fresh screen raised something the card did not show.
+    public static let changedWhileAnswering = "The screen changed while you were answering, so nothing was done."
+
+    /// Panel sentences for failures inside SpaceWalk (Pam). The details go to the notes only.
+    public static let notFound = "I couldn't find that on screen, so nothing was done."
+    public static let internalFault = "Something went wrong inside SpaceWalk, so nothing was done."
+    public static let couldNotFinish = "I couldn't finish that step, so I stopped."
+
+    public static let notYourWords = "That text isn't from your request, so nothing was typed."
+
+    /// Panel sentences for cancels, pauses and answers (Pam; wireframe 04-stop-and-pause).
+    public static let tookOverBefore = "You took over, so nothing was done."
+    public static let tookOverDuring = "You took over partway through, so the step wasn't finished."
+    /// A step cut off by Stop or the kill switch, not by the user's input (Pam).
+    public static let stoppedBefore = "You stopped SpaceWalk, so nothing was done."
+    public static let stoppedDuring = "You stopped SpaceWalk partway through, so the step wasn't finished."
+    public static let pausedByYou = "You took over."
+    public static let stoppedNotice = "Stopped."
+    public static let isPaused = "SpaceWalk is paused, so nothing was done."
+    public static let wasStopped = "SpaceWalk was stopped, so nothing was done."
+    public static let saidNo = "You said no, so nothing was done."
+    public static let noAnswer = "You didn't answer in time, so nothing was done."
+
+    /// The cursor's label: a verb and the target's visible name ("Click Export", "Type in
+    /// Search"). Never an element id, `Action.summary` or the text being typed.
+    static func plainLabel(_ action: AgentAction, target: Element?, focused: FocusedField?) -> String? {
+        func name(_ e: Element?) -> String? {
+            guard let t = e?.text.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return t
+        }
+        func field() -> String? {
+            name(target) ?? [focused?.label, focused?.placeholder].compactMap { $0 }.first { !$0.isEmpty }
+        }
+        switch action {
+        case .click: return "Click " + (name(target) ?? "the \(target?.role ?? "control")")
+        case .type: return field().map { "Type in \($0)" } ?? "Type"
+        case .key(let combo): return "Press \(macKeyName(combo))"
+        case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
+        case .delegate(let c):
+            switch c.action {
+            case .openApp(_, let app): return "Open \(app)"
+            case .menuItem(_, let path):
+                return "Choose " + (path.components(separatedBy: "›").last?.trimmingCharacters(in: .whitespaces) ?? path)
+            case .clickElement: return "Click " + (name(target) ?? "the control")
+            case .scroll(let d, _): return (d == .up ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
+            case .goBack: return "Go back"
+            default: return nil
+            }
+        case .holdModifiers, .releaseModifiers: return nil
+        }
+    }
+
+    /// A key combination as a Mac user reads it: "Command-Delete", "Shift-Command-Z", "Return".
+    static func macKeyName(_ combo: KeyCombo) -> String {
+        let m = combo.modifiers
+        var parts: [String] = []
+        if m.contains(.function) { parts.append("Fn") }
+        if m.contains(.control) { parts.append("Control") }
+        if m.contains(.option) { parts.append("Option") }
+        if m.contains(.shift) { parts.append("Shift") }
+        if m.contains(.command) { parts.append("Command") }
+        let key: String
+        switch combo.key {
+        case .character(" "): key = "Space"
+        case .character(let c): key = c.uppercased()
+        case .named(let n):
+            switch n {
+            case .return: key = "Return"
+            case .enter: key = "Enter"
+            case .tab: key = "Tab"
+            case .space: key = "Space"
+            case .escape: key = "Escape"
+            case .delete: key = "Delete"
+            case .forwardDelete: key = "Forward Delete"
+            case .left: key = "Left Arrow"
+            case .right: key = "Right Arrow"
+            case .up: key = "Up Arrow"
+            case .down: key = "Down Arrow"
+            case .home: key = "Home"
+            case .end: key = "End"
+            case .pageUp: key = "Page Up"
+            case .pageDown: key = "Page Down"
+            default: key = n.rawValue.uppercased()      // f1...f12 -> F1...F12
+            }
+        }
+        return (parts + [key]).joined(separator: "-")
+    }
+
+    /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is
+    /// off. The cursor is left showing the target (Pam's wording).
+    public static let needsDrive = "I can't click that without using your pointer. It's marked on screen: click it yourself, or turn on Drive mode in Settings > Safety."
+
+    private enum ActResult { case outcome(Outcome), needsPointer }
+
+    /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
+    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
+        // The cursor travels and rests on the target before the action. A step that does not
+        // wait (keys, typing into the focused field) shows the ring at the target at once.
+        let to = plan.point ?? lastPoint
+        let travel = waitForCursor ? (to.map { timing.travelMs(from: lastPoint, to: $0) } ?? 0) : 0
+        var waitMs = waitForCursor ? travel + timing.restMs : 0
+        if plan.movesPointer {
+            waitMs = max(waitMs, timing.borrowNoticeMs)
+            let borrow = PointerBorrow(app: app, why: plain ?? "use your pointer", expectedMs: waitMs + 100 * plan.groups.count)
+            note(.borrowingPointer(app: borrow.app, why: borrow.why, expectedMs: borrow.expectedMs))
+            onEvent(.pointerBorrow(borrow))
+            pointerBorrowed = true
+        }
+        if let to { lastPoint = to }
+        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
+        if waitMs > 0 {
+            await sleep(waitMs)
+            // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
+            guard epoch == started else { return .outcome(.cancelled(cutBefore)) }
+        }
+
+        // 3. The events, a whole group at a time, checking for a takeover before each group.
+        var posted = 0
+        for group in plan.groups {
+            guard epoch == started else {
+                if posted > 0 { note(.posted(action: label, events: posted)) }
+                return .outcome(.cancelled(cutDuring))
+            }
+            for event in group {
+                do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
+                    return .needsPointer
+                } catch {
+                    note(.posted(action: label, events: posted))
+                    note(.failed(action: label, detail: "could not send input: \(error)"))
+                    return .outcome(.failed(Self.couldNotFinish))
+                }
+            }
+        }
+        note(.posted(action: label, events: posted))
+        // The click ripple plays only once the click has been posted.
+        if plan.groups.joined().contains(where: {
+            switch $0 { case .mouseDown, .press: return true; default: return false }
+        }) {
+            cursor(AgentCursorState(.clicked, at: to))
+        }
+        return .outcome(.done)
+    }
+
+    // MARK: interruption
+
+    /// Every input event the monitor sees. Our own tagged events are ignored.
+    public func observe(_ o: InputObservation) {
+        guard !o.isOurs else { return }
+        if killSwitch.trips(o, at: now()) { stop(); return }
+        // The user clicked what the showing mark pointed at: they did what we asked.
+        if showing, o.kind == .mouseDown, let p = o.location, let f = showingFrame,
+           p.x >= f.x, p.x <= f.x + f.width, p.y >= f.y, p.y <= f.y + f.height {
+            showing = false; showingFrame = nil
+            cursor(AgentCursorState(.idle, at: lastPoint))
+        }
+        guard state == .running || !queue.isEmpty else { return }
+        if o.kind == .appActivated, now() < ownActivationUntil { return }
+        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) {
+            takeOver(reason: nil, taskAppInFront: !(o.kind == .appActivated && o.targetPid != targetApp))
+        }
+    }
+
+    /// The user took over (see `InputObservation.cancels`): cancel every queued action and pause.
+    public func takeOver(reason: String? = nil) { takeOver(reason: reason, taskAppInFront: true) }
+
+    private func takeOver(reason: String?, taskAppInFront: Bool) {
+        guard state == .ready || state == .running else { return }
+        let dropped = cancelAll()
+        state = .paused
+        note(.tookOver(dropped: dropped))
+        // The ring and its Clear square mark where SpaceWalk stopped. Over another app's window
+        // they would mark the wrong thing, so then they get no position (Pam).
+        cursor(AgentCursorState(.paused, at: taskAppInFront && cursorShown ? lastPoint : nil))
+        // The struck-through steps in the panel show what was dropped (wireframe 04).
+        onEvent(.cancelled(reason: reason ?? Self.pausedByYou))
+    }
+
+    /// The kill switch or the Stop button: cancel everything and stop the task.
+    public func stop() {
+        let dropped = cancelAll()
+        state = .stopped
+        beginTask()
+        note(.stopped(dropped: dropped))
+        cursor(.hidden)
+        onEvent(.cancelled(reason: Self.stoppedNotice))
+    }
+
+    /// The only way back after a takeover or a stop. Cancelled steps stay cancelled.
+    public func resume() {
+        guard state == .paused || state == .stopped else { return }
+        state = .ready
+        beginTask()
+        note(.resumed)
+        cursor(AgentCursorState(.idle, at: lastPoint))
+    }
+
+    @discardableResult
+    private func cancelAll() -> Int {
+        epoch += 1
+        let n = queue.count
+        queue.removeAll()
+        held = []
+        return n
+    }
+}
+
+/// The phase 2 executor behind the `Executing` seam. Every candidate passes the locked-list gate
+/// in the runner. Clicks, typing at the caret, Enter and Escape become tagged events; everything
+/// else (open an app, a menu command, a URL, a scroll) goes to `inner` once it has passed.
+public struct GatedExecutor: Executing {
+    public let runner: ActionRunner
+    /// Finds the user's words for a candidate's typed text: `SpanSet.payload(text:)?.range` of
+    /// the batch it came from. Nil means the text is not the user's words.
+    public let span: @Sendable (Candidate) -> Range<Int>?
+    public init(runner: ActionRunner, span: @escaping @Sendable (Candidate) -> Range<Int>? = { _ in nil }) {
+        self.runner = runner; self.span = span
+    }
+
+    /// Kevin's ruling on #23: `batch.spans.payload(text: decision.textSpan ?? candidate.payload)?.range`.
+    public static func span(in spans: SpanSet, text: String?) -> Range<Int>? { text.flatMap { spans.payload(text: $0)?.range } }
+
+    /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
+    /// model, so it does not raise the step: the locked list judges what is clicked.
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c, span: span, decided: decided) }
+        let times = c.action.repeatable ? max(1, c.repeats) : 1
+        switch c.action {
+        case .clickElement(let id): return [step(.click(elementId: id))]
+        case .typeText(let text, .insert): return [step(.type(text: c.payload ?? text, elementId: c.targetElementId))]
+        case .pressEnter: return Array(repeating: step(.key(.named(.return))), count: times)
+        case .pressEscape: return Array(repeating: step(.key(.named(.escape))), count: times)
+        default: return [step(.delegate(c))]
+        }
+    }
+
+    public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+        let t0 = Mono.now()
+        func out(_ status: DispatchStatus, _ detail: String) -> ExecutionOutcome {
+            ExecutionOutcome(result: ActionResult(dispatchId: "", status: status, detail: detail, tookMs: (Mono.now() - t0) * 1000),
+                             verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
+                                                        outcome: .unknown, evidence: .none, nextStep: "observe"))
+        }
+        let steps = Self.steps(for: candidate, span: span(candidate),
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) })
+        guard await runner.enqueue(steps) else {
+            return out(.failed, await runner.state == .stopped ? ActionRunner.wasStopped : ActionRunner.isPaused)
+        }
+        let results = await runner.run()
+        // The first step that did not finish decides; a candidate stops at its first No.
+        guard let last = results.first(where: { $0.1 != .done })?.1 ?? (results.count == steps.count ? results.last?.1 : nil) else {
+            return out(.failed, await runner.state == .stopped ? ActionRunner.stoppedBefore : ActionRunner.tookOverBefore)
+        }
+        switch last {
+        case .done: return out(.acknowledged, "Done.")
+        case .delegated(let o): return o
+        // A refusal is one sentence for the panel (Pam): no "refused:" in front of it.
+        case .refused(let why): return out(.failed, why)
+        case .declined(let a): return out(.failed, a == .timedOut ? ActionRunner.noAnswer : ActionRunner.saidNo)
+        // Every reason is a full sentence; the panel shows it as it is.
+        case .cancelled(let why): return out(.failed, why)
+        case .failed(let why): return out(.failed, why)
+        }
+    }
+}

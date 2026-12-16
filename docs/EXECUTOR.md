@@ -1,0 +1,39 @@
+# Executor: acting on the screen (phase 2)
+
+Code: `Sources/JevCore/Actuation/` (gate, runner, events), `Sources/JevMac/Actuation/` (tagged CGEvents, input monitor, agent cursor).
+
+## Order of a step
+1. Observe, then judge with the locked-list gate on the fresh screen.
+2. If the gate says confirm, ask through `Confirmer`, with one answer per request id and a 30 s deadline.
+3. After a Yes, observe and judge again. A new reason refuses the step.
+4. The interruption check comes after the safety decision (Freefall B2).
+5. Act in the background first (AXPress, then a click posted to the app). The real pointer is used only in Drive mode, after a borrowing notice of at least 1 s.
+
+## Takeover (god, 2026-12-16, adopting Pam's rule)
+- **Drive mode, while the pointer is borrowed:** any user input cancels.
+- **Background mode:**
+  - Mouse moves never cancel.
+  - A click, key, modifier or scroll cancels only when it goes to the agent's target app (by pid).
+  - The target app coming to the front because of the user (Cmd-Tab, a Dock click) also cancels.
+  - An app the agent activated itself is not a takeover: activations during a delegated step and for 1 s after it are ignored.
+  - If the target app or the input's app is unknown, it cancels.
+- **Esc twice and the kill-switch hotkey** (ctrl+opt+cmd+period) stop everything in every mode.
+- **A takeover** cancels every queued step and pauses. Nothing resumes by itself; only `resume()` does.
+
+### The task's app is pinned (Pam's guard)
+Observation and keys follow the front app, and element ids are per-walk indices. So:
+- The first step of a task pins its app (`beginTask()` starts a new one).
+- If the front app at any later step is another app, that is a takeover: "You switched to Mail, so SpaceWalk stopped working in Notes." The pin moves only after a step that opens an app (open app, open a site, new note), and only to that app. Any other app in front then is a takeover. Menu commands, scrolls and going back keep the pin. Until Jim's pinned-pid Perceiving seam lands, this applies in Drive mode too.
+- A step built from a candidate also refuses if the fresh element's role or text differs from the element it was decided on.
+
+The proper fix is to observe the pinned app by pid and post to its pid while it is in the background. That changes the Perceiving seam, so it waits for Kevin.
+
+Rule in code: `InputObservation.cancels(targetApp:pointerBorrowed:)`. Tests: `ActionRunnerTests` (takeover rule section).
+
+## Pause, stop and resume (wireframe 04)
+
+- A takeover pauses the runner ("Paused because you took over."), and the kill switch or Stop stops it ("Stopped."). Either way the queue is cancelled, and every later step is refused with "SpaceWalk is paused, so nothing was done." or "SpaceWalk was stopped, so nothing was done."
+- `ActionRunner.resume()` is the only way back. It also runs `beginTask()`, so the app pin is cleared.
+- The panel's Resume button calls `resume()`.
+- A new command while the runner is paused or stopped calls `resume()` before its first candidate. That starts a fresh task.
+- Both calls are wired in the integration step that puts the executor into the session.
