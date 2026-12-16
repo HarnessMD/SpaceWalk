@@ -63,10 +63,16 @@ public enum ScreenGrid {
 }
 
 /// Keeps an element's id the same from one snapshot of a window to the next, so a decision made on
-/// one snapshot can be checked against a newer one. An id is never given to a different element.
+/// one snapshot can be checked against a newer one.
+///
+/// An id is kept only when there is one possible match each way. Anything less certain gets a new id:
+/// a step prepared on the old one is then dropped and decided again, which is safe, while a click on
+/// the wrong row is not.
 public struct ElementTracker: Sendable {
-    /// How far an element may move and still count as the same one (the plan's discard rule).
+    /// How far an element may move, and how much its size may change, and still count as the same one
+    /// (the plan's discard rule).
     public static let maxMove = 12.0
+    public static let maxResize = 0.2
     private var window = ""
     private var last: [Element] = []
     private var next = 1
@@ -76,19 +82,43 @@ public struct ElementTracker: Sendable {
     /// - Parameter window: names the window. A different one starts with no known elements; ids go on counting.
     public mutating func assignIds(_ elements: [Element], window: String) -> [Element] {
         if window != self.window { self.window = window; last = [] }
-        var free = last
+        let old = last
         var out = elements
+        // Nothing changed at all: the same screen, read again.
+        let unchanged = old.count == out.count && zip(old, out).allSatisfy { Self.sameKind($0, $1) && $0.frame == $1.frame }
+        let matches = out.map { e in old.indices.filter { Self.couldBe(old[$0], e) } }
+        var claims = [Int](repeating: 0, count: old.count)
+        for m in matches { for i in m { claims[i] += 1 } }
         for i in out.indices {
-            let e = out[i]
-            let match = free.indices
-                .filter { free[$0].role == e.role && free[$0].text == e.text && free[$0].secure == e.secure }
-                .map { (index: $0, move: hypot(free[$0].frame.center.x - e.frame.center.x, free[$0].frame.center.y - e.frame.center.y)) }
-                .filter { $0.move <= Self.maxMove }
-                .min { $0.move < $1.move }
-            if let match { out[i].id = free.remove(at: match.index).id }
-            else { out[i].id = String(format: "e%02d", next); next += 1 }
+            var kept: String?
+            if unchanged { kept = old[i].id }
+            else if matches[i].count == 1, let o = matches[i].first, claims[o] == 1, Self.sameRow(o, in: old, i, in: out) { kept = old[o].id }
+            if let kept { out[i].id = kept } else { out[i].id = String(format: "e%02d", next); next += 1 }
         }
         last = out
         return out
+    }
+
+    private static func sameKind(_ a: Element, _ b: Element) -> Bool {
+        a.role == b.role && a.text == b.text && a.secure == b.secure && a.editable == b.editable && a.container == b.container
+    }
+
+    private static func couldBe(_ a: Element, _ b: Element) -> Bool {
+        func close(_ x: Double, _ y: Double) -> Bool { abs(x - y) <= maxResize * max(x, y) }
+        return sameKind(a, b) && close(a.frame.width, b.frame.width) && close(a.frame.height, b.frame.height)
+            && hypot(a.frame.center.x - b.frame.center.x, a.frame.center.y - b.frame.center.y) <= maxMove
+    }
+
+    /// A list scrolled by exactly one row puts each "Delete" where the one before it was. So a label
+    /// that is on screen more than once must also have the same things beside it.
+    private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element]) -> Bool {
+        func repeated(_ i: Int, _ list: [Element]) -> Bool { list.indices.contains { $0 != i && list[$0].role == list[i].role && list[$0].text == list[i].text } }
+        guard repeated(a, old) || repeated(b, new) else { return true }
+        func beside(_ i: Int, _ list: [Element]) -> [String] {
+            let y = list[i].frame.center.y, reach = max(10, list[i].frame.height / 2)
+            return list.indices.filter { $0 != i && abs(list[$0].frame.center.y - y) <= reach }.map { "\(list[$0].role)|\(list[$0].text)" }.sorted()
+        }
+        let row = beside(a, old)
+        return !row.isEmpty && row == beside(b, new)
     }
 }
