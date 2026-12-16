@@ -5,6 +5,7 @@ struct AgentPanelTests {
     @Test func activityIsExplicitEvenWithoutColorOrSound() {
         #expect(PanelActivity.ready.title == "Ready")
         #expect(PanelActivity.listening(transcript: "", level: 0).title == "Listening")
+        #expect(PanelActivity.showing(target: "Notes").title == "Showing")
         #expect(PanelActivity.acting(step: "Open").title == "Acting")
         #expect(PanelActivity.paused(step: "Open").title == "Paused")
     }
@@ -13,6 +14,16 @@ struct AgentPanelTests {
 import Foundation
 
 struct CursorFlightTests {
+    @Test func cursorNamesTheStepUntilTheClickAndHidesAtIdle() {
+        let flight = CursorFlight(from: .zero, target: CGPoint(x: 20, y: 30), started: .now, travelMs: 40)
+        for phase in [AgentCursor.Phase.travel(flight), .acting, .click(started: .now)] {
+            #expect(phase.label(step: "Open notes") == "Open notes")
+        }
+        #expect(AgentCursor.Phase.showMe.label(step: "Notes") == "Notes")
+        #expect(AgentCursor.Phase.idle.label(step: "Open notes") == nil)
+        #expect(AgentCursor.Phase.paused.label(step: "Open notes") == "SpaceWalk paused")
+    }
+
     @Test func runnerDurationOverridesDistance() {
         let start = Date.now
         let target = CGPoint(x: 4600, y: 500)

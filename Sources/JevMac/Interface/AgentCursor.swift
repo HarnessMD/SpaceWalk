@@ -42,15 +42,15 @@ public struct AgentCursor: View {
         case click(started: Date)
         case borrowing
 
-        var title: String {
+        func label(step: String?) -> String? {
             switch self {
-            case .showMe: "Look here"
-            case .idle: "SpaceWalk ready"
+            case .showMe: step ?? "Look here"
+            case .idle: nil
             case .paused: "SpaceWalk paused"
             case .waiting: "Waiting for you"
             case .typing: "SpaceWalk typing"
             case .borrowing: "Your pointer"
-            default: "SpaceWalk acting"
+            case .acting, .travel, .click: step ?? "SpaceWalk acting"
             }
         }
     }
@@ -101,7 +101,13 @@ public struct AgentCursor: View {
         }
     }
 
-    func frame(progress: Double) -> some View {
+    @ViewBuilder func frame(progress: Double) -> some View {
+        if let label = phase.label(step: step) {
+            visibleFrame(progress: progress, label: label)
+        }
+    }
+
+    private func visibleFrame(progress: Double, label: String) -> some View {
         GeometryReader { space in
             let paused = phase == .paused
             let ink = paused ? Color.yellow : Color(red: 0.36, green: 0.24, blue: 0.96)
@@ -135,7 +141,7 @@ public struct AgentCursor: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             HStack(spacing: 6) {
-                Label(phase == .acting ? step ?? phase.title : phase.title, systemImage: symbol)
+                Label(label, systemImage: symbol)
                     .lineLimit(1).frame(maxWidth: 150)
                 if let clear {
                     Button(action: clear) { Image(systemName: "xmark").padding(4) }
@@ -182,7 +188,7 @@ public struct AgentCursor: View {
 struct AgentCursorPreviews: PreviewProvider {
     static var previews: some View {
         HStack {
-            AgentCursor(point: CGPoint(x: 30, y: 30), phase: .showMe, clear: {})
+            AgentCursor(point: CGPoint(x: 30, y: 30), phase: .showMe, step: "Launch notes", clear: {})
             AgentCursor(point: CGPoint(x: 30, y: 30), paused: true)
         }.frame(width: 500, height: 120)
     }

@@ -28,6 +28,7 @@ public struct PointerNotice: Equatable {
 public enum PanelActivity: Equatable {
     case ready
     case listening(transcript: String, level: Double, step: String? = nil)
+    case showing(target: String)
     case acting(step: String)
     case paused(step: String, reason: String = "You took over.")
     case stopped(count: Int)
@@ -43,6 +44,7 @@ public enum PanelActivity: Equatable {
         switch self {
         case .ready: "Ready"
         case .listening: "Listening"
+        case .showing: "Showing"
         case .acting: "Acting"
         case .paused: "Paused"
         case .stopped: "Stopped"
@@ -230,6 +232,11 @@ public struct AgentPanel: View {
                 Text(verbatim: transcript.isEmpty ? "Speak now…" : transcript)
             }
             if let step { Label(step, systemImage: "play.fill") }
+        case .showing(let target):
+            VStack(alignment: .leading, spacing: 5) {
+                Label(target, systemImage: "eye")
+                Text("Nothing will be clicked.").font(.body)
+            }
         case .acting(let step):
             Text(verbatim: step)
         case .stopped(let count):
@@ -261,7 +268,7 @@ struct AgentPanelPreviews: PreviewProvider {
     static var previews: some View {
         VStack {
             ForEach([PanelActivity.ready, .listening(transcript: "Find the launch notes", level: 0.8, step: "Opening Notes"),
-                     .acting(step: "Opening Notes"), .paused(step: "Find the launch notes")], id: \.title) {
+                     .showing(target: "Launch notes"), .acting(step: "Opening Notes"), .paused(step: "Find the launch notes")], id: \.title) {
                 AgentPanel(activity: $0, scope: .window, draft: .constant(""), commands: SampleCommands())
             }
         }.padding()
