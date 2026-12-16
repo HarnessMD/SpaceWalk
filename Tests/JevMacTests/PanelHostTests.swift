@@ -188,6 +188,29 @@ struct PanelHostTests {
         #expect(host.scope == .screen)
     }
 
+    /// Item 3 of the wiring card: the Drive-off offer shows as Showing, and goes when the cursor
+    /// does (the user clicked the target, or the next step starts).
+    @Test func theLookHereCursorShowsAsShowingUntilItGoes() async {
+        let host = Self.host()
+        let p = ScreenPoint(x: 120, y: 110)
+        host.handle(.agentCursor(AgentCursorState(.showing, at: p, label: "Click Export")))
+        #expect(host.activity == .showing(target: "Click Export"))
+        host.handle(.agentCursor(AgentCursorState(.idle, at: p)))
+        #expect(host.activity == .ready)
+        host.handle(.agentCursor(AgentCursorState(.showing, at: p, label: "Click Export")))
+        host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
+        #expect(host.activity == .acting(step: "Click Bold"))
+    }
+
+    @Test func showingIsNotShownWhilePaused() async {
+        let host = Self.host()
+        await host.runner.takeOver()
+        await host.sync()
+        host.handle(.agentCursor(AgentCursorState(.showing, at: ScreenPoint(x: 1, y: 1), label: "Click Export")))
+        await host.sync()
+        #expect(host.activity == .paused(step: "Click Export", reason: ActionRunner.pausedByYou))
+    }
+
     /// God's item 2: the panel gets the task app's visibility. Only a task app known to be in
     /// front draws the outline.
     @Test func windowVisibilityFollowsTheTaskScope() async {
