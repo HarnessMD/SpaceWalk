@@ -61,6 +61,7 @@ public struct AgentPanel: View {
     let hostedVision: Bool
     let showHints: Bool
     let dock: PanelDock
+    @State private var choosingScope = false
     @State private var escape: ContinuousClock.Instant?
     let commands: any PanelCommands
     @Binding var draft: String
@@ -138,7 +139,11 @@ public struct AgentPanel: View {
             if showHints || paused {
                 Divider()
                 HStack {
-                Text("esc  esc   Stop").accessibilityLabel("Escape twice to stop")
+                    HStack(spacing: 4) {
+                        Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                        Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                        Text("Stop")
+                    }.accessibilityElement(children: .ignore).accessibilityLabel("Escape twice to stop")
                 Spacer()
                 if paused {
                     Button("Resume", action: commands.resume)
@@ -147,7 +152,7 @@ public struct AgentPanel: View {
                 } else {
                     Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
                 }
-            }.foregroundStyle(.secondary)
+                }.foregroundStyle(.primary)
             }
         }
         .padding(18).frame(width: 470, alignment: .leading)
@@ -167,13 +172,25 @@ public struct AgentPanel: View {
 
     @ViewBuilder private var context: some View {
         HStack {
-            Menu {
-                ForEach(ViewingScope.allCases, id: \.self) { choice in
-                    Button(choice.rawValue) { commands.setScope(choice) }
+            Button { choosingScope = true } label: {
+                HStack(spacing: 4) {
+                    Label("Seeing: \(scope.rawValue)", systemImage: "eye")
+                    Image(systemName: "chevron.down").accessibilityHidden(true)
                 }
-            } label: {
-                Label("Seeing: \(scope.rawValue)", systemImage: "eye")
-            }.fixedSize()
+                .padding(6).background(.quaternary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $choosingScope) {
+                VStack(alignment: .leading) {
+                    ForEach(ViewingScope.allCases, id: \.self) { choice in
+                        Button(choice.rawValue) {
+                            choosingScope = false
+                            commands.setScope(choice)
+                        }
+                        .accessibilityAddTraits(choice == scope ? .isSelected : [])
+                    }
+                }.padding()
+            }
             Spacer()
             if model == .local {
                 Text(model.rawValue)
@@ -207,7 +224,7 @@ public struct AgentPanel: View {
                         Capsule().frame(width: 3, height: 4 + Double(sample) * min(max(level, 0), 1))
                     }
                 }
-                .foregroundStyle(Color(red: 0.74, green: 0.69, blue: 1))
+                .foregroundStyle(Color(red: 0.52, green: 0.39, blue: 0.95))
                 .frame(height: 26).animation(reduced ? nil : .easeOut(duration: 0.08), value: level)
                 .accessibilityHidden(true)
                 Text(verbatim: transcript.isEmpty ? "Speak now…" : transcript)
