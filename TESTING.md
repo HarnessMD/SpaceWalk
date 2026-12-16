@@ -17,7 +17,7 @@ open dist/SpaceWalk.app
 
 To try the latest main again later, run `scripts/dev.sh` from this folder while it is on `main`. It quits SpaceWalk, pulls main, rebuilds and signs the app the same way, opens it, and prints one line. It refuses below 3 GB free.
 
-SpaceWalk has no Dock icon. Look for the panel and the menu bar icon. If you close the panel, choose **Show panel** in the menu.
+SpaceWalk has no Dock icon. Look for the panel and the menu bar icon. Closing the panel doesn't quit SpaceWalk: the indicator at the top of the screen stays, and you can still talk to it. Use the menu bar icon to open the panel again (**Show panel**) or to quit (**Quit SpaceWalk**).
 
 The panel first offers **Set up**, which downloads the local model (Eos, about 1.4 GB) once. If you already have the model files, add this line to a `.env` file in the project folder (the app reads no other) before you open the app, with the path to the folder that contains `decision-2.0-eos-coreml`:
 

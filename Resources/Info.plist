@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>jev-cua</string>
+    <string>SpaceWalk</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.harnessmd.spacewalk</string>
     <key>CFBundleInfoDictionaryVersion</key>

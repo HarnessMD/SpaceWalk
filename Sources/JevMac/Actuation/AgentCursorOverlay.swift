@@ -54,6 +54,7 @@ public final class AgentCursorOverlay {
     private var phase: AgentCursorState.Phase = .hidden
     private var clearPanel: NSPanel?
     private var clear = ClearTracker()
+    private var closed = false
 
     /// - Parameter onClear: the person clicked Clear on a paused cursor.
     /// Where a flight's tip is at a moment. One function owns the path for drawing and for
@@ -75,7 +76,14 @@ public final class AgentCursorOverlay {
         if case .agentCursor(let state) = event { apply(state) }
     }
 
+    /// Quitting: nothing is drawn again, whatever event comes late.
+    public func close() {
+        apply(AgentCursorState(.hidden))
+        closed = true
+    }
+
     public func apply(_ state: AgentCursorState, pointer: ScreenPoint? = AgentCursorOverlay.userPointer()) {
+        guard !closed else { return }
         phase = state.phase
         if !ClearTracker.clickable(state.phase) { clear.reset(); clearPanel?.orderOut(nil) }
         // Hidden and idle draw nothing (idle hides, Darrell's ui/showing). The next flight starts
