@@ -27,6 +27,7 @@ final class TypedPanelUI {
     let lock: ActingLock
     let cards: CardConfirmer
     let cardWindow: CardWindow
+    private let closeNote: PanelCloseNote
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
         + "Turn on SpaceWalk (or Terminal, if you started it there) in System Settings > Privacy & Security > Input Monitoring, then open it again.\n"
@@ -83,6 +84,9 @@ final class TypedPanelUI {
         window.orderFrontRegardless()
         let host = panel.host
         cards.onStopAll = { host.stopAll() }
+        let closeNote = PanelCloseNote(ui: ui)
+        window.delegate = closeNote
+        self.closeNote = closeNote
         self.cards = cards
         self.cardWindow = CardWindow(cards: cards, below: window)
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
@@ -105,6 +109,38 @@ final class TypedPanelUI {
     func close() {
         monitor?.stop()
         cardWindow.close()
+        cursor.close()
         window.orderOut(nil)
+    }
+}
+
+/// The panel's close button hides the panel, not the app: the notch and push-to-talk stay. That has to be
+/// said, or the notch looks like something left behind by an app that has quit.
+@MainActor
+final class PanelCloseNote: NSObject, NSWindowDelegate {
+    static let quietKey = "panelCloseNoteOff"
+    private weak var ui: RunUI?
+
+    init(ui: RunUI) { self.ui = ui }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil)
+        guard let ui else { return false }
+        guard !UserDefaults.standard.bool(forKey: Self.quietKey) else {
+            ui.apply(.notice("SpaceWalk is still running. To quit, use its menu bar icon."))
+            return false
+        }
+        let alert = NSAlert()
+        alert.messageText = "SpaceWalk is still running"
+        alert.informativeText = "You closed the panel. You can still hold \(ui.hotKeyDisplay) to talk.\n\n"
+            + "To open the panel again or to quit, click SpaceWalk's microphone icon in the menu bar."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Quit SpaceWalk")
+        alert.showsSuppressionButton = true
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let answer = alert.runModal()
+        if alert.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: Self.quietKey) }
+        if answer == .alertSecondButtonReturn { ui.quit() }
+        return false
     }
 }
