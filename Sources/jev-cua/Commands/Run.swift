@@ -131,7 +131,8 @@ enum Run {
             UnconfiguredJevDecider()
         }
         let perception = MacPerception(log: log)
-        let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception)
+        // Fixed at launch: the "Live actions" switch is for the panel's requests, never for the older voice path.
+        let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception, liveAllowed: LiveInput.isAllowed())
         // The executor decides: on a person's own Mac this is true whatever was asked for (`LiveInput`).
         let dryRun = executor.mode == .dryRun
 
@@ -261,13 +262,13 @@ enum Run {
         // The panel looks and resolves through its own perception. A MacPerception holds one pinned
         // app and one table of element ids, reset by every look, so sharing it with voice would let
         // one loop's look move the other's pin or turn its ids stale. Its executor resolves against
-        // that perception, in the same mode as voice's (dry run decided once, above).
+        // that perception. It is used only for a request that started live (`RequestExecutor`).
         let panelPerception = args.flag("panel") ? MacPerception(log: log) : nil
         let typed = panelPerception.flatMap { panelPerception in
             TypedPanelUI(
                 perception: panelPerception,
                 decider: swappableDecider,
-                inner: MacExecutor(mode: executor.mode, log: log, resolver: panelPerception),
+                inner: MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: panelPerception),
                 lock: acting,
                 ui: ui,
                 startup: startupHost,
@@ -278,6 +279,13 @@ enum Run {
             )
         }
         typedRef.value = typed
+        if let typed, dryRun, !args.flag("dry-run") {
+            ui.onSetLive = { on in
+                let why = await typed.setLive(on)
+                log.log("live_switch", ["on": .bool(on && why == nil)])
+                return why
+            }
+        }
         if let typed { ui.onShowPanel = { typed.show() } }
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
@@ -630,6 +638,8 @@ struct OverlayModel: Equatable {
     var badgeCount = 0
     var chips: [Chip] = []
     var dryRun = false
+    /// SpaceWalk clicks and types for real.
+    var live = false
     var hotKey = PushToTalkShortcut.defaultShortcut.display
     /// The words may be addressed to the computer (a decision other than chatter), or "Show all
     /// speech" is on. The transcript opens the notch only then (item 1c).
@@ -680,6 +690,8 @@ final class RunUI: NSObject {
     var onQuit: (() -> Void)?
     /// Set when the agent panel is there to show.
     var onShowPanel: (() -> Void)?
+    /// Turns live actions on or off; returns why it could not. Nil when there is no switch to offer.
+    var onSetLive: ((Bool) async -> String?)?
     /// Opens the "Decision model…" settings window (optionally pre-selecting a provider).
     var onShowDecisionSettings: ((DecisionChoice?) -> Void)?
     var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
@@ -704,7 +716,7 @@ final class RunUI: NSObject {
     init(style: Style, dryRun: Bool, speaker: Speaker) {
         self.speaker = speaker
         super.init()
-        model.dryRun = dryRun
+        model.dryRun = dryRun; model.live = !dryRun
         model.engaged = showAllSpeech
         switch style {
         case .notch: renderer = NotchWindow()
@@ -831,11 +843,14 @@ final class RunUI: NSObject {
         case .paused: model.holdToTalk ? "SpaceWalk: hold \(hotKeyDisplay) to talk" : "SpaceWalk: paused"
         default: "SpaceWalk: \(state.rawValue)"
         }
-        let key = "\(state.rawValue)|\(tip)"
+        let key = "\(state.rawValue)|\(tip)|\(model.live)"
         if key != statusKey {
             statusKey = key
             statusItem?.button?.image = StatusIcon.image(for: state)
-            statusItem?.button?.toolTip = tip + (model.dryRun ? " (dry run)" : "")
+            statusItem?.button?.toolTip = tip + (model.dryRun ? " (dry run)" : "") + (model.live ? " (LIVE: acts for real)" : "")
+            statusItem?.length = model.live ? NSStatusItem.variableLength : NSStatusItem.squareLength
+            statusItem?.button?.title = model.live ? " LIVE" : ""
+            statusItem?.button?.imagePosition = model.live ? .imageLeading : .imageOnly
         }
     }
 
@@ -853,6 +868,7 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        _ = add("Live actions", #selector(toggleLive), tag: 13)
         _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
         add("Switch decision model", nil, tag: 12).submenu = NSMenu()
         menu.addItem(.separator())
@@ -922,6 +938,39 @@ final class RunUI: NSObject {
     }
     @objc private func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "runs")) }
     @objc private func showPanel() { onShowPanel?() }
+
+    /// Off at every launch. Turning it on asks first, and the safe answer is the default button.
+    @objc private func toggleLive() {
+        guard let onSetLive else { return }
+        let on = !model.live
+        if on {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Let SpaceWalk act for real?"
+            alert.informativeText = "SpaceWalk will click, type and open apps on this Mac, in your real apps. It can pick the wrong step, so stay and watch.\n\n"
+                + "To stop it, press Esc twice. Clicking, typing or scrolling in the app it's using pauses it; moving the mouse doesn't. It asks before steps that could do harm, and it doesn't click or type in blocked apps.\n\n"
+                + "This turns off when you quit SpaceWalk."
+            alert.addButton(withTitle: "Keep Dry Run")
+            alert.addButton(withTitle: "Turn On Live Actions")
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        Task { [weak self] in
+            let why = await onSetLive(on)
+            guard let self, !self.closed else { return }
+            if let why {
+                let alert = NSAlert()
+                alert.messageText = "Live actions are still off"
+                alert.informativeText = why
+                alert.runModal()
+                return
+            }
+            self.model.live = on; self.model.dryRun = !on
+            if on { self.renderer?.show() }
+            self.show(notice: on ? "Live actions are on. SpaceWalk acts for real." : "Live actions are off. This is a dry run again.")
+            self.render()
+        }
+    }
     @objc private func showDecisionSettings() { onShowDecisionSettings?(nil) }
     @objc private func pickDecisionModel(_ sender: NSMenuItem) {
         guard let deciderName = sender.representedObject as? String,
@@ -969,6 +1018,7 @@ final class RunUI: NSObject {
 extension RunUI: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.item(withTag: 10)?.isHidden = onShowPanel == nil
+        if let item = menu.item(withTag: 13) { item.isHidden = onSetLive == nil; item.state = model.live ? .on : .off }
         menu.item(withTag: 11)?.isEnabled = onShowDecisionSettings != nil
         if let modelItem = menu.item(withTag: 12), let modelSub = modelItem.submenu {
             let active = settingsHost?.activeChoice ?? .eos
@@ -1097,6 +1147,7 @@ final class PillWindow: OverlayRenderer {
         if let pending = m.pending { s = "confirm? \(pending)   (say \"confirm\" or \"cancel\")" }
         if m.badgeCount > 0 { s = "which one? say a number, 1 to \(m.badgeCount)" }
         if m.dryRun { s = "[dry run] " + s }
+        if m.live { s = "LIVE  ·  " + s }
         statusField.stringValue = s
         dot.layer?.backgroundColor = OverlayText.dotColor(m).cgColor
         layout()

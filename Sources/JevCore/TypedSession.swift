@@ -10,7 +10,9 @@ public actor TypedSession: Replanning {
     private let decider: any Decider
     private let customInstructions: String
     private let limits: TypedLoop.Limits
-    private let dryRun: Bool
+    private let dryRun: @Sendable () -> Bool
+    /// How the running request was started; the panel's sink and executor follow it.
+    public nonisolated let mode = RequestMode()
     private let log: RunLog?
     private let onEvent: @Sendable (SessionEvent) -> Void
     private let apps: [Config.AppEntry]
@@ -20,23 +22,23 @@ public actor TypedSession: Replanning {
 
     /// - Parameters:
     ///   - apps: the apps installed on this Mac (see `TypedLoop`).
-    ///   - dryRun: only how the request is told: it ends with the steps it showed. It stops nothing from being
-    ///     sent by itself. The runner must have `DryRunSink` and `DryRunExecutor`, as `TypedPanel(dryRun:)` gives it.
+    ///   - dryRun: asked when a request starts, and kept for that request in `mode`. It stops nothing from being
+    ///     sent by itself. The runner must have `RequestSink` and `RequestExecutor`, as `TypedPanel` gives it.
     ///   - log: gets each request, each decision and how the request ended. Never the user's words.
     ///   - onEvent: gets `.executed` for every step and a `.notice` when a request ends without
     ///     being done. The runner sends its own events.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: Bool = false, log: RunLog? = nil,
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
                 onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         self.log = log
         self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
-        let onEvent = onEvent, dryRun = dryRun
-        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, apps: apps, dryRun: dryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+        let onEvent = onEvent, mode = mode
+        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
-            if dryRun, pick.candidate.targetElementId == nil {
+            if mode.isDryRun, pick.candidate.targetElementId == nil {
                 onEvent(.agentCursor(AgentCursorState(.acting, label: pick.candidate.plainWords)))
                 try? await Task.sleep(for: .milliseconds(Self.dryRunShowMs))
             }
@@ -51,11 +53,11 @@ public actor TypedSession: Replanning {
     }
 
     public func replan(_ instruction: String) async {
-        log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun)])
+        log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
         await begin { await $0.start(instruction) }
     }
     public func continueTask() async {
-        log?.log("request", ["resumed": .bool(true), "dry_run": .bool(dryRun)])
+        log?.log("request", ["resumed": .bool(true), "dry_run": .bool(dryRun())])
         await begin { await $0.resume() }
     }
 
@@ -67,6 +69,7 @@ public actor TypedSession: Replanning {
         await loop.stop()
         await current?.value
         guard mine == requests else { return }
+        mode.set(dryRun: dryRun())
         let task = Task { [onEvent, log] in
             let end = await work(loop)
             log?.log("request_end", ["end": .string(Self.token(for: end))])

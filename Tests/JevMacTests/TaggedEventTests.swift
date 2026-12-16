@@ -77,6 +77,8 @@ struct TaggedEventTests {
         #expect(!LiveInput.isAllowed([LiveInput.variable: "1"], inVM: true))
         #expect(LiveInput.isAllowed([LiveInput.variable: LiveInput.phrase], inVM: true))
         #expect(!LiveInput.isAllowed([LiveInput.variable: LiveInput.phrase], inVM: false), "never on a person's own Mac, whatever .env says")
+        #expect(!LiveInput.isSwitchedOn, "the menu switch is off at launch")
+        #expect(LiveInput.isAllowed([:], inVM: false, switchedOn: true), "only the menu switch allows it there")
         let log = PostLog()
         let sink = CGEventSink(allowed: false, poster: { log.add($0, $1) })
         await #expect(throws: LiveInputError.disabled) { try await sink.post(.keyDown(.named(.tab), modifiers: [])) }

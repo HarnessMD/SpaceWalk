@@ -1,6 +1,6 @@
 # Try SpaceWalk
 
-On a normal Mac, SpaceWalk opens as a **dry run**. It reads your screen, picks each step and shows you what it would do. It doesn't click, type or open anything.
+SpaceWalk always opens as a **dry run** on a normal Mac. It reads your screen, picks each step and shows you what it would do. It doesn't click, type or open anything unless you turn on [Live actions](#live-actions-on-this-mac).
 
 This is a first demo. It has passed automated tests, but nobody has tried it on many real screens yet. The local model is small and will sometimes pick the wrong step. Those are the cases we want to hear about.
 
@@ -36,7 +36,7 @@ Turn these on in System Settings > Privacy & Security.
 | Accessibility | To read the buttons and fields in the app you're using. Without it, SpaceWalk can't plan anything. | macOS asks at the first start. Then quit SpaceWalk and open it again. |
 | Microphone | To hear you while you hold the talk key. | macOS asks the first time you hold the key. Not needed for typing. |
 | Speech Recognition | To turn your speech into text on this Mac. | Same as Microphone. |
-| Input Monitoring | To notice when you take over the mouse or keyboard. | Only for live input in a virtual machine. A dry run doesn't need it. |
+| Input Monitoring | To notice when you take over the mouse or keyboard. | Only for live actions. A dry run doesn't need it. |
 | Screen Recording | To tell private windows apart in a browser whose menus aren't in English. Without it, SpaceWalk reads nothing from that browser. No pictures of your screen are taken. | Optional. Add SpaceWalk to the list yourself. |
 
 ## Five things to try
@@ -66,14 +66,23 @@ To stop a request, press Stop in the panel, say "stop" while you hold the talk k
 
 With the local model and hold-to-talk, your words and what's on your screen stay on this Mac. The `runs` folder in the project keeps a log of each session, which can include what you said or typed. Delete it whenever you like, and check it before you share it.
 
-## Live input, only in a virtual machine
+## Live actions on this Mac
 
-SpaceWalk clicks and types for real only when both of these are true:
+To let SpaceWalk click, type and open apps for real, choose **Live actions** in its menu bar menu and confirm. It needs Accessibility and Input Monitoring. Stay at the Mac and watch: the model sometimes picks the wrong step.
+
+- **You can see it's on:** LIVE shows in the menu bar and at the top of the screen, and the panel has a red line.
+- **To stop it**, press Esc twice or click **Stop** in the panel. Clicking, typing or scrolling in the app it's using pauses it. Moving the mouse doesn't.
+- **It still asks** before steps that could do harm, and it doesn't click or type in blocked apps, such as Terminal, Mail and password managers.
+- **To turn it off**, choose **Live actions** again. It's off every time SpaceWalk starts, and no setting or file can turn it on.
+
+## Live input in a virtual machine
+
+In a virtual machine SpaceWalk can also start live, without the menu, when both of these are true:
 
 1. macOS reports that it's running in a virtual machine.
 2. `SPACEWALK_LIVE_INPUT` is set to `vm-only`.
 
-On a normal Mac, the second one alone changes nothing: it's still a dry run.
+On a normal Mac, the second one changes nothing: it's still a dry run.
 
 Use a macOS 26 virtual machine with nothing important signed in. Build SpaceWalk there, turn on Accessibility and Input Monitoring for it, then start it like this:
 
@@ -81,6 +90,6 @@ Use a macOS 26 virtual machine with nothing important signed in. Build SpaceWalk
 open --env SPACEWALK_LIVE_INPUT=vm-only dist/SpaceWalk.app
 ```
 
-Without Input Monitoring, the panel doesn't open, because SpaceWalk couldn't notice you taking over. To take over, move the mouse or type. To stop, press Esc twice.
+Without Input Monitoring, the panel doesn't open, because SpaceWalk couldn't notice you taking over. To stop it, press Esc twice. Clicking, typing or scrolling in the app it's using pauses it. Moving the mouse doesn't.
 
-We haven't yet tested live input or the local model's speed in a virtual machine.
+We haven't yet tested live input on many apps, or the local model's speed in a virtual machine.

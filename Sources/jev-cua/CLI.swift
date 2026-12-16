@@ -84,7 +84,8 @@ enum Usage {
                                       the questions and the policy; answers cached in C
       help
 
-    Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are always a dry run, and goals and sessions refuse to start.
+    Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are a dry run, and goals and sessions refuse to start.
+    With run --panel, the Live actions item in the menu bar lets the panel act for real until you turn it off or quit.
     global: --cwd <dir>             run as if started in <dir> (used by scripts/app-run.sh)
             --jev-endpoint E        typesafe (default) or gateway, this run only, over JEV_ENDPOINT
 

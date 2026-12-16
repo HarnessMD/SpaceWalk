@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import JevCore
+import Synchronization
 
 /// Every synthetic event SpaceWalk makes carries this value in `eventSourceUserData`, so the
 /// input monitor can tell our events from the user's (the opendive approach). An event without
@@ -14,10 +15,11 @@ public enum SpaceWalkEvent {
     public static func isOurs(_ event: CGEvent) -> Bool { event.getIntegerValueField(.eventSourceUserData) == tag }
 }
 
-/// SpaceWalk acts for real only in a virtual machine, and there only with SPACEWALK_LIVE_INPUT set to
-/// the phrase below. Our rule bars live actuation before phase 6 outside a VM; this makes the rule code.
-/// The variable alone is not enough: a `.env` file can set it. Everything that acts asks here: the live
-/// sink, `MacExecutor` (a dry run without it) and the suites.
+/// SpaceWalk acts for real only in two cases: in a virtual machine with SPACEWALK_LIVE_INPUT set to the
+/// phrase below, or while the person has the app's "Live actions" menu switch on. The variable alone is not
+/// enough: a `.env` file can set it. The switch is off at every launch, is kept in memory only, and no file,
+/// variable or argument sets it. Everything that acts asks here each time: the live sink, `MacExecutor`
+/// (a dry run without it) and the suites.
 public enum LiveInput {
     public static let variable = "SPACEWALK_LIVE_INPUT"
     public static let phrase = "vm-only"
@@ -27,8 +29,14 @@ public enum LiveInput {
         return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
     }()
 
-    public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment, inVM: Bool = isVirtualMachine) -> Bool {
-        inVM && env[variable] == phrase
+    private static let switchedOn = Mutex(false)
+    public static var isSwitchedOn: Bool { switchedOn.withLock { $0 } }
+    /// Only the "Live actions" menu item calls this, after the person has confirmed.
+    @MainActor public static func setSwitch(_ on: Bool) { switchedOn.withLock { $0 = on } }
+
+    public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment, inVM: Bool = isVirtualMachine,
+                                 switchedOn: Bool = isSwitchedOn) -> Bool {
+        switchedOn || (inVM && env[variable] == phrase)
     }
 
     /// For commands that make no sense as a dry run.
@@ -40,7 +48,7 @@ public enum LiveInputError: Error, Equatable, CustomStringConvertible {
     case couldNotCreate(String)
     public var description: String {
         switch self {
-        case .disabled: return "live input is off: it needs a virtual machine and \(LiveInput.variable)=\(LiveInput.phrase)"
+        case .disabled: return "live input is off: it needs the Live actions switch in the app's menu, or a virtual machine and \(LiveInput.variable)=\(LiveInput.phrase)"
         case .couldNotCreate(let what): return "could not create the event for \(what)"
         }
     }
@@ -176,12 +184,14 @@ public struct CGEventSink: EventSink {
     private let poster: Poster
     private let presser: Presser
     private let hitTester: HitTester
-    private let allowed: Bool
+    /// nil asks `LiveInput` before every event, so turning the switch off stops the next one.
+    private let fixedAllowed: Bool?
+    private var allowed: Bool { fixedAllowed ?? LiveInput.isAllowed() }
 
-    public init(targetPid: @escaping @Sendable () -> pid_t? = { nil }, allowed: Bool = LiveInput.isAllowed(),
+    public init(targetPid: @escaping @Sendable () -> pid_t? = { nil }, allowed: Bool? = nil,
                 presser: @escaping Presser = { _ in false }, hitTester: @escaping HitTester = { _, _ in .unknown },
                 poster: @escaping Poster = CGEventSink.systemPost) {
-        self.targetPid = targetPid; self.allowed = allowed; self.presser = presser
+        self.targetPid = targetPid; self.fixedAllowed = allowed; self.presser = presser
         self.hitTester = hitTester; self.poster = poster
     }
 

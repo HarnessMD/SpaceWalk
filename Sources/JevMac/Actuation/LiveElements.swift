@@ -10,7 +10,7 @@ import JevCore
 /// after a Yes, and both happen before any event, so the snapshot is the one the gate judged.
 /// An id that the snapshot no longer holds (the screen was read again in between) resolves to
 /// nil. The press then fails and the hit test reads `.unknown`, so the step is refused, never
-/// guessed. Live input still needs SPACEWALK_LIVE_INPUT=vm-only.
+/// guessed. Live input still needs `LiveInput.isAllowed`.
 public final class LiveElements: Perceiving, @unchecked Sendable {
     private let base: any Perceiving & ElementResolving
     private let lock = NSLock()
@@ -48,7 +48,7 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
     }
 
     /// The live sink over these references: AXPress, the hit test and keys to the task's app.
-    /// Refuses everything unless the process runs with SPACEWALK_LIVE_INPUT=vm-only.
+    /// Refuses everything unless `LiveInput.isAllowed`.
     public func sink() -> CGEventSink {
         .live(targetPid: { [self] in targetPid }, resolve: { [self] id in await element(id) })
     }
