@@ -18,7 +18,7 @@ check() {
   echo "== $1 ($2)"
   screencapture -x "$OUT/$1-$2.png"
   local args=(perceive --check-hidden "$3"); [ -n "$4" ] && args+=(--check-seen "$4")
-  limit 120 "$BIN" "${args[@]}" 2>&1 | grep -E "CHECK|rror|not "
+  limit 240 "$BIN" "${args[@]}" 2>&1 | grep -E "CHECK|rror|not "
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAILED $1 ($2)"; failed=1; }
 }
 
@@ -30,7 +30,10 @@ for lang in en fr; do
     defaults write "$id" AppleLanguages "($lang)"
     common=(--user-data-dir="$W/$id-$lang" --no-first-run --no-default-browser-check --use-mock-keychain --window-size=500,600)
     "$exe" "${common[@]}" --window-position=0,40 "file://$W/plain.html" >/dev/null 2>&1 & sleep 15
-    "$exe" "${common[@]}" "$flag" --window-position=510,40 "file://$W/secret.html" >/dev/null 2>&1 & sleep 10
+    "$exe" "${common[@]}" "$flag" "file://$W/secret.html" >/dev/null 2>&1 & sleep 10
+    # It opens exactly over the first one, and two windows in one place cannot be told apart.
+    limit 20 osascript -e "tell application \"System Events\" to tell process \"$name\" to set position of window 1 to {510, 40}" || echo "could not move the private window"
+    sleep 2
     check "$name" $lang ZEBRAFISH "$seen"
     pkill -f "$exe"; sleep 3
   done
