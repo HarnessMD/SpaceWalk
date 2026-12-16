@@ -224,4 +224,25 @@ import Testing
         #expect(executor.summaries == ["open_app Google Chrome"], "a launch has no safe inverse")
         #expect(events.all.last == .notice("nothing to undo"))
     }
+
+    /// Darrell's #45 drops the "cancelled: " prefix, so what the session sends is shown as it is:
+    /// a plain sentence, never the log token.
+    @Test func cancelReasonsReachThePanelAsPlainSentences() async {
+        let clock = ManualClock()
+        let perception = FakePerception()
+        let executor = FakeExecutor(perception: perception)
+        let events = Collector()
+        let session = CommandSession(decider: FakeJev(), perception: perception, executor: executor, log: RunLog.discarding(),
+                                     clock: clock, onEvent: { events.add($0) })
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "stop", isFinal: true, at: clock.now()))
+        #expect(events.all.contains(.cancelled(reason: "You told SpaceWalk to stop, so it stopped.")))
+        await session.cancelAll(.mouseCorner)
+        await session.cancelAll(.paused)
+        let reasons = events.all.compactMap { if case .cancelled(let r) = $0 { return r } else { return nil } }
+        #expect(reasons == CancelReason.allCases.map(\.sentence))
+        for why in CancelReason.allCases {
+            #expect(why.sentence.first?.isUppercase == true && why.sentence.hasSuffix("."))
+            #expect(why.sentence != why.rawValue, "the log token stays out of the panel")
+        }
+    }
 }

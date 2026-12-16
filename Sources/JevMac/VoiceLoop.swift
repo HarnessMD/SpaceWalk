@@ -94,7 +94,7 @@ public final class VoiceLoop: @unchecked Sendable {
             return true
         }
         guard changed else { return }
-        if paused { await session.cancelAll(reason: "paused") }
+        if paused { await session.cancelAll(.paused) }
         await boundary(reason: paused ? "paused" : "resumed")
     }
 

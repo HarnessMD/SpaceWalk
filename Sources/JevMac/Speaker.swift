@@ -110,7 +110,7 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
 
     /// The chime for a session event, if any.
     public static func chime(for event: SessionEvent) -> Chime? {
-        if case .cancelled(let reason) = event, reason == "kill phrase" { return .stopped }
+        if case .cancelled(let reason) = event, reason == CancelReason.killPhrase.sentence { return .stopped }
         return nil
     }
 
