@@ -50,13 +50,18 @@ public final class PushToTalkSession: Sendable {
         let events = provider.events
         let pipe = pipeline
         let consumer = Task {
-            for await ev in events {
-                if case .transcript(let t) = ev {
-                    if minSpeechRMS <= 0 || audio.peakRMS >= minSpeechRMS {
-                        await pipe.ingest(segmentText: t.segmentText, isFinal: t.isFinal, at: t.at)
-                    }
-                }
+            // Words can be handled before the first loud chunk is read. They are kept until then, and
+            // dropped only if the whole recording stays silent.
+            var early: [TranscriptEvent] = []
+            func passOn() async {
+                guard minSpeechRMS <= 0 || audio.peakRMS >= minSpeechRMS else { return }
+                for t in early { await pipe.ingest(segmentText: t.segmentText, isFinal: t.isFinal, at: t.at) }
+                early = []
             }
+            for await ev in events {
+                if case .transcript(let t) = ev { early.append(t); await passOn() }
+            }
+            await passOn()
         }
 
         await audio.waitUntilFinished()
