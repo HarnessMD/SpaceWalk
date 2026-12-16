@@ -123,6 +123,11 @@ public struct AgentPanel: View {
         return false
     }
 
+    private var statusColor: Color {
+        if paused { return .yellow }
+        return activity.active ? Color(red: 0.36, green: 0.24, blue: 0.96) : Color(white: 0.37)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -139,7 +144,7 @@ public struct AgentPanel: View {
                     .accessibilityAction(named: "Dock top right") { commands.dock(.right) }
                 Text(activity.title).bold()
                     .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(paused ? Color.yellow : Color(red: 0.36, green: 0.24, blue: 0.96), in: Capsule())
+                    .background(statusColor, in: Capsule())
                     .foregroundStyle(paused ? Color.black : Color.white)
                 Spacer()
                 Button(action: commands.stopAll) {
@@ -210,7 +215,11 @@ public struct AgentPanel: View {
                         }
                         Spacer()
                         if activity.offersNewInstructions {
-                            Button("Give new instructions") { editingInstructions = true }
+                            VStack(spacing: 3) {
+                                Button("Give new instructions") { editingInstructions = true }
+                                Text("or hold ⌃Space").font(.callout)
+                                    .accessibilityLabel("Or hold Control Space to talk")
+                            }
                             if paused { Button("Resume", action: commands.resume) }
                         } else if case .listening = activity {
                             Text("Release to finish")
