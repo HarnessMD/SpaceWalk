@@ -127,8 +127,12 @@ import Testing
             audioFramesCount: 28,
             audioSamples: pcmTail
         )
-        let roundTripped = try JSONDecoder().decode(TurnEndInput.self, from: JSONEncoder().encode(inputWithAudio))
-        #expect(roundTripped.audioSamples == pcmTail)
+        let encoded = try JSONEncoder().encode(inputWithAudio)
+        let encodedText = String(decoding: encoded, as: UTF8.self)
+        #expect(!encodedText.contains("audioSamples"), "raw PCM audio must never serialize into JSON logs")
+        let roundTripped = try JSONDecoder().decode(TurnEndInput.self, from: encoded)
+        #expect(roundTripped.audioSamples.isEmpty)
+        #expect(inputWithAudio.audioSamples == pcmTail)
 
         let legacyInputJSON = #"{"transcript":"Open Notes","silenceMs":650,"speechDurationMs":700,"audioFramesCount":22}"#
         let legacyDecoded = try JSONDecoder().decode(TurnEndInput.self, from: Data(legacyInputJSON.utf8))
