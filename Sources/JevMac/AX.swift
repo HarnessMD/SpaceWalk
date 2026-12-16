@@ -298,12 +298,36 @@ public enum Browser {
     static let bundleIds = Config.browserBundleIds
     static func isBrowser(_ bundleId: String) -> Bool { bundleIds.contains(bundleId) }
 
-    /// Whether the browser's own words on screen are English: the Mac's first language, and the app's if
-    /// the user chose another for it. A browser that brings its own language whatever the Mac's is
-    /// (a Firefox download can) is not noticed.
-    static func isEnglish(_ bundleId: String) -> Bool {
+    private static let english = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
+    /// Whether the browser's own words on screen are English: the Mac's first language, the app's if the
+    /// user chose another for it, and the menu bar, because a browser can bring its own language (a
+    /// Firefox download does). Only a yes is remembered: changing the language takes a restart.
+    static func isEnglish(_ bundleId: String, pid: pid_t) -> Bool {
         let app = (CFPreferencesCopyAppValue("AppleLanguages" as CFString, bundleId as CFString) as? [String])?.first
-        return [app, Locale.preferredLanguages.first].compactMap { $0 }.allSatisfy { $0 == "en" || $0.hasPrefix("en-") }
+        guard [app, Locale.preferredLanguages.first].compactMap({ $0 }).allSatisfy({ $0 == "en" || $0.hasPrefix("en-") }) else { return false }
+        if english.withLock({ $0.contains(pid) }) { return true }
+        guard Blackout.isEnglishMenu(menuTitles(pid)) else { return false }
+        english.withLock { _ = $0.insert(pid) }
+        return true
+    }
+
+    /// Empty when the app does not answer in time. Runs on the capture queue too, so it uses none of
+    /// `AX`'s shared state.
+    private static func menuTitles(_ pid: pid_t) -> [String] {
+        func value(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(e, 0.25)
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        guard let bar = value(AXUIElementCreateApplication(pid), kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+              let items = value(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] else { return [] }
+        var out: [String] = []
+        for item in items.prefix(8) {
+            guard let title = value(item, kAXTitleAttribute) as? String else { return [] }
+            out.append(title)
+        }
+        return out
     }
 
     /// Chrome's profile picker ("Who's using Chrome?") is its key window while it is open: new-tab

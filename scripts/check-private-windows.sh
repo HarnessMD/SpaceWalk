@@ -49,6 +49,20 @@ for lang in en fr; do
     pkill -f "$exe"; sleep 3
   fi
 
+  # GitHub's Firefox speaks only English. Mozilla's French one does so whatever the Mac's language is.
+  if [ $lang = en ]; then
+    curl -fsSL -o "$W/ff.dmg" "https://download.mozilla.org/?product=firefox-latest-ssl&os=osx&lang=fr" && mkdir -p "$W/mnt" "$W/apps" \
+      && hdiutil attach -quiet -nobrowse -mountpoint "$W/mnt" "$W/ff.dmg" && cp -R "$W/mnt/Firefox.app" "$W/apps/" && hdiutil detach -quiet "$W/mnt"
+    exe="$W/apps/Firefox.app/Contents/MacOS/firefox"
+    if [ -x "$exe" ]; then
+      mkdir -p "$W/ff-own"; cp "$W/ff-en/user.js" "$W/ff-own/"
+      "$exe" -profile "$W/ff-own" -width 500 -height 600 "file://$W/plain.html" >/dev/null 2>&1 & sleep 20
+      "$exe" -profile "$W/ff-own" -private-window "file://$W/secret.html" >/dev/null 2>&1 & sleep 12
+      check "Firefox in French" on-an-English-Mac ZEBRAFISH ""
+      pkill -f "$exe"; sleep 3
+    else echo "FAILED could not get the French Firefox"; failed=1; fi
+  fi
+
   # Safari shows no page content on GitHub's Macs, so its own private start page is the test.
   defaults write com.apple.Safari AppleLanguages "($lang)"; defaults write -g AppleLanguages "($lang)"
   open -a Safari "$W/plain.html"; sleep 10

@@ -126,6 +126,25 @@ struct CaptureLimitsTests {
         #expect(b.covers(app: app, title: "News, Private Browsing", listed: [], english: true))
     }
 
+    /// Titles of private and ordinary windows, some in no language at all: the answer never depends on them.
+    @Test(arguments: ["Navigation privée", "Privater Modus", "Navegación privada", "プライベートブラウズ", "隐私浏览", "Приватный просмотр", "التصفح الخاص", "News", "qwzx", ""])
+    func outsideEnglishNoTitleMakesABrowserWindowReadable(title: String) {
+        let b = Blackout()
+        for browser in Self.browsers {
+            #expect(b.covers(app: AppIdentity(name: "Browser", bundleId: browser, pid: 7), title: title, listed: [], english: false))
+            let marked = b.markPrivate([Self.window(1, title)], pid: 7, browser: browser, reported: [Self.says("Page \(title)")], english: false)
+            #expect(b.hidden(in: marked) == [1])
+        }
+    }
+
+    @Test func onlyAFullEnglishMenuBarCountsAsEnglish() {
+        #expect(Blackout.isEnglishMenu(["Apple", "Firefox", "File", "Edit", "View", "History"]))
+        for other in [["Apple", "Firefox", "Fichier", "Édition", "Affichage"], ["Apple", "Firefox", "Datei", "Bearbeiten", "Ansicht"],
+                      ["Apple", "Safari", "ファイル", "編集", "表示"], ["Apple", "Firefox"], ["Apple", "Firefox", "File"], []] {
+            #expect(!Blackout.isEnglishMenu(other))
+        }
+    }
+
     @Test func anOrdinarySafariWindowIsReadInEveryLanguage() {
         let b = Blackout(), safari = AppIdentity(name: "Safari", bundleId: "com.apple.Safari", pid: 7)
         #expect(!b.covers(app: safari, title: "Actualités", listed: ["Actualités"], english: false))

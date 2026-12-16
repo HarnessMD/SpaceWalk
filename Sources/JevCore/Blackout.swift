@@ -80,6 +80,11 @@ public struct Blackout: Codable, Sendable, Equatable {
         return !english
     }
 
+    /// Whether a browser speaks English, from the titles in its menu bar. No answer, or half a menu bar
+    /// while it starts, is not English. There is no list of other languages: whatever is not English is
+    /// treated the same way.
+    public static func isEnglishMenu(_ titles: [String]) -> Bool { Set(["File", "Edit", "View"]).isSubset(of: titles) }
+
     /// Whether nothing may be read from the window an app has in front.
     public func covers(app: AppIdentity, title: String?, listed: [String], english: Bool) -> Bool {
         covers(bundleId: app.bundleId, title: title)

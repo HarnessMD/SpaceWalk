@@ -206,7 +206,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         var out = windows, asked: Set<Int32> = []
         for w in windows {
             guard let pid = w.pid, let bundle = w.bundleId, Browser.isBrowser(bundle), asked.insert(pid).inserted else { continue }
-            out = blackout.markPrivate(out, pid: pid, browser: bundle, reported: reportedWindows(pid), english: Browser.isEnglish(bundle))
+            out = blackout.markPrivate(out, pid: pid, browser: bundle, reported: reportedWindows(pid), english: Browser.isEnglish(bundle, pid: pid))
         }
         return out
     }

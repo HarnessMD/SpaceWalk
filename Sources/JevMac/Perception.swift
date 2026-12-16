@@ -57,7 +57,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
         // Only a browser's private window needs the window list: its own title may not give it away.
         let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
-        if blackout.covers(app: app, title: title, listed: listed, english: Browser.isEnglish(app.bundleId)) {
+        if blackout.covers(app: app, title: title, listed: listed, english: Browser.isBrowser(app.bundleId) && Browser.isEnglish(app.bundleId, pid: app.pid)) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
             cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil
