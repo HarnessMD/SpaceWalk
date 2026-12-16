@@ -245,4 +245,42 @@ struct PanelHostTests {
         #expect(host.takenOver == ActionRunner.pausedByYou)
         #expect(host.notice == nil)
     }
+
+    /// Issue #69: while a voice command acts, a typed request is refused: nothing is resumed or
+    /// planned, and the panel says why. Once voice is done, the request runs and gives the lock back.
+    @Test func aRequestWaitsForNoVoiceCommand() async {
+        let lock = ActingLock()
+        let replanner = RecordingReplanner()
+        let host = PanelHost(replanner: replanner, lock: lock) { events in
+            ActionRunner(sink: RecordingEventSink(), perception: StillScreen(Self.notes), onEvent: events, sleep: { _ in })
+        }
+        await host.runner.takeOver()
+        #expect(lock.acquire(.voice))
+        host.submit("make it bold")
+        await host.pending?.value
+        #expect(host.notice == ActingLock.refusal(.panel))
+        #expect(replanner.instructions.isEmpty)
+        #expect(await host.runner.state == .paused, "a refused request resumes nothing")
+
+        lock.release(.voice)
+        host.submit("make it bold")
+        await host.pending?.value
+        #expect(replanner.instructions == ["make it bold"])
+        #expect(lock.holder == nil, "the request gave the lock back")
+    }
+
+    /// Issue #69: the voice side's pause pauses the panel's task, saying why; its kill phrase stops it.
+    @Test func voicesPauseAndStopReachTheRunner() async {
+        let lock = ActingLock()
+        let host = PanelHost(replanner: RecordingReplanner(), lock: lock) { events in
+            ActionRunner(sink: RecordingEventSink(), perception: StillScreen(Self.notes), onEvent: events, sleep: { _ in })
+        }
+        await lock.stopOthers(than: .voice, .paused)
+        await host.sync()
+        #expect(host.runState == .paused)
+        await host.runner.resume()
+        await lock.stopOthers(than: .voice, .killPhrase)
+        await host.sync()
+        #expect(host.runState == .stopped)
+    }
 }

@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import Synchronization
 import class JevCore.ActionRunner
+import class JevCore.ActingLock
 import struct JevCore.AgentCursorState
 import protocol JevCore.Replanning
 import enum JevCore.SessionEvent
@@ -45,6 +46,8 @@ public final class PanelHost: PanelCommands {
     @ObservationIgnored public private(set) var pending: Task<Void, Never>?
 
     private let replanner: any Replanning
+    /// Shared with the voice session (#69): a request runs only while the voice side isn't acting.
+    private let lock: ActingLock?
     private let revoke: @MainActor () -> Void
     private let inbox: EventInbox
     @ObservationIgnored private var step: String?
@@ -56,18 +59,24 @@ public final class PanelHost: PanelCommands {
 
     /// `makeRunner` builds the runner with the event sink it is given, so every runner event
     /// reaches the host in order. Other session events go to `handle(_:)`.
-    public init(replanner: any Replanning, revokeHostedVision: @escaping @MainActor () -> Void = {},
+    public init(replanner: any Replanning, lock: ActingLock? = nil, revokeHostedVision: @escaping @MainActor () -> Void = {},
                 makeRunner: (@escaping @Sendable (SessionEvent) -> Void) -> ActionRunner) {
         let inbox = EventInbox()
         let ref = HostRef()
         self.inbox = inbox
         self.replanner = replanner
+        self.lock = lock
         self.revoke = revokeHostedVision
         self.runner = makeRunner { event in
             inbox.put(event)
             Task { @MainActor in ref.host?.drain() }
         }
         ref.host = self
+        // The voice side's pause pauses this task; its kill phrase and mouse corner stop it.
+        let runner = self.runner
+        lock?.register(.panel) { why in
+            if why == .paused { await runner.takeOver(reason: why.sentence) } else { await runner.stop() }
+        }
     }
 
     // MARK: PanelCommands
@@ -82,6 +91,8 @@ public final class PanelHost: PanelCommands {
     /// the loop plans the task again from a fresh observation.
     public func resume() {
         pending = Task {
+            guard take() else { return }
+            defer { lock?.release(.panel) }
             await runner.resume()
             reason = nil; notice = nil; interrupted = false
             await sync()
@@ -96,6 +107,8 @@ public final class PanelHost: PanelCommands {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         pending = Task {
+            guard take() else { return }
+            defer { lock?.release(.panel) }
             await runner.resume()
             await runner.beginTask()
             reason = nil; step = nil; done = 0; notice = nil; interrupted = false
@@ -104,6 +117,14 @@ public final class PanelHost: PanelCommands {
             await replanner.replan(text)
             await runner.taskEnded()
         }
+    }
+
+    /// Takes the shared lock for one request. Refused while the voice side is acting: nothing is
+    /// resumed or planned, and the panel says why.
+    private func take() -> Bool {
+        guard let lock, !lock.acquire(.panel) else { return true }
+        notice = ActingLock.refusal(.panel)
+        return false
     }
 
     public func dock(_ position: PanelDock) { dock = position }

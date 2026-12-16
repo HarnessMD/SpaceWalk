@@ -132,7 +132,9 @@ enum Run {
         var cfg = CommandSession.Config()
         cfg.installedApps = InstalledApps.names()
         cfg.runningApps = Set(NSWorkspaceRunning.names())
-        let session = CommandSession(decider: decider, perception: perception, executor: executor, log: log, config: cfg) { ev in
+        // Voice and the panel act one at a time; voice's pause, "stop" and corner reach the panel (#69).
+        let acting = ActingLock()
+        let session = CommandSession(decider: decider, perception: perception, executor: executor, log: log, config: cfg, lock: acting) { ev in
             printer?.print(ev)
             if let phrase = Speaker.phrase(for: ev) { speaker.say(phrase) }
             if let chime = Speaker.chime(for: ev) { speaker.chime(chime) }
@@ -202,7 +204,7 @@ enum Run {
         // --panel: see TypedPanelUI for what stays refused until the VM checks. Without Input
         // Monitoring it is nil and the voice loop runs alone.
         let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: swappableDecider,
-                                                      inner: executor, ui: ui, startup: startupHost) : nil
+                                                      inner: executor, lock: acting, ui: ui, startup: startupHost) : nil
         typedRef.value = typed
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
@@ -433,10 +435,9 @@ final class Stopper: @unchecked Sendable {
     }
 
     func panic() async {
-        guard !loop.isPaused else { return }
+        guard !loop.isPaused else { await typed?.stopIfActing(); return }
         speaker.stop()
-        await session.cancelAll(.mouseCorner)
-        await typed?.stop()
+        await session.cancelAll(.mouseCorner)   // stops the panel's task too, through the shared lock
         await loop.setPaused(true)
         speaker.say("Stopped")
     }

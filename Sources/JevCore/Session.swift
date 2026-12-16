@@ -218,10 +218,15 @@ public actor CommandSession {
     /// The last action while it can still be reversed, with the app it ran in (status menu Undo).
     private var undoable: (action: Action, detail: String, bundleId: String, appName: String)?
 
+    /// Shared with the panel's runner when both run (#69): one acts at a time, and this side's
+    /// pause, kill phrase and mouse corner stop the panel's task too.
+    private let lock: ActingLock?
+
     public init(decider: any JevDeciding, perception: any Perceiving, executor: any Executing, log: RunLog,
-                clock: any Clock = SystemClock(), config: Config = Config(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                clock: any Clock = SystemClock(), config: Config = Config(), lock: ActingLock? = nil,
+                onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         self.decider = decider; self.perception = perception; self.executor = executor; self.log = log
-        self.clock = clock; self.config = config; self.onEvent = onEvent
+        self.clock = clock; self.config = config; self.lock = lock; self.onEvent = onEvent
     }
 
     // MARK: Inputs
@@ -345,6 +350,7 @@ public actor CommandSession {
         onEvent(.cancelled(reason: why.sentence))
         onEvent(.pendingConfirmation(nil))
         log.log("cancel", ["reason": .string(why.rawValue)])
+        await lock?.stopOthers(than: .voice, why)
     }
 
     public var pendingCandidate: Candidate? { pending }
@@ -703,6 +709,12 @@ public actor CommandSession {
 
     // MARK: Dispatch
 
+    static func refused(_ candidate: Candidate, _ sentence: String) -> ExecutionOutcome {
+        ExecutionOutcome(result: ActionResult(dispatchId: "", status: .failed, detail: sentence, tookMs: 0),
+                         verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
+                                                    outcome: .failed, evidence: .none, nextStep: "observe"))
+    }
+
     /// `spoken` is false for an action from the status menu (Undo): no last word to time it from.
     private func dispatch(_ candidate: Candidate, observation: Observation, utteranceId: String, revision: Int, decidedAt: TimeInterval, spoken: Bool = true) async {
         executing = true
@@ -719,7 +731,13 @@ public actor CommandSession {
                              "last_word_to_dispatch_ms": .number((entry.dispatchedAt - lastWord) * 1000)])
         onEvent(.dispatched(entry, candidate))
 
-        let outcome = await executor.execute(candidate, observation: observation)
+        let outcome: ExecutionOutcome
+        if let lock, !lock.acquire(.voice) {
+            outcome = Self.refused(candidate, ActingLock.refusal(.voice))   // the panel is acting
+        } else {
+            outcome = await executor.execute(candidate, observation: observation)
+            lock?.release(.voice)
+        }
         entry.status = outcome.result.status
         if let i = ledger.firstIndex(where: { $0.dispatchId == entry.dispatchId }) { ledger[i] = entry }
         recentActions.append(candidate.summary)
