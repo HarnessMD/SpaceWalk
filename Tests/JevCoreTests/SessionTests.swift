@@ -87,6 +87,14 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         }
     }
 
+    /// Waits until the executor has run `count` actions (bounded, 5 s), then until the session is
+    /// idle, so a late extra dispatch still shows. A fixed sleep flaked on slow CI (issue #62).
+    func settle(_ session: CommandSession, _ executor: FakeExecutor, count: Int) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while executor.summaries.count < count, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        await drain(session)
+    }
+
     @Test func confidentClickPressesTheNamedElement() async {
         let clock = ManualClock()
         let els = [Element(id: "e01", role: "button", text: "Take Photo", where: "bottom-center", editable: false, secure: false, frame: Frame(x: 0, y: 0, width: 10, height: 10)),
@@ -165,7 +173,7 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the notes", isFinal: false, at: 0))
         try? await Task.sleep(for: .milliseconds(30))
         await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the notes app", isFinal: true, at: 0.03))
-        try? await Task.sleep(for: .milliseconds(500))
+        await settle(session, executor, count: 1)
         #expect(executor.summaries == ["open_app Notes"])
 
         // Free text: "google search norbert" in flight when the final arrives; the superseded
@@ -173,7 +181,7 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "google search norbert", isFinal: false, at: 1))
         try? await Task.sleep(for: .milliseconds(30))
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "google search norbert wiener", isFinal: true, at: 1.03))
-        try? await Task.sleep(for: .milliseconds(600))
+        await settle(session, executor, count: 2)
         #expect(executor.summaries == ["open_app Notes", "web_search google 'norbert wiener'"])
     }
 
