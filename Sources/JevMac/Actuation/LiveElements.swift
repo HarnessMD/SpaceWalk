@@ -25,6 +25,17 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
         return o
     }
 
+    /// The task's app, even behind another (#63). Keys and text then go to its process. An
+    /// unreadable app leaves no snapshot, so nothing resolves.
+    public func observe(app pinned: AppIdentity?) async -> Observation {
+        let o = await base.observe(app: pinned)
+        lock.withLock {
+            snapshotId = o.unavailable ? nil : o.snapshotId
+            pid = !o.unavailable && o.app.pid > 0 ? o.app.pid : nil
+        }
+        return o
+    }
+
     public func invalidate() async { await base.invalidate() }
 
     /// The app the runner last observed: keys and text go to its process.

@@ -64,6 +64,24 @@ final class TestClock: @unchecked Sendable {
 actor Waits { var ms: [Int] = []; func add(_ n: Int) { ms.append(n) } }
 actor Holder { var runner: ActionRunner?; func set(_ r: ActionRunner) { runner = r } }
 
+/// The front app and the task's app apart (#63): `observe(app:)` reads the asked app behind
+/// another, or reports it unavailable when it can't.
+actor TwoApps: Perceiving {
+    private var front: Observation
+    private let behind: [Int32: Observation]
+    init(front: Observation, behind: [Observation] = []) {
+        self.front = front
+        self.behind = Dictionary(behind.map { ($0.app.pid, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+    func setFront(_ o: Observation) { front = o }
+    func observe() async -> Observation { front }
+    func observe(app: AppIdentity?) async -> Observation {
+        guard let app, app.pid != front.app.pid else { return front }
+        return behind[app.pid] ?? .unavailable(app)
+    }
+    func invalidate() async {}
+}
+
 struct ActionRunnerTests {
     static func el(_ id: String, _ text: String, role: String = "button", x: Double = 100) -> Element {
         Element(id: id, role: role, text: text, where: "center", editable: false, secure: false,
@@ -161,6 +179,89 @@ struct ActionRunnerTests {
         await r.resume()
         #expect(await r.enqueue([.init(.click(elementId: "e02"))], since: mark) == false)
         #expect(await r.refusal == ActionRunner.stoppedBefore)
+    }
+
+    // MARK: The task's app behind another (Jim, #63): Background mode keeps working in it.
+
+    static let keyA: ActionRunner.Step = .init(.key(.char("a")))
+    static let keyB: ActionRunner.Step = .init(.key(.char("b")))
+
+    @Test func aBackgroundStepActsInTheTaskAppBehindAnother() async {
+        let sink = RecordingEventSink()
+        let events = EventLog()
+        let screens = TwoApps(front: Self.notesScreen, behind: [Self.notesScreen])
+        let r = Self.runner(sink, events: events, perception: screens, pointer: false)
+        await r.enqueue([Self.keyA])
+        #expect(await r.run().map(\.1) == [.done])
+        await screens.setFront(Self.mailScreen)   // the user works in Mail; the task stays in Notes
+        await r.enqueue([Self.keyB])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await r.state == .ready)
+        #expect(await r.taskApp == Self.notes)
+        #expect(await sink.events.count == 4, "both keys went to Notes")
+        #expect(!events.all.contains { if case .cancelled = $0 { return true }; return false })
+    }
+
+    @Test func aTaskAppThatCannotBeReadRefusesTheStep() async {
+        let sink = RecordingEventSink()
+        let screens = TwoApps(front: Self.notesScreen)
+        let r = Self.runner(sink, perception: screens, pointer: false)
+        await r.enqueue([Self.keyA])
+        _ = await r.run()
+        await screens.setFront(Self.mailScreen)
+        await r.enqueue([Self.keyB])
+        #expect(await r.run().map(\.1) == [.refused("I can't read Notes right now, so nothing was done.")])
+        #expect(await sink.events.count == 2, "nothing was sent to Mail")
+        #expect(await r.state == .ready)
+    }
+
+    @Test func driveModeStillStopsWhenTheUserSwitchesApps() async {
+        let screens = TwoApps(front: Self.notesScreen, behind: [Self.notesScreen])
+        let r = Self.runner(RecordingEventSink(), perception: screens, pointer: true)
+        await r.enqueue([Self.keyA])
+        _ = await r.run()
+        await screens.setFront(Self.mailScreen)
+        await r.enqueue([Self.keyB])
+        #expect(await r.run().map(\.1) == [.cancelled("You switched to Mail, so SpaceWalk stopped working in Notes.")])
+    }
+
+    @Test func theTaskAppIsNilBeforeThePinAndWhileARepinWaits() async {
+        let screens = TwoApps(front: Self.notesScreen)
+        let r = Self.runner(RecordingEventSink(), perception: screens, inner: FakeInner(), pointer: false)
+        #expect(await r.taskApp == nil)
+        let open = Candidate(id: "c10", snapshotId: "s1", action: .openApp(bundleId: "com.apple.mail", name: "Mail"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open))])
+        _ = await r.run()
+        #expect(await r.pinnedApp == Self.notes)
+        #expect(await r.taskApp == nil, "the loop reads the front app until Mail is pinned")
+        await screens.setFront(Self.mailScreen)
+        await r.enqueue([Self.keyA])
+        _ = await r.run()
+        #expect(await r.taskApp == Self.mail)
+    }
+
+    @Test func aMenuCommandThatBringsTheTaskAppForwardIsOurOwn() async {
+        let holder = Holder()
+        actor MenuPresser: Executing {
+            let holder: Holder
+            init(_ h: Holder) { holder = h }
+            func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+                // Pressing a background app's menu item may bring it to the front.
+                await holder.runner?.observe(InputObservation(.appActivated, targetPid: 1))
+                return await FakeInner().execute(candidate, observation: observation)
+            }
+        }
+        let screens = TwoApps(front: Self.notesScreen, behind: [Self.notesScreen])
+        let r = Self.runner(RecordingEventSink(), perception: screens, inner: MenuPresser(holder), pointer: false)
+        await holder.set(r)
+        await r.enqueue([Self.keyA])
+        _ = await r.run()
+        await screens.setFront(Self.mailScreen)
+        let menu = Candidate(id: "c11", snapshotId: "s1", action: .menuItem(id: "m1", path: "Format > Bold"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(menu))])
+        #expect(await r.run().count == 1)
+        await r.observe(InputObservation(.appActivated, targetPid: 1))   // within the grace after it
+        #expect(await r.state == .ready)
     }
 
     @Test func aStepCutOffByStopSaysYouStoppedSpaceWalk() async {

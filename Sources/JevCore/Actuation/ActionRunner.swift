@@ -216,6 +216,17 @@ public actor ActionRunner {
 
     /// A new user request starts: the next step pins whatever app it finds in front.
     public func beginTask() { pinnedApp = nil; repinTo = nil; scopeSent = nil }
+
+    /// The app the task acts in, for the loop's looks (Jim, with #63's `observe(app:)`). Nil
+    /// before the first step pins one, and while an app SpaceWalk opened is waiting to be pinned:
+    /// the loop then reads the app in front.
+    public var taskApp: AppIdentity? { repinTo == nil ? pinnedApp : nil }
+
+    /// A look at the screen for a step. Background mode reads the task's app even when another
+    /// app is in front; Drive mode reads the front app, as it needs the task's app there.
+    private func look(_ app: AppIdentity?) async -> Observation {
+        allowPointer ? await perception.observe() : await perception.observe(app: app)
+    }
     public static let ownActivationGrace = 1.0
 
     /// - Parameters:
@@ -251,7 +262,7 @@ public actor ActionRunner {
         openTasks += 1
         guard pinnedApp == nil else { return }
         targetApp = nil   // unknown until read: any click, key or scroll counts meanwhile
-        let o = await perception.observe()
+        let o = await perception.observe(app: taskApp)
         if pinnedApp == nil { targetApp = o.app.pid }
     }
 
@@ -307,16 +318,25 @@ public actor ActionRunner {
         let started = epoch
         showing = false
         let label = step.action.label
-        let observation = await perception.observe()
-        let target = step.action.elementId.flatMap { observation.element(id: $0) }
-        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
-
+        var observation = await look(taskApp)
         // 0. The step must act in the task's app, on the element it was decided for.
-        if pinnedApp == nil { pinnedApp = observation.app; scope(.front) }
         if let expected = repinTo {
             repinTo = nil
-            if expected(observation.app) { pinnedApp = observation.app; scope(.front) }
+            if expected(observation.app) {
+                pinnedApp = observation.app; scope(.front)
+            } else if !allowPointer, let pin = pinnedApp {
+                observation = await perception.observe(app: pin)   // not the app SpaceWalk opened: stay in the task's
+            }
         }
+        if pinnedApp == nil, !observation.unavailable { pinnedApp = observation.app; scope(.front) }
+        // Background mode: the task's app could not be read (quit, or this perception sees only
+        // the app in front). Refused, never acted on in another app.
+        if !allowPointer, observation.unavailable || (pinnedApp.map { $0.pid != observation.app.pid } ?? false) {
+            scope(.unknown)
+            return .refused(Self.cantRead(pinnedApp?.name ?? observation.app.name))
+        }
+        let target = step.action.elementId.flatMap { observation.element(id: $0) }
+        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
         if let pin = pinnedApp, pin.pid != observation.app.pid {
             scope(.covered)   // another app is in front of the task's app
             let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
@@ -350,7 +370,8 @@ public actor ActionRunner {
             guard answer == .yes else { return .declined(answer) }
             // The screen may have changed while the card was open: the target must still be the same.
             await perception.invalidate()
-            fresh = await perception.observe()
+            fresh = await look(taskApp)
+            if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
             if let id = step.action.elementId {
                 guard let again = fresh.element(id: id), let t = target,
                       again.role == t.role, again.text == t.text, again.secure == t.secure else {
@@ -631,6 +652,9 @@ public actor ActionRunner {
         let a = appName(app)
         return "I can't click \(t.isEmpty ? "that" : t) while \(a) is behind another window. Bring \(a) to the front, then ask again."
     }
+
+    /// The task's app could not be read: it has quit, or the perception sees only the front app (Jim).
+    public static func cantRead(_ app: String) -> String { "I can't read \(appName(app)) right now, so nothing was done." }
 
     /// An app's name for the panel: "the app" when it has none (Pam, as for the card).
     static func appName(_ app: String) -> String {
