@@ -96,6 +96,9 @@ public struct Observation: Codable, Sendable, Equatable {
     public var elements: [Element]     // <= 100
     /// Labelled pressables outside the visible area (plan section 5, off-screen option).
     public var offscreen: [Element]
+    /// Visible controls left out of `elements` because their label is on the deny list ("Send",
+    /// "Delete"). Never offered to a decider; the gate uses them for its confirmation card.
+    public var withheld: [Element]
     /// The front tab's host name in a browser ("en.wikipedia.org"), never the path, query, or
     /// title (plan section 5 privacy rule, host added 2026-09-20 for goal mode).
     public var pageHost: String?
@@ -105,12 +108,13 @@ public struct Observation: Codable, Sendable, Equatable {
     public var tookMs: Double
 
     public init(snapshotId: String, takenAt: TimeInterval, app: AppIdentity, focusedField: FocusedField?,
-                elements: [Element], offscreen: [Element] = [], pageHost: String? = nil, menus: [MenuItem] = [], truncated: Bool, tookMs: Double) {
+                elements: [Element], offscreen: [Element] = [], withheld: [Element] = [], pageHost: String? = nil, menus: [MenuItem] = [], truncated: Bool, tookMs: Double) {
+        self.withheld = withheld
         self.snapshotId = snapshotId; self.takenAt = takenAt; self.app = app; self.focusedField = focusedField
         self.elements = elements; self.offscreen = offscreen; self.pageHost = pageHost; self.menus = menus; self.truncated = truncated; self.tookMs = tookMs
     }
 
-    enum CodingKeys: String, CodingKey { case snapshotId, takenAt, app, focusedField, elements, offscreen, pageHost, menus, truncated, tookMs }
+    enum CodingKeys: String, CodingKey { case snapshotId, takenAt, app, focusedField, elements, offscreen, withheld, pageHost, menus, truncated, tookMs }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         snapshotId = try c.decode(String.self, forKey: .snapshotId)
@@ -119,6 +123,7 @@ public struct Observation: Codable, Sendable, Equatable {
         focusedField = try c.decodeIfPresent(FocusedField.self, forKey: .focusedField)
         elements = try c.decode([Element].self, forKey: .elements)
         offscreen = try c.decodeIfPresent([Element].self, forKey: .offscreen) ?? []
+        withheld = try c.decodeIfPresent([Element].self, forKey: .withheld) ?? []
         pageHost = try c.decodeIfPresent(String.self, forKey: .pageHost)
         menus = try c.decodeIfPresent([MenuItem].self, forKey: .menus) ?? []
         truncated = try c.decode(Bool.self, forKey: .truncated)

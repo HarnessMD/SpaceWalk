@@ -9,4 +9,17 @@ struct ElementSeamTests {
         #expect(e.fromPixels == nil)
         #expect(!String(decoding: try JSONEncoder().encode(e), as: UTF8.self).contains("fromPixels"), "unset, it is not written either")
     }
+
+    @Test func observationsSavedBeforeWithheldStillDecode() throws {
+        let old = #"{"snapshotId":"s1","takenAt":1,"app":{"name":"Mail","bundleId":"x","pid":1},"elements":[],"truncated":false,"tookMs":1}"#
+        #expect(try JSONDecoder().decode(Observation.self, from: Data(old.utf8)).withheld.isEmpty)
+    }
+
+    @Test func withheldControlsSurviveARoundTripAndAreNotElements() throws {
+        let send = Element(id: "w01", role: "button", text: "Send", where: "center", editable: false, secure: false, frame: Frame(x: 0, y: 0, width: 10, height: 10))
+        let o = Observation(snapshotId: "s1", takenAt: 1, app: AppIdentity(name: "Mail", bundleId: "x", pid: 1), focusedField: nil, elements: [], withheld: [send], truncated: false, tookMs: 1)
+        let back = try JSONDecoder().decode(Observation.self, from: JSONEncoder().encode(o))
+        #expect(back.withheld == [send])
+        #expect(back.elements.isEmpty && back.offscreen.isEmpty)
+    }
 }
