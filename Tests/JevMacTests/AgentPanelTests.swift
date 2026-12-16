@@ -10,7 +10,7 @@ struct AgentPanelTests {
         #expect(PanelWindowVisibility.frontmost.allowsOutline)
         #expect(PanelWindowVisibility.frontmost.label(for: .window) == "This window")
         for name in [nil, "?", "  "] {
-            #expect(PanelWindowVisibility.covered(app: name).label(for: .window) == "Behind another window")
+            #expect(PanelWindowVisibility.covered(app: name).label(for: .window) == "Hidden window")
         }
     }
 

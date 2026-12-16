@@ -15,7 +15,7 @@ public enum PanelWindowVisibility: Equatable, Sendable {
     func label(for scope: ViewingScope) -> String {
         guard scope == .window, case .covered(let app) = self else { return scope.rawValue }
         let name = app?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty || name == "?" ? "Behind another window" : name
+        return name.isEmpty || name == "?" ? "Hidden window" : name
     }
 }
 
@@ -205,7 +205,7 @@ public struct AgentPanel: View {
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
-                    HStack {
+                    HStack(alignment: activity.offersNewInstructions ? .top : .center) {
                         if activity.active || !activity.offersNewInstructions {
                             HStack(spacing: 4) {
                                 Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
