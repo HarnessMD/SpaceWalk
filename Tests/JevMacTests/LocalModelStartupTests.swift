@@ -57,6 +57,10 @@ struct LocalModelStartupTests {
         let setup = LocalModelPreparationState.notInstalled.startupDetail()
         #expect(setup.contains("once") && setup.contains("1.4 GB") && setup.contains("free"))
         let help = LocalModelPreparationState.warmingUp.startupDetail()
-        #expect(help.contains("type a command") && help.contains("⌃Space"))
+        #expect(help.contains("type a command") && help.contains(PushToTalkShortcut.defaultShortcut.display))
+        if let custom = PushToTalkShortcut.parse("opt+shift+space") {
+            let customHelp = LocalModelPreparationState.warmingUp.startupDetail(shortcut: custom)
+            #expect(customHelp.contains(custom.display))
+        }
     }
 }

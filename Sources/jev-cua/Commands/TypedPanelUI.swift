@@ -26,7 +26,8 @@ final class TypedPanelUI {
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted.
-    init?(perception: MacPerception, decider: any Decider, inner: any Executing, ui: RunUI) {
+    init?(perception: MacPerception, decider: any Decider, inner: any Executing, ui: RunUI,
+          startup: LocalModelStartupHost? = nil) {
         let cursor = AgentCursorOverlay()
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner) { event in
             Task { @MainActor in
@@ -41,7 +42,7 @@ final class TypedPanelUI {
             FileHandle.standardError.write(Data(Self.needsInputMonitoring.utf8))
             return nil
         }
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 260),
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: startup == nil ? 380 : 470, height: 260),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
@@ -50,7 +51,7 @@ final class TypedPanelUI {
         window.level = .floating
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host))
+        window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host, startup: startup))
         window.center()
         window.orderFrontRegardless()
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor

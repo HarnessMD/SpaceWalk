@@ -4,7 +4,9 @@ import Carbon.HIToolbox
 import Foundation
 import JevCore
 import JevMac
+import Observation
 import os
+import SwiftUI
 
 /// `jev-cua run [--provider dictation|sfspeech] [--ui notch|pill] [--hotkey ctrl+alt+j] [--dry-run] [--speak|--no-speak] [--no-overlay] [--redact] [--no-cache] [--quiet]`
 /// Live voice control (plan Phase 3): recognizer -> VoiceLoop -> CommandSession -> executor, with
@@ -18,6 +20,9 @@ enum Run {
     final class Live {
         let log: RunLog
         let decider: any JevDeciding
+        let swappableDecider: SwappableDecider
+        let startupHost: LocalModelStartupHost
+        let startupWindow: StartupOverlayWindow?
         let perception: MacPerception
         let executor: MacExecutor
         let audio: AudioInput
@@ -28,33 +33,91 @@ enum Run {
         let stopper: Stopper
         let watcher: PerceptionWatcher
         let typed: TypedPanelUI?
-        init(log: RunLog, decider: any JevDeciding, perception: MacPerception, executor: MacExecutor, audio: AudioInput, speaker: Speaker,
-             ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper, watcher: PerceptionWatcher, typed: TypedPanelUI?) {
-            self.log = log; self.decider = decider; self.perception = perception; self.executor = executor; self.audio = audio
+        init(log: RunLog, decider: any JevDeciding, swappableDecider: SwappableDecider, startupHost: LocalModelStartupHost,
+             startupWindow: StartupOverlayWindow?, perception: MacPerception, executor: MacExecutor, audio: AudioInput,
+             speaker: Speaker, ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper,
+             watcher: PerceptionWatcher, typed: TypedPanelUI?) {
+            self.log = log; self.decider = decider; self.swappableDecider = swappableDecider; self.startupHost = startupHost
+            self.startupWindow = startupWindow; self.perception = perception; self.executor = executor; self.audio = audio
             self.speaker = speaker; self.ui = ui; self.session = session; self.loop = loop; self.stopper = stopper; self.watcher = watcher
             self.typed = typed
         }
     }
     @MainActor static var live: Live?
 
+    private struct UnconfiguredJevDecider: JevDeciding {
+        func systemOne(state: JSONValue, questions: [String: Question], model: String?) async throws -> JevResponse {
+            throw JevError.missingAPIKey("JEV_API_KEY")
+        }
+    }
+
+    @MainActor
+    private final class TypedPanelRef {
+        weak var value: TypedPanelUI?
+    }
+
+    @MainActor
+    private final class StopperRef {
+        weak var value: Stopper?
+    }
+
+    private static func normalizeModelsRoot(_ rawPath: String) -> URL {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        if url.lastPathComponent == Decision2Model.eos.rawValue
+            || url.lastPathComponent == Decision2Model.kai.rawValue {
+            return url.deletingLastPathComponent()
+        }
+        return url
+    }
+
+    private static func resolveModelsDirectory(_ args: Args) -> URL {
+        if let cliPath = args.string("models-dir"), !cliPath.isEmpty {
+            return normalizeModelsRoot(cliPath)
+        }
+        Env.loadDotEnv()
+        if let envPath = ProcessInfo.processInfo.environment["SPACEWALK_MODELS_DIR"], !envPath.isEmpty {
+            return normalizeModelsRoot(envPath)
+        }
+        return Decision2ModelStore.defaultCacheDirectory()
+    }
+
     /// Sets everything up; the caller (Entry.runUI) owns the AppKit run loop.
     @MainActor
     static func setup(_ args: Args) async throws {
-
-        // Grants. Microphone and Speech prompt here; Accessibility only warns (System Settings).
-        let mic = await Permissions.requestMicrophone()
-        guard mic == .authorized else { throw UsageError("microphone permission is \(mic.rawValue); run scripts/app-run.sh doctor --prompt") }
-        let speech = await Permissions.requestSpeech()
-        guard speech == .authorized else { throw UsageError("speech recognition permission is \(speech.rawValue)") }
         let ax = Permissions.accessibility(prompt: false) == .authorized
         if !ax { FileHandle.standardError.write(Data("warning: Accessibility not granted; focused fields and verifications will be unknown\n".utf8)) }
 
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let log = try RunLog(runsRoot: cwd.appending(path: "runs"), redact: args.flag("redact"))
-        // Shorter than the CLI's 5 s: a decision older than this is stale, and an outage should
-        // show at once rather than as commands that silently never happen.
-        let live = try JevClient(timeout: Config.liveDecisionTimeoutS, maxRetryDelayMs: Config.liveRetryDelayMs)
-        let decider: any JevDeciding = args.flag("no-cache") ? live : JevCache(path: JevCache.livePath(cwd), live: live)
+        // Push-to-talk is the default; `--always-on` opts into continuous listening.
+        let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool
+        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (savedHold ?? true))
+
+        // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
+        // Preserve fail-closed `EosDeciderConfig.effectiveCaptureMode == nil` whenever always-listening is
+        // requested without `--experimental-always-listening` (never silently turn it into `.pushToTalk`).
+        let modelsDir = resolveModelsDirectory(args)
+        let eosBackend = FluidUseDecision2Backend(model: .eos, modelsRootDirectory: modelsDir)
+        let experimentalAlwaysListening = args.flag("experimental-always-listening")
+        let eosConfig = EosDeciderConfig(
+            captureMode: hold ? .pushToTalk : .alwaysListening,
+            experimentalAlwaysListeningEnabled: experimentalAlwaysListening
+        )
+        let eosDecider = EosDecider(backend: eosBackend, config: eosConfig)
+        let credentials = KeychainCredentialStore()
+        let swappableDecider = SwappableDecider.withHostedBackends(
+            localDefault: eosDecider,
+            credentials: credentials,
+            auditLog: RunLogDeciderAuditLogger(runLog: log)
+        )
+
+        let liveClient = try? JevClient(timeout: Config.liveDecisionTimeoutS, maxRetryDelayMs: Config.liveRetryDelayMs)
+        let decider: any JevDeciding = if let liveClient {
+            args.flag("no-cache") ? liveClient : JevCache(path: JevCache.livePath(cwd), live: liveClient)
+        } else {
+            UnconfiguredJevDecider()
+        }
         let perception = MacPerception(log: log)
         let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception)
 
@@ -83,38 +146,110 @@ enum Run {
         default: provider = SpeechTranscriberProvider(audio: audio, module: .dictation)
         }
         let loop = VoiceLoop(provider: provider, audio: audio, session: session) { st in Task { @MainActor in ui.apply(st) } }
-        ui.attach(loop: loop, session: session)
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
+
+        let openMic: @MainActor () async throws -> Void = {
+            let mic = await Permissions.requestMicrophone()
+            guard mic == .authorized else {
+                throw UsageError("microphone permission is \(mic.rawValue); run scripts/app-run.sh doctor --prompt")
+            }
+            let speech = await Permissions.requestSpeech()
+            guard speech == .authorized else {
+                throw UsageError("speech recognition permission is \(speech.rawValue)")
+            }
+            try await loop.start()
+            if loop.isHoldToTalk {
+                await loop.setPaused(true)
+            }
+        }
+
+        let cliShortcut: PushToTalkShortcut?
+        if let raw = args.string("hotkey") {
+            guard let parsed = PushToTalkShortcut.parse(raw) else {
+                throw UsageError("invalid --hotkey '\(raw)' (example: ctrl+shift+space)")
+            }
+            cliShortcut = parsed
+        } else {
+            cliShortcut = nil
+        }
+
+        let typedRef = TypedPanelRef()
+        let stopperRef = StopperRef()
+        let startupHost = LocalModelStartupHost(
+            backend: eosBackend,
+            swappableDecider: swappableDecider,
+            credentials: credentials,
+            initialShortcut: cliShortcut,
+            onShortcutChanged: { newShortcut in
+                ui.hotKeyDisplay = newShortcut.display
+                return stopperRef.value?.rebind(to: newShortcut) ?? false
+            },
+            openMicrophone: openMic,
+            onNotice: { sentence in
+                ui.apply(.notice(sentence))
+                typedRef.value?.panel.host.handle(.notice(sentence))
+            }
+        )
+        ui.attach(
+            loop: loop,
+            session: session,
+            startupHost: startupHost,
+            experimentalAlwaysListening: experimentalAlwaysListening
+        )
 
         // The agent panel over the typed loop and the real runner (wiring card, item 2). Off unless
         // --panel: see TypedPanelUI for what stays refused until the VM checks. Without Input
         // Monitoring it is nil and the voice loop runs alone.
-        let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: JevDeciderAdapter(client: decider),
-                                                      inner: executor, ui: ui) : nil
+        let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: swappableDecider,
+                                                      inner: executor, ui: ui, startup: startupHost) : nil
+        typedRef.value = typed
 
-        let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed)
-        stopper.install(hotKeySpec: args.string("hotkey"))
+        let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
+        stopperRef.value = stopper
+        let regConflict = stopper.install(shortcut: startupHost.shortcut)
+        startupHost.noteRegistrationConflict(regConflict)
         ui.hotKeyDisplay = stopper.hotKey.display
         let watcher = PerceptionWatcher(perception: perception)
         watcher.start()
 
-        try await loop.start()
-        // Hold-to-talk (item 3c): the flag wins, else the menu's last choice.
-        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && UserDefaults.standard.bool(forKey: RunUI.holdToTalkKey))
-        if hold { await loop.setHoldToTalk(true) }
+        if hold {
+            // Push-to-talk never opens the microphone at launch; the first press after Eos is
+            // `.ready` (or a valid hosted decider is selected) opens it lazily.
+            await loop.setHoldToTalk(true)
+        }
+
+        let startupWindow = (typed == nil && style != .none) ? StartupOverlayWindow(host: startupHost) : nil
+        startupHost.startAtLaunch()
+        if !hold {
+            Task { @MainActor in
+                await startupHost.activeTask?.value
+                await startupHost.refreshDeciderSelection()
+                guard experimentalAlwaysListening || startupHost.hostedDeciderReady else {
+                    let msg = "Always-listening isn't enabled for the local model yet. Hold \(stopper.hotKey.display) to talk, or choose a hosted model."
+                    ui.apply(.notice(msg))
+                    typed?.panel.host.handle(.notice(msg))
+                    return
+                }
+                _ = await startupHost.beginPushToTalkPress()
+            }
+        }
+
         let keys = hold ? "hold \(stopper.hotKey.display) to talk" : "\(stopper.hotKey.display) pauses"
-        print("listening (\(provider.name)); \(keys), mouse to the top-left corner stops, say \"stop\" to cancel, \"what can I say?\" for examples; Jev via \(live.endpoint.summary); log \(log.directory.lastPathComponent)")
+        let backendSummary = liveClient.map { "Jev via \($0.endpoint.summary)" } ?? "local Eos 0.8B"
+        print("listening (\(provider.name)); \(keys), mouse to the top-left corner stops, say \"stop\" to cancel, \"what can I say?\" for examples; \(backendSummary); log \(log.directory.lastPathComponent)")
         ui.show()
 
-        Run.live = Live(log: log, decider: decider, perception: perception, executor: executor, audio: audio, speaker: speaker,
-                        ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher, typed: typed)
+        Run.live = Live(log: log, decider: decider, swappableDecider: swappableDecider, startupHost: startupHost,
+                        startupWindow: startupWindow, perception: perception, executor: executor, audio: audio,
+                        speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
+                        typed: typed)
 
         // Quit from the status menu: tear down in order, then leave the run loop.
         ui.onQuit = {
             Task {
                 await loop.stop()
-                await MainActor.run { watcher.stop(); typed?.close() }
+                await MainActor.run { watcher.stop(); typed?.close(); startupWindow?.close() }
                 log.close()
                 if let cache = decider as? JevCache { try? cache.save() }
                 await MainActor.run { NSApp.terminate(nil) }
@@ -132,63 +267,29 @@ final class Stopper: @unchecked Sendable {
     let log: RunLog
     /// The agent panel's runner, when `--panel` is on: the corner panic stops its task too.
     let typed: TypedPanelUI?
+    let startupHost: LocalModelStartupHost?
+    private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
     private var monitor: Any?
     private var cornerSince: TimeInterval?
     private var timer: Timer?
     private var lastToggle: TimeInterval = 0
+    private let blockedDebounce = OSAllocatedUnfairLock(initialState: 0.0)
+    private let currentHotKey = OSAllocatedUnfairLock(initialState: PushToTalkShortcut.defaultShortcut)
 
-    init(loop: VoiceLoop, session: CommandSession, speaker: Speaker, log: RunLog, typed: TypedPanelUI? = nil) {
+    init(loop: VoiceLoop, session: CommandSession, speaker: Speaker, log: RunLog, typed: TypedPanelUI? = nil,
+         startupHost: LocalModelStartupHost? = nil) {
         self.loop = loop; self.session = session; self.speaker = speaker; self.log = log; self.typed = typed
+        self.startupHost = startupHost
     }
 
-    /// A shortcut like "ctrl+alt+j" or "cmd+shift+space": Carbon modifiers, virtual key code,
-    /// and the NSEvent flags for the monitor. Letters, digits, space, return, escape, F-keys.
-    struct HotKey: Sendable {
-        var carbonModifiers: UInt32
-        var flags: NSEvent.ModifierFlags
-        var keyCode: UInt32
-        var display: String
-
-        static let defaultSpec = "ctrl+alt+j"
-
-        static func parse(_ spec: String) -> HotKey? {
-            let parts = spec.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard let keyName = parts.last else { return nil }
-            var mods: UInt32 = 0
-            var flags: NSEvent.ModifierFlags = []
-            var glyphs = ""
-            for m in parts.dropLast() {
-                switch m {
-                case "ctrl", "control", "⌃": mods |= UInt32(controlKey); flags.insert(.control); glyphs += "⌃"
-                case "alt", "opt", "option", "⌥": mods |= UInt32(optionKey); flags.insert(.option); glyphs += "⌥"
-                case "shift", "⇧": mods |= UInt32(shiftKey); flags.insert(.shift); glyphs += "⇧"
-                case "cmd", "command", "⌘": mods |= UInt32(cmdKey); flags.insert(.command); glyphs += "⌘"
-                default: return nil
-                }
-            }
-            let letters = "asdfhgzxcv§bqweryt123465=97-80]ou[ip\u{0D}lj'k;\\,/nm."   // kVK_ANSI_* order
-            let codes: [String: Int] = ["space": kVK_Space, "return": kVK_Return, "enter": kVK_Return, "escape": kVK_Escape, "esc": kVK_Escape, "tab": kVK_Tab,
-                                        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7, "f8": kVK_F8,
-                                        "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12]
-            var code: Int?
-            if let c = codes[keyName] { code = c }
-            else if keyName.count == 1, let i = letters.firstIndex(of: Character(keyName)) { code = letters.distance(from: letters.startIndex, to: i) }
-            guard let code, mods != 0 else { return nil }
-            return HotKey(carbonModifiers: mods, flags: flags, keyCode: UInt32(code), display: glyphs + (keyName.count == 1 ? keyName.uppercased() : keyName.capitalized))
-        }
+    var hotKey: PushToTalkShortcut {
+        currentHotKey.withLock { $0 }
     }
-
-    private(set) var hotKey = HotKey.parse(HotKey.defaultSpec)!
 
     @MainActor
-    func install(hotKeySpec: String?) {
-        if let spec = hotKeySpec, let hk = HotKey.parse(spec) { hotKey = hk }
-        // Carbon hot key (no Input Monitoring needed) plus a global NSEvent monitor (needs
-        // Accessibility, which the app has); either delivers, a 300 ms debounce keeps a double
-        // delivery from toggling twice, and the log says which path fired. Neither sees a key
-        // that another app's event tap swallows first.
-        // Presses and releases: a release matters for hold-to-talk (item 3c).
+    @discardableResult
+    func install(shortcut: PushToTalkShortcut) -> Bool {
         var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
@@ -198,25 +299,12 @@ final class Stopper: @unchecked Sendable {
             let down = event.map { GetEventKind($0) == UInt32(kEventHotKeyPressed) } ?? true
             Task { if down { await me.keyDown(source: "carbon") } else { await me.keyUp(source: "carbon") } }
             return noErr
-        }, 2, &specs, selfPtr, nil)
-        let id = EventHotKeyID(signature: OSType(0x4A455643) /* JEVC */, id: 1)
-        let registered = RegisterEventHotKey(hotKey.keyCode, hotKey.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
-        let wanted = hotKey
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
-            guard ev.keyCode == UInt16(wanted.keyCode) else { return }
-            if ev.type == .keyDown {
-                guard !ev.isARepeat, ev.modifierFlags.intersection([.control, .option, .shift, .command]) == wanted.flags else { return }
-                Task { await self?.keyDown(source: "monitor") }
-            } else {
-                Task { await self?.keyUp(source: "monitor") }   // whatever the modifiers do: they often come up first
-            }
-        }
-        log.log("hotkey_install", ["hotkey": .string(hotKey.display), "carbon_handler": .number(Double(installed)), "carbon_register": .number(Double(registered)),
-                                   "monitor": .bool(monitor != nil)])
+        }, 2, &specs, selfPtr, &eventHandlerRef)
+        let conflicted = rebind(to: shortcut, handlerStatus: installed)
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.pollHeldKey(wanted.keyCode)
+            self.pollHeldKey(self.hotKey.keyCode)
             let p = NSEvent.mouseLocation
             let inCorner = NSScreen.screens.contains { s in p.x <= s.frame.minX + 2 && p.y >= s.frame.maxY - 2 }
             if inCorner {
@@ -224,6 +312,44 @@ final class Stopper: @unchecked Sendable {
                 else if cornerSince == nil { cornerSince = Mono.now() }
             } else { cornerSince = nil }
         }
+        return conflicted
+    }
+
+    /// Re-registers the global Carbon hot key and `NSEvent` monitor for `shortcut` live with no
+    /// restart. Returns `true` if Carbon reports `eventHotKeyExistsErr`.
+    @MainActor
+    @discardableResult
+    func rebind(to shortcut: PushToTalkShortcut, handlerStatus: OSStatus = noErr) -> Bool {
+        if let existing = hotKeyRef {
+            UnregisterEventHotKey(existing)
+            hotKeyRef = nil
+        }
+        if let existingMonitor = monitor {
+            NSEvent.removeMonitor(existingMonitor)
+            monitor = nil
+        }
+        currentHotKey.withLock { $0 = shortcut }
+
+        let id = EventHotKeyID(signature: OSType(0x4A455643) /* JEVC */, id: 1)
+        let registered = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let wantedFlags = shortcut.flags
+        let wantedCode = UInt16(shortcut.keyCode)
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
+            guard ev.keyCode == wantedCode else { return }
+            if ev.type == .keyDown {
+                guard !ev.isARepeat, ev.modifierFlags.intersection([.control, .option, .shift, .command]) == wantedFlags else { return }
+                Task { await self?.keyDown(source: "monitor") }
+            } else {
+                Task { await self?.keyUp(source: "monitor") }   // whatever the modifiers do: they often come up first
+            }
+        }
+        log.log("hotkey_install", [
+            "hotkey": .string(shortcut.display),
+            "carbon_handler": .number(Double(handlerStatus)),
+            "carbon_register": .number(Double(registered)),
+            "monitor": .bool(monitor != nil),
+        ])
+        return registered == OSStatus(eventHotKeyExistsErr)
     }
 
     func hotKeyHit(source: String) async {
@@ -255,6 +381,25 @@ final class Stopper: @unchecked Sendable {
             return true
         }
         guard began else { return }
+
+        if let startupHost {
+            let now = Mono.now()
+            let recentlyBlocked = blockedDebounce.withLock { last -> Bool in
+                now - last < 0.25
+            }
+            if recentlyBlocked {
+                hold.withLock { $0.held = false }
+                return
+            }
+            let outcome = await startupHost.beginPushToTalkPress()
+            if case .blocked(let sentence) = outcome {
+                blockedDebounce.withLock { $0 = Mono.now() }
+                hold.withLock { $0.held = false }
+                log.log("hotkey", ["source": .string(source), "hold": .string("blocked"), "reason": .string(sentence)])
+                return
+            }
+        }
+
         // Can the poll read the key? It is down right now, so a "not down" means it cannot.
         if !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(hotKey.keyCode)) { hold.withLock { $0.pollUsable = false } }
         log.log("hotkey", ["source": .string(source), "hold": .string("down")])
@@ -314,7 +459,7 @@ struct OverlayModel: Equatable {
     var badgeCount = 0
     var chips: [Chip] = []
     var dryRun = false
-    var hotKey = "⌃⌥J"
+    var hotKey = PushToTalkShortcut.defaultShortcut.display
     /// The words may be addressed to the computer (a decision other than chatter), or "Show all
     /// speech" is on. The transcript opens the notch only then (item 1c).
     var engaged = false
@@ -358,8 +503,10 @@ final class RunUI: NSObject {
     private let speaker: Speaker
     private weak var loop: VoiceLoop?
     private weak var session: CommandSession?
+    private weak var startupHost: LocalModelStartupHost?
+    private var experimentalAlwaysListening = false
     var onQuit: (() -> Void)?
-    var hotKeyDisplay = "⌃⌥J" { didSet { model.hotKey = hotKeyDisplay } }
+    var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
     var trace: ((String, [String: JSONValue]) -> Void)? { didSet { (renderer as? NotchWindow)?.trace = trace } }
     /// A phrase to suggest when the pointer rests on the notch (item 3d).
     var hoverHint: (() -> String?)? { didSet { (renderer as? NotchWindow)?.hoverHint = hoverHint } }
@@ -390,8 +537,16 @@ final class RunUI: NSObject {
         buildStatusItem()
     }
 
-    func attach(loop: VoiceLoop, session: CommandSession) {
-        self.loop = loop; self.session = session
+    func attach(
+        loop: VoiceLoop,
+        session: CommandSession,
+        startupHost: LocalModelStartupHost? = nil,
+        experimentalAlwaysListening: Bool = false
+    ) {
+        self.loop = loop
+        self.session = session
+        self.startupHost = startupHost
+        self.experimentalAlwaysListening = experimentalAlwaysListening
         (renderer as? NotchWindow)?.onClick = { [weak self] in self?.toggleListening() }
     }
 
@@ -508,6 +663,7 @@ final class RunUI: NSObject {
         }
         _ = add("Listening (\(hotKeyDisplay))", #selector(toggleListening), tag: 1)
         _ = add("Hold \(hotKeyDisplay) to talk", #selector(toggleHold), tag: 4)
+        add("Push-to-talk key", nil, tag: 9).submenu = NSMenu()
         menu.addItem(.separator())
         _ = add("What can I say?", #selector(showExamples))
         add("Recent actions", nil, tag: 6).submenu = NSMenu()
@@ -536,10 +692,23 @@ final class RunUI: NSObject {
             self.speaker.chime(paused ? .listening : .paused)
         }
     }
+    @objc private func pickShortcut(_ sender: NSMenuItem) {
+        guard let spec = sender.representedObject as? String,
+              let chosen = PushToTalkShortcut.parse(spec) else { return }
+        startupHost?.selectShortcut(chosen)
+    }
+
     @objc private func toggleHold() {
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self, let loop = self.loop else { return }
             let on = !loop.isHoldToTalk
+            if !on, !self.experimentalAlwaysListening, !(self.startupHost?.hostedDeciderReady ?? false) {
+                self.show(notice: "Always-listening isn't enabled for the local model yet. Hold \(self.hotKeyDisplay) to talk, or choose a hosted model.")
+                return
+            }
+            if !on, let startupHost = self.startupHost {
+                if case .blocked = await startupHost.beginPushToTalkPress() { return }
+            }
             await loop.setHoldToTalk(on)
             UserDefaults.standard.set(on, forKey: Self.holdToTalkKey)
             self.speaker.chime(on ? .paused : .listening)
@@ -590,6 +759,17 @@ extension RunUI: NSMenuDelegate {
         if let u = menu.item(withTag: 7) {
             u.title = undoLabel.map { "Undo \($0)" } ?? "Undo last action"
             u.isEnabled = undoLabel != nil
+        }
+        if let keySub = menu.item(withTag: 9)?.submenu {
+            keySub.removeAllItems()
+            let current = startupHost?.shortcut ?? .defaultShortcut
+            for preset in PushToTalkShortcut.presets {
+                let item = NSMenuItem(title: "\(preset.display) (\(preset.spoken))", action: #selector(pickShortcut(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = preset.spec
+                item.state = (preset == current) ? .on : .off
+                keySub.addItem(item)
+            }
         }
         if let sub = menu.item(withTag: 6)?.submenu {
             sub.removeAllItems()
@@ -799,5 +979,55 @@ enum StatusIcon {
                          ?? NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "jev-cua \(state.rawValue)"))?.withSymbolConfiguration(config) else { return nil }
         img.isTemplate = true
         return img
+    }
+}
+
+/// Floating startup window presenting Darrell's `LocalModelStartup(state:model:error:setup:retry:content:)`
+/// on the main actor while local Eos prepares (or awaits setup / retry) and no valid hosted decider
+/// is selected. Automatically hides once `host.canOpenPushToTalk` becomes `true`.
+@MainActor
+final class StartupOverlayWindow {
+    private let host: LocalModelStartupHost
+    private let panel: NSPanel
+
+    init(host: LocalModelStartupHost) {
+        self.host = host
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 470, height: 120),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .floating
+        p.isFloatingPanel = true
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.becomesKeyOnlyIfNeeded = true
+        p.isReleasedWhenClosed = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.contentView = NSHostingView(
+            rootView: LocalModelStartupView(host: host) { EmptyView() }
+        )
+        p.center()
+        self.panel = p
+        observeVisibility()
+    }
+
+    private func observeVisibility() {
+        let shouldHide = withObservationTracking {
+            host.canOpenPushToTalk && host.shortcutClash == nil
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeVisibility() }
+        }
+        if shouldHide {
+            panel.orderOut(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func close() {
+        panel.orderOut(nil)
     }
 }

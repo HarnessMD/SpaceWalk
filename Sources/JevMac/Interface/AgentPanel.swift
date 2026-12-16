@@ -89,6 +89,7 @@ public struct AgentPanel: View {
     let hostedVision: Bool
     let showHints: Bool
     let dock: PanelDock
+    let shortcut: PushToTalkShortcut
     @State private var editingInstructions = false
     @FocusState private var instructionsFocused: Bool
     @State private var choosingScope = false
@@ -101,12 +102,14 @@ public struct AgentPanel: View {
                 model: PanelModel = .local, completed: [String] = [],
                 windowVisibility: PanelWindowVisibility = .frontmost, notice: String? = nil,
                 fallback: String? = nil, pointer: PointerNotice? = nil, heard: String? = nil,
-                hostedVision: Bool = false, showHints: Bool = true, dock: PanelDock = .center) {
+                hostedVision: Bool = false, showHints: Bool = true, dock: PanelDock = .center,
+                shortcut: PushToTalkShortcut = .defaultShortcut) {
         self.pointer = pointer
         self.heard = heard
         self.hostedVision = hostedVision
         self.showHints = showHints
         self.dock = dock
+        self.shortcut = shortcut
         self.model = model
         self.completed = completed
         self.windowVisibility = windowVisibility
@@ -217,14 +220,15 @@ public struct AgentPanel: View {
                         if activity.offersNewInstructions {
                             VStack(spacing: 3) {
                                 Button("Give new instructions") { editingInstructions = true }
-                                Text("or hold ⌃Space").font(.callout)
-                                    .accessibilityLabel("Or hold Control Space to talk")
+                                Text("or hold \(shortcut.display)").font(.callout)
+                                    .accessibilityLabel("Or hold \(shortcut.spoken) to talk")
                             }
                             if paused { Button("Resume", action: commands.resume) }
                         } else if case .listening = activity {
                             Text("Release to finish")
                         } else {
-                            Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
+                            Label("\(shortcut.display) · Tap to open · Hold to talk", systemImage: "mic.slash")
+                                .accessibilityLabel("\(shortcut.spoken). Tap to open. Hold to talk")
                         }
                     }.foregroundStyle(.primary)
                 }

@@ -38,14 +38,18 @@ extension LocalModelPreparationState {
         return Task.isCancelled ? nil : startupTitle
     }
 
-    func startupDetail(model: Decision2Model = .eos, error: (any Error)? = nil) -> String {
+    func startupDetail(
+        model: Decision2Model = .eos,
+        error: (any Error)? = nil,
+        shortcut: PushToTalkShortcut = .defaultShortcut
+    ) -> String {
         switch self {
         case .notInstalled:
             return "Set up downloads the model once (about \(model.downloadSize)). It runs for free on this Mac."
         case .failed:
             return Self.failureReason(error, model: model) + " Try again, or choose a hosted model in Settings."
         case .compilingModel, .loading, .warmingUp:
-            return "First setup can take a few minutes. When ready, type a command or hold ⌃Space to talk."
+            return "First setup can take a few minutes. When ready, type a command or hold \(shortcut.display) to talk."
         case .ready: return ""
         }
     }
@@ -69,6 +73,7 @@ extension LocalModelPreparationState {
 public struct LocalModelStartup<Content: View>: View {
     let state: LocalModelPreparationState
     let detail: String
+    let shortcut: PushToTalkShortcut
     let setup: () -> Void
     let retry: () -> Void
     let content: () -> Content
@@ -77,10 +82,12 @@ public struct LocalModelStartup<Content: View>: View {
 
     public init(state: LocalModelPreparationState, model: Decision2Model = .eos,
                 error: (any Error)? = nil,
+                shortcut: PushToTalkShortcut = .defaultShortcut,
                 setup: @escaping () -> Void,
                 retry: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.state = state
-        self.detail = state.startupDetail(model: model, error: error)
+        self.shortcut = shortcut
+        self.detail = state.startupDetail(model: model, error: error, shortcut: shortcut)
         self.setup = setup
         self.retry = retry
         self.content = content
@@ -98,7 +105,7 @@ public struct LocalModelStartup<Content: View>: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(state.startupTitle).font(.title3.bold())
                             Text(detail).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityLabel(detail.replacingOccurrences(of: "⌃Space", with: "Control Space"))
+                                .accessibilityLabel(detail.replacingOccurrences(of: shortcut.display, with: shortcut.spoken))
                         }
                         Spacer(minLength: 0)
                         if state == .notInstalled {
@@ -142,8 +149,8 @@ struct LocalModelStartupPreviews: PreviewProvider {
         VStack {
             ForEach([LocalModelPreparationState.notInstalled, .warmingUp, .failed, .ready], id: \.rawValue) { state in
                 LocalModelStartup(state: state, setup: {}, retry: {}) {
-                    Label("Ready · Hold ⌃Space to talk", systemImage: "mic")
-                        .accessibilityLabel("Ready. Hold Control Space to talk")
+                    Label("Ready · Hold \(PushToTalkShortcut.defaultShortcut.display) to talk", systemImage: "mic")
+                        .accessibilityLabel("Ready. Hold \(PushToTalkShortcut.defaultShortcut.spoken) to talk")
                 }
             }
         }.padding()
