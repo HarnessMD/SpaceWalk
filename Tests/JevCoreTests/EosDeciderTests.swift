@@ -108,7 +108,12 @@ import Testing
 
         let decider = EosDecider(backend: backend, now: { 123.45 })
         #expect(decider.config.captureMode == .pushToTalk)
-        #expect(decider.config.forMeThreshold == 0.07)
+        #expect(decider.config.experimentalAlwaysListeningEnabled == false)
+        #expect(decider.config.effectiveCaptureMode == .pushToTalk)
+        #expect(decider.config.forMeThreshold == 0.25)
+        // Always-listening stays off unless explicitly opted in via `experimentalAlwaysListeningEnabled`.
+        let gatedCfg = EosDeciderConfig(captureMode: .alwaysListening)
+        #expect(gatedCfg.effectiveCaptureMode == .pushToTalk)
         let out = try await decider.decide(batch)
         #expect(out.isConsistent(with: batch))
         #expect(out.forMe == BoolDecision(value: true, p: 1.0))
@@ -162,7 +167,7 @@ import Testing
 
         let decider = EosDecider(
             backend: backend,
-            config: EosDeciderConfig(captureMode: .alwaysListening),
+            config: EosDeciderConfig(captureMode: .alwaysListening, experimentalAlwaysListeningEnabled: true),
             now: { 123.45 }
         )
         #expect(decider.name == "eos-0.8b")
@@ -197,7 +202,10 @@ import Testing
             ])
         }
 
-        let decider = EosDecider(backend: backend, config: EosDeciderConfig(captureMode: .alwaysListening))
+        let decider = EosDecider(
+            backend: backend,
+            config: EosDeciderConfig(captureMode: .alwaysListening, experimentalAlwaysListeningEnabled: true)
+        )
         let out = try await decider.decide(batch)
 
         #expect(out.isConsistent(with: batch))
@@ -206,6 +214,60 @@ import Testing
         #expect(out.preparedNext == nil)
         let calls = await backend.recordedCalls
         #expect(calls.count == 1, "background speech must short-circuit after trusted gate call")
+    }
+
+    @Test func typedSpanNeverTypesTruncatedPrefixAndRefusesAmbiguousDisjointSpans() async throws {
+        // Case 1: Model picks truncated prefix "Swift 6" (index "1") when "Swift 6 concurrency" contains it.
+        let spans1 = SpanSet(
+            payload: [
+                SpanCandidate(text: "Swift 6 concurrency", range: 2..<5),
+                SpanCandidate(text: "Swift 6", range: 2..<4),
+            ],
+            urls: []
+        )
+        let cands1 = [
+            Candidate(id: "c1", snapshotId: "snap-1", action: .typeText(text: "Swift 6 concurrency"),
+                      targetElementId: "e02", payload: "Swift 6 concurrency", expectedPostcondition: "Typed"),
+        ]
+        let batch1 = makeBatch(rawText: "search for Swift 6 concurrency", candidates: cands1, spans: spans1)
+        let truncatedBackend = FakeDecision2Backend { _, _ in
+            Decision2BatchResult(answers: [
+                Decision2BatchAnswer(id: "action", selectedKey: "c1", probabilities: [0.85, 0.05, 0.05, 0.05],
+                                     optionKeys: ["c1", EosDecider.waitOptionKey, EosDecider.askVisionOptionKey, EosDecider.doneOptionKey]),
+                Decision2BatchAnswer(id: "risk", selectedKey: "false", probabilities: [0.95, 0.05], optionKeys: ["false", "true"]),
+                Decision2BatchAnswer(id: "text_span", selectedKey: "1", probabilities: [0.38, 0.62], optionKeys: ["0", "1"]),
+            ])
+        }
+        let out1 = try await EosDecider(backend: truncatedBackend).decide(batch1)
+        #expect(out1.action == .candidate(id: "c1"))
+        #expect(out1.textSpan == "Swift 6 concurrency", "must promote truncated prefix to longest containing verbatim span")
+        #expect(out1.isConsistent(with: batch1))
+
+        // Case 2: Disjoint non-nested spans with low confidence -> refuse (.wait, textSpan == nil) instead of guessing.
+        let spans2 = SpanSet(
+            payload: [
+                SpanCandidate(text: "alpha", range: 1..<2),
+                SpanCandidate(text: "beta", range: 3..<4),
+            ],
+            urls: []
+        )
+        let cands2 = [
+            Candidate(id: "c1", snapshotId: "snap-1", action: .typeText(text: "alpha"),
+                      targetElementId: "e02", payload: "alpha", expectedPostcondition: "Typed"),
+        ]
+        let batch2 = makeBatch(rawText: "type alpha or beta", candidates: cands2, spans: spans2)
+        let ambiguousBackend = FakeDecision2Backend { _, _ in
+            Decision2BatchResult(answers: [
+                Decision2BatchAnswer(id: "action", selectedKey: "c1", probabilities: [0.85, 0.05, 0.05, 0.05],
+                                     optionKeys: ["c1", EosDecider.waitOptionKey, EosDecider.askVisionOptionKey, EosDecider.doneOptionKey]),
+                Decision2BatchAnswer(id: "risk", selectedKey: "false", probabilities: [0.95, 0.05], optionKeys: ["false", "true"]),
+                Decision2BatchAnswer(id: "text_span", selectedKey: "0", probabilities: [0.42, 0.35, 0.23], optionKeys: ["0", "1", "other"]),
+            ])
+        }
+        let out2 = try await EosDecider(backend: ambiguousBackend).decide(batch2)
+        #expect(out2.action == .wait, "must refuse rather than guess among ambiguous disjoint spans")
+        #expect(out2.textSpan == nil)
+        #expect(out2.isConsistent(with: batch2))
     }
 
     @Test func lowConfidenceCandidateEscalatesToAskVision() async throws {
@@ -299,7 +361,13 @@ import Testing
                     Decision2BatchAnswer(id: "risk", selectedKey: "false", probabilities: [0.95, 0.05], optionKeys: ["false", "true"]),
                 ])
             }
-            let decider = EosDecider(backend: backend, config: EosDeciderConfig(captureMode: mode))
+            let decider = EosDecider(
+                backend: backend,
+                config: EosDeciderConfig(
+                    captureMode: mode,
+                    experimentalAlwaysListeningEnabled: mode == .alwaysListening
+                )
+            )
             let out = try await decider.decide(partialBatch)
             #expect(out.isConsistent(with: partialBatch))
             let calls = await backend.recordedCalls

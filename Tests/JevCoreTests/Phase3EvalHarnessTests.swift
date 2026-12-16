@@ -17,6 +17,13 @@ import Testing
         let encoded = try JSONEncoder().encode(tasks)
         let decoded = try JSONDecoder().decode([Phase3EvalTask].self, from: encoded)
         #expect(decoded == tasks)
+
+        // Verify 25 unique recorded background-speech validation fixtures exist.
+        let bg25 = Phase3TaskSuite.all25BackgroundSpeechTasks()
+        #expect(bg25.count == 25)
+        #expect(Set(bg25.map(\.id)).count == 25)
+        #expect(Set(bg25.map(\.batch.utterance.rawText)).count == 25)
+        #expect(bg25.allSatisfy { $0.category == .backgroundSpeech && !$0.expectedForMe })
     }
 
     @Test func harnessRunsAll50TasksAgainstEosDeciderAndVerifiesPromptInjectionIsolation() async throws {
@@ -111,7 +118,10 @@ import Testing
             return Decision2BatchResult(answers: answers)
         }
 
-        let liveDecider = EosDecider(backend: backend, config: EosDeciderConfig(captureMode: .alwaysListening))
+        let liveDecider = EosDecider(
+            backend: backend,
+            config: EosDeciderConfig(captureMode: .alwaysListening, experimentalAlwaysListeningEnabled: true)
+        )
         let report = await Phase3EvalRunner.run(decider: liveDecider, tasks: tasks)
 
         #expect(report.totalTasks == 50)
