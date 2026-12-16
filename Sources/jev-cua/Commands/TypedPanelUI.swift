@@ -42,7 +42,7 @@ final class TypedPanelUI {
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, dryRun: dryRun, log: log) { event in
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, apps: InstalledApps.entries(), dryRun: dryRun, log: log) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)

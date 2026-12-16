@@ -87,4 +87,18 @@ enum InstalledApps {
         }
         return Array(Set(out)).sorted()
     }
+
+    /// The same apps with their bundle ids, one per id, for the agent panel.
+    static func entries() -> [Config.AppEntry] {
+        let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+        var out: [String: Config.AppEntry] = [:]
+        for d in dirs {
+            for item in (try? FileManager.default.contentsOfDirectory(atPath: d)) ?? [] where item.hasSuffix(".app") {
+                guard let id = Bundle(path: d + "/" + item)?.bundleIdentifier, out[id] == nil else { continue }
+                let name = String(item.dropLast(4))
+                out[id] = Config.AppEntry(option: Questions.optionId(forApp: name), name: name, bundleId: id, spoken: name.lowercased())
+            }
+        }
+        return out.values.sorted { $0.name < $1.name }
+    }
 }

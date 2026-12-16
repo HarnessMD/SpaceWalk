@@ -92,6 +92,9 @@ public enum Config {
         public let name: String
         public let bundleId: String
         public let spoken: String
+        public init(option: String, name: String, bundleId: String, spoken: String) {
+            self.option = option; self.name = name; self.bundleId = bundleId; self.spoken = spoken
+        }
     }
 
     public static let apps: [AppEntry] = [
