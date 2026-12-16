@@ -29,3 +29,11 @@ Observation and keys follow the front app, and element ids are per-walk indices.
 The proper fix is to observe the pinned app by pid and post to its pid while it is in the background. That changes the Perceiving seam, so it waits for Kevin.
 
 Rule in code: `InputObservation.cancels(targetApp:pointerBorrowed:)`. Tests: `ActionRunnerTests` (takeover rule section).
+
+## Pause, stop and resume (wireframe 04)
+
+- A takeover pauses the runner ("Paused because you took over."), and the kill switch or Stop stops it ("Stopped."). Either way the queue is cancelled, and every later step is refused with "SpaceWalk is paused, so nothing was done." or "SpaceWalk was stopped, so nothing was done."
+- `ActionRunner.resume()` is the only way back. It also runs `beginTask()`, so the app pin is cleared.
+- The panel's Resume button calls `resume()`.
+- A new command while the runner is paused or stopped calls `resume()` before its first candidate. That starts a fresh task.
+- Both calls are wired in the integration step that puts the executor into the session.
