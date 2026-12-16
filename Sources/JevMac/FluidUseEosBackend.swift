@@ -61,6 +61,36 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         }
     }
 
+    /// Warms only the smallest Core ML function bucket (`S128_C256_N32`) so one-time Metal/E5RT
+    /// pipeline specialization finishes outside per-step decision timeouts without compiling larger buckets.
+    public func warmSmallestBucket() async throws {
+        if manager == nil {
+            try await loadIfInstalled()
+        }
+        guard let manager else {
+            throw DeciderError.unavailable("FluidUse Decision2Manager not loaded")
+        }
+        try await manager.warmSmallest()
+    }
+
+    /// Inspects token counts and the planned Core ML bucket(s) for a state + question batch without running inference.
+    public func inspectPlan(
+        state: JSONValue,
+        questions: [Decision2BatchQuestion]
+    ) async throws -> (prefixTokens: Int, suffixTokens: Int, optionSlots: Int, buckets: [String]) {
+        if manager == nil {
+            try await loadIfInstalled()
+        }
+        guard let manager else {
+            throw DeciderError.unavailable("FluidUse Decision2Manager not loaded")
+        }
+        let orderedState = Self.toOrderedJSON(state)
+        let d2Questions: [(id: String, question: Decision2Question)] = questions.map {
+            (id: $0.id, question: Self.toDecision2Question($0.spec))
+        }
+        return try manager.planSummary(state: orderedState, questions: d2Questions)
+    }
+
     public func answer(state: JSONValue, questions: [Decision2BatchQuestion]) async throws -> Decision2BatchResult {
         try Task.checkCancellation()
         if manager == nil {
@@ -131,7 +161,7 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         case .choice(let instructions, let options):
             return .choice(
                 instructions: .string(instructions),
-                options: options.map { (key: $0.key, description: .string($0.description)) }
+                options: options.map { (key: $0.key, description: $0.description.isEmpty ? .null : .string($0.description)) }
             )
         case .noul(let instructions, let noLabel, let yesLabel):
             return .noul(

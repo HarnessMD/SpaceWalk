@@ -145,6 +145,29 @@ public final class Decision2Manager: Sendable {
         for function in functions.reversed() { _ = try await run([row], on: function) }
     }
 
+    /// Warms only the smallest function bucket (e.g. `S128_C256_N32`), keeping 8 GB Apple Silicon memory
+    /// and Core ML E5RT shader-cache disk usage minimal.
+    public func warmSmallest() async throws {
+        guard let smallest = functions.first else { return }
+        let row = Row(ids: [padID, padID, padID], candidates: [1], query: 2)
+        _ = try await run([row], on: smallest)
+    }
+
+    /// Inspects the exact token counts and planned Core ML function bucket(s) without running inference.
+    public func planSummary(
+        state: OrderedJSON,
+        questions: [(id: String, question: Decision2Question)]
+    ) throws -> (prefixTokens: Int, suffixTokens: Int, optionSlots: Int, buckets: [String]) {
+        try Self.validate(questions)
+        guard !questions.isEmpty else { return (0, 0, 0, []) }
+        let rows = try questions.map { try encode(state: state, question: $0.question) }
+        let p = Self.prefixLength(rows)
+        let suffix = rows.reduce(0) { $0 + $1.ids.count - p }
+        let options = rows.reduce(0) { $0 + $1.candidates.count }
+        let calls = try plan(rows)
+        return (p, suffix, options, calls.map { $0.0.name })
+    }
+
     public func answer(state: OrderedJSON, questions: [(id: String, question: Decision2Question)]) async throws
         -> Decision2Result
     {

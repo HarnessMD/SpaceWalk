@@ -27,7 +27,7 @@ It also follows the AVAudioConverter usage in Apple's WWDC25 SpeechAnalyzer samp
 
 `Sources/JevMac/FluidUseDecision2/` (`Decision2Manager.swift`, `Decision2ModelStore.swift`, `Decision2Types.swift`, `QwenBPETokenizer.swift`, `OrderedJSON.swift`) is adapted from [FluidInference/FluidUse](https://github.com/FluidInference/FluidUse) at commit [`b51f7ad`](https://github.com/FluidInference/FluidUse/tree/b51f7adfbade197f0a9c802e34ba8a98cd4ecbc9). Licensed under the Apache License, Version 2.0 ([https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)). Full licence text: [LICENSES/FluidUse-Apache-2.0.txt](LICENSES/FluidUse-Apache-2.0.txt). Upstream `FluidInference/FluidUse` ships no Apache `NOTICE` file at commit `b51f7ad` (verified against the repository tree).
 
-Changed here: replaced two `LayaModelStore` helper calls in `Decision2ModelStore.swift` with standalone `defaultCacheDirectory()`, `installedDirectory(for:cacheDirectory:)`, and `installDownloadedFile(_:at:)` helpers, and inlined `KevManager.compiled(_:)` as `Decision2Manager.compiled(_:)` in `Decision2Manager.swift`, so the runtime builds with zero third-party SwiftPM dependencies.
+Changed here: replaced two `LayaModelStore` helper calls in `Decision2ModelStore.swift` with standalone `defaultCacheDirectory()`, `installedDirectory(for:cacheDirectory:)`, and `installDownloadedFile(_:at:)` helpers, and inlined `KevManager.compiled(_:)` plus added `warmSmallest()` and `planSummary(state:questions:)` in `Decision2Manager.swift`, so the runtime builds with zero third-party SwiftPM dependencies and fits 8 GB Macs.
 
 ## Decision 2.0 Core ML model weights (Apache-2.0, downloaded on demand)
 
