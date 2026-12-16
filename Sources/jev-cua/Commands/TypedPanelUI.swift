@@ -8,8 +8,8 @@ import SwiftUI
 /// Off by default until the human's VM checks (issue 2):
 /// - The live sink refuses all input without SPACEWALK_LIVE_INPUT=vm-only.
 /// - Drive mode is off.
-/// - Locked actions are refused: the confirmation card is not wired yet, so the confirmer is
-///   `DenyingConfirmer`.
+/// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`, `CardWindow`): only Yes
+///   approves, once; no answer within the runner's deadline is No.
 /// - The perception has no ScreenReader, so no frame reaches a model before the frames gate (#54).
 ///
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
@@ -21,6 +21,8 @@ final class TypedPanelUI {
     let cursor: AgentCursorOverlay
     let monitor: InputMonitor
     let lock: ActingLock
+    let cards: CardConfirmer
+    let cardWindow: CardWindow
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
         + "Turn on the app that runs jev-cua in System Settings > Privacy & Security > Input Monitoring, then run it again.\n"
@@ -30,7 +32,8 @@ final class TypedPanelUI {
     init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
           startup: LocalModelStartupHost? = nil) {
         let cursor = AgentCursorOverlay()
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock) { event in
+        let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
@@ -55,6 +58,10 @@ final class TypedPanelUI {
         window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host, startup: startup))
         window.center()
         window.orderFrontRegardless()
+        let host = panel.host
+        cards.onStopAll = { host.stopAll() }
+        self.cards = cards
+        self.cardWindow = CardWindow(cards: cards, below: window)
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
     }
 
@@ -66,6 +73,7 @@ final class TypedPanelUI {
 
     func close() {
         monitor.stop()
+        cardWindow.close()
         window.orderOut(nil)
     }
 }

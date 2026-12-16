@@ -205,7 +205,10 @@ public actor ActionRunner {
     /// True from the borrowing notice until the real-pointer events are done (Drive mode).
     private var pointerBorrowed = false
     /// SpaceWalk's own process: input that goes to its panel (the next instruction, Stop,
-    /// Resume) is not a takeover, unless the pointer is borrowed at that moment.
+    /// Resume) or its confirmation card is not a takeover, unless the pointer is borrowed at that
+    /// moment. Any overlay of ours that sits over a target must ignore mouse events (as the
+    /// cursor overlay does), or the user's clicks on the target would land in our pid and stop
+    /// counting.
     private let ownPid: Int32?
     /// A delegated step (open an app) brings its app to the front itself: activations until
     /// this time are ours, not the user's.
