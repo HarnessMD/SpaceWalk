@@ -290,6 +290,7 @@ enum Run {
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
+        stopper.onInactive = { ui.turnOffLive() }
         stopperRef.value = stopper
         let regConflict = stopper.install(shortcut: startupHost.shortcut)
         startupHost.noteRegistrationConflict(regConflict)
@@ -364,6 +365,8 @@ final class Stopper: @unchecked Sendable {
     /// The agent panel's runner, when `--panel` is on: the corner panic stops its task too.
     let typed: TypedPanelUI?
     let startupHost: LocalModelStartupHost?
+    /// The person left the Mac (see `watchForInactive`): live actions must not outlast them.
+    @MainActor var onInactive: (() -> Void)?
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
     private var monitor: Any?
@@ -605,10 +608,16 @@ final class Stopper: @unchecked Sendable {
     private func watchForInactive() {
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
-            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in Task { await self?.wentInactive() } }
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                MainActor.assumeIsolated { self.onInactive?() }
+                Task { await self.wentInactive() }
+            }
         }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { await self?.wentInactive() }
+            guard let self else { return }
+            MainActor.assumeIsolated { self.onInactive?() }
+            Task { await self.wentInactive() }
         }
     }
 
@@ -941,7 +950,7 @@ final class RunUI: NSObject {
 
     /// Off at every launch. Turning it on asks first, and the safe answer is the default button.
     @objc private func toggleLive() {
-        guard let onSetLive else { return }
+        guard onSetLive != nil else { return }
         let on = !model.live
         if on {
             let alert = NSAlert()
@@ -949,12 +958,22 @@ final class RunUI: NSObject {
             alert.messageText = "Let SpaceWalk act for real?"
             alert.informativeText = "SpaceWalk will click, type and open apps on this Mac, in your real apps. It can pick the wrong step, so stay and watch.\n\n"
                 + "To stop it, press Esc twice. Clicking, typing or scrolling in the app it's using pauses it; moving the mouse doesn't. It asks before steps that could do harm, and it doesn't click or type in blocked apps.\n\n"
-                + "This turns off when you quit SpaceWalk."
+                + "This turns off when the screen locks, the Mac sleeps or you quit SpaceWalk."
             alert.addButton(withTitle: "Keep Dry Run")
             alert.addButton(withTitle: "Turn On Live Actions")
             NSApplication.shared.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        applyLive(on, notice: on ? "Live actions are on. SpaceWalk acts for real." : "Live actions are off. This is a dry run again.")
+    }
+    /// The screen locked, the Mac slept or the user switched. The sink refuses from this line on.
+    func turnOffLive() {
+        guard LiveInput.isSwitchedOn else { return }
+        LiveInput.setSwitch(false)
+        applyLive(false, notice: "Live actions turned off while you were away. To turn them on again, use the menu bar menu.")
+    }
+    private func applyLive(_ on: Bool, notice: String) {
+        guard let onSetLive else { return }
         Task { [weak self] in
             let why = await onSetLive(on)
             guard let self, !self.closed else { return }
@@ -965,9 +984,10 @@ final class RunUI: NSObject {
                 alert.runModal()
                 return
             }
+            guard on == LiveInput.isSwitchedOn else { return }   // turned off while this was waiting
             self.model.live = on; self.model.dryRun = !on
             if on { self.renderer?.show() }
-            self.show(notice: on ? "Live actions are on. SpaceWalk acts for real." : "Live actions are off. This is a dry run again.")
+            self.show(notice: notice)
             self.render()
         }
     }

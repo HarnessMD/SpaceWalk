@@ -73,7 +73,7 @@ To let SpaceWalk click, type and open apps for real, choose **Live actions** in 
 - **You can see it's on:** LIVE shows in the menu bar and at the top of the screen, and the panel has a red line.
 - **To stop it**, press Esc twice or click **Stop** in the panel. Clicking, typing or scrolling in the app it's using pauses it. Moving the mouse doesn't.
 - **It still asks** before steps that could do harm, and it doesn't click or type in blocked apps, such as Terminal, Mail and password managers.
-- **To turn it off**, choose **Live actions** again. It's off every time SpaceWalk starts, and no setting or file can turn it on.
+- **To turn it off**, choose **Live actions** again. It also turns off when the screen locks, the Mac sleeps or you switch users. It's off every time SpaceWalk starts, and no setting or file can turn it on.
 
 ## Live input in a virtual machine
 

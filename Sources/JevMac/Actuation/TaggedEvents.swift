@@ -31,7 +31,7 @@ public enum LiveInput {
 
     private static let switchedOn = Mutex(false)
     public static var isSwitchedOn: Bool { switchedOn.withLock { $0 } }
-    /// Only the "Live actions" menu item calls this, after the person has confirmed.
+    /// Only the "Live actions" menu item turns this on, after the person has confirmed.
     @MainActor public static func setSwitch(_ on: Bool) { switchedOn.withLock { $0 = on } }
 
     public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment, inVM: Bool = isVirtualMachine,
