@@ -79,6 +79,12 @@ public struct AppIdentity: Codable, Sendable, Equatable {
     public var bundleId: String
     public var pid: Int32
     public init(name: String, bundleId: String, pid: Int32) { self.name = name; self.bundleId = bundleId; self.pid = pid }
+
+    /// The same running app. A pid can be used again by another app, so the bundle must match too, and
+    /// the name where there is no bundle.
+    public func isSame(as other: AppIdentity) -> Bool {
+        pid == other.pid && bundleId == other.bundleId && (!bundleId.isEmpty || name == other.name)
+    }
 }
 
 /// One enabled command in the front app's menu bar, as a target for `menu_item`.
@@ -93,7 +99,7 @@ public struct Observation: Codable, Sendable, Equatable {
     public var takenAt: TimeInterval
     /// The app that was read. It is not always the one in front: a task can be pinned to its app.
     public var app: AppIdentity
-    /// The app asked for is not running any more, so there is nothing to act on.
+    /// The app asked for could not be read: it has quit, or this perception only sees the app in front.
     public var unavailable: Bool
     public var focusedField: FocusedField?
     public var elements: [Element]     // <= 100

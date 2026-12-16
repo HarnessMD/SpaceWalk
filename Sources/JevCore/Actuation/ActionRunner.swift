@@ -104,10 +104,12 @@ public actor ActionRunner {
         /// The target element as it was when the step was decided. Element ids are per-walk
         /// indices, so the fresh element must still have the same role and text.
         public var decided: Element?
+        /// The app the step was decided in. It never runs in another one: a key has no element to check.
+        public var app: AppIdentity?
         public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
-                    decided: Element? = nil) {
+                    decided: Element? = nil, app: AppIdentity? = nil) {
             self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
-            self.decided = decided
+            self.decided = decided; self.app = app
         }
     }
 
@@ -216,6 +218,17 @@ public actor ActionRunner {
 
     /// A new user request starts: the next step pins whatever app it finds in front.
     public func beginTask() { pinnedApp = nil; repinTo = nil; scopeSent = nil }
+
+    /// The app the task acts in, for the loop's looks (Jim, with #63's `observe(app:)`). Nil
+    /// before the first step pins one, and while an app SpaceWalk opened is waiting to be pinned:
+    /// the loop then reads the app in front.
+    public var taskApp: AppIdentity? { repinTo == nil ? pinnedApp : nil }
+
+    /// A look at the screen for a step. Background mode reads the task's app even when another
+    /// app is in front; Drive mode reads the front app, as it needs the task's app there.
+    private func look(_ app: AppIdentity?) async -> Observation {
+        allowPointer ? await perception.observe() : await perception.observe(app: app)
+    }
     public static let ownActivationGrace = 1.0
 
     /// - Parameters:
@@ -251,7 +264,7 @@ public actor ActionRunner {
         openTasks += 1
         guard pinnedApp == nil else { return }
         targetApp = nil   // unknown until read: any click, key or scroll counts meanwhile
-        let o = await perception.observe()
+        let o = await perception.observe(app: taskApp)
         if pinnedApp == nil { targetApp = o.app.pid }
     }
 
@@ -307,22 +320,34 @@ public actor ActionRunner {
         let started = epoch
         showing = false
         let label = step.action.label
-        let observation = await perception.observe()
-        let target = step.action.elementId.flatMap { observation.element(id: $0) }
-        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
-
+        // Nothing pinned yet: the app the step was decided in. While a repin waits: the app in front.
+        var observation = await look(repinTo == nil ? pinnedApp ?? step.app : nil)
         // 0. The step must act in the task's app, on the element it was decided for.
-        if pinnedApp == nil { pinnedApp = observation.app; scope(.front) }
         if let expected = repinTo {
             repinTo = nil
-            if expected(observation.app) { pinnedApp = observation.app; scope(.front) }
+            if expected(observation.app) {
+                pinnedApp = observation.app; scope(.front)
+            } else if !allowPointer, let pin = pinnedApp {
+                observation = await perception.observe(app: pin)   // not the app SpaceWalk opened: stay in the task's
+            }
         }
+        // The user may have moved to another app while the first step was being decided.
+        if pinnedApp == nil, !observation.unavailable { pinnedApp = step.app ?? observation.app; scope(.front) }
+        // Background mode: the task's app could not be read (quit, or this perception sees only
+        // the app in front). Refused, never acted on in another app.
+        if !allowPointer, observation.unavailable || (pinnedApp.map { $0.pid != observation.app.pid } ?? false) {
+            scope(.unknown)
+            return .refused(Self.cantRead(pinnedApp?.name ?? observation.app.name))
+        }
+        let target = step.action.elementId.flatMap { observation.element(id: $0) }
+        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
         if let pin = pinnedApp, pin.pid != observation.app.pid {
             scope(.covered)   // another app is in front of the task's app
             let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
             takeOver(reason: notice, taskAppInFront: false)
             return .cancelled(notice)
         }
+        if let decidedIn = step.app, !observation.app.isSame(as: decidedIn) { return .refused(Self.screenChanged(plain)) }
         targetApp = observation.app.pid
         if let d = step.decided, target?.role != d.role || target?.text != d.text {
             return .refused(Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField)))
@@ -350,7 +375,8 @@ public actor ActionRunner {
             guard answer == .yes else { return .declined(answer) }
             // The screen may have changed while the card was open: the target must still be the same.
             await perception.invalidate()
-            fresh = await perception.observe()
+            fresh = await look(taskApp)
+            if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
             if let id = step.action.elementId {
                 guard let again = fresh.element(id: id), let t = target,
                       again.role == t.role, again.text == t.text, again.secure == t.secure else {
@@ -632,6 +658,9 @@ public actor ActionRunner {
         return "I can't click \(t.isEmpty ? "that" : t) while \(a) is behind another window. Bring \(a) to the front, then ask again."
     }
 
+    /// The task's app could not be read: it has quit, or the perception sees only the front app (Jim).
+    public static func cantRead(_ app: String) -> String { "I can't read \(appName(app)) right now, so nothing was done." }
+
     /// An app's name for the panel: "the app" when it has none (Pam, as for the card).
     static func appName(_ app: String) -> String {
         let a = app.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -857,8 +886,8 @@ public struct GatedExecutor: Executing {
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
     /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided) }
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided, app: app) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -882,7 +911,7 @@ public struct GatedExecutor: Executing {
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
         let steps = Self.steps(for: candidate, span: span(candidate),
-                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh)
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh, app: observation.app)
         guard await runner.enqueue(steps, since: mark) else {
             return out(.failed, await runner.refusal)
         }
