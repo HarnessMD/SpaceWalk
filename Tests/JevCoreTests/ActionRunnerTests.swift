@@ -798,6 +798,42 @@ struct ActionRunnerTests {
         #expect(await sink.events.isEmpty)
     }
 
+    /// A card nobody answers: records that it was asked and whether its task was cancelled.
+    actor OpenCard: Confirmer {
+        var asked = false, cancelled = false
+        func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
+            asked = true
+            try? await Task.sleep(for: .seconds(30))
+            cancelled = Task.isCancelled
+            return .yes
+        }
+    }
+
+    func stoppingWhileTheCardIsUp(says notice: String, _ cut: @escaping @Sendable (ActionRunner) async -> Void) async {
+        let card = OpenCard()
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, confirmer: card)   // the real 30 s deadline
+        await r.enqueue([.init(.click(elementId: "e03"))])
+        let started = ContinuousClock.now
+        let run = Task { await r.run() }
+        for _ in 0..<500 where !(await card.asked) { await Task.yield() }
+        await cut(r)
+        let results = await run.value.map(\.1)
+        #expect(ContinuousClock.now - started < .seconds(5), "the runner does not wait out the deadline")
+        #expect(results == [.cancelled(notice)], "the step never runs, and the cut is named")
+        for _ in 0..<500 where !(await card.cancelled) { await Task.yield() }
+        #expect(await card.cancelled, "the card's question is withdrawn, so the card goes")
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func stopWhileTheCardIsUpAnswersNoAtOnce() async {
+        await stoppingWhileTheCardIsUp(says: ActionRunner.stoppedBefore) { await $0.stop() }
+    }
+
+    @Test func takeoverWhileTheCardIsUpAnswersNoAtOnce() async {
+        await stoppingWhileTheCardIsUp(says: ActionRunner.tookOverBefore) { await $0.takeOver(reason: "You took over.") }
+    }
+
     @Test func theConfirmationIsShownThroughTheSession() async {
         let events = EventLog()
         let c = Candidate(id: "c1", snapshotId: "s1", action: .clickElement(elementId: "e03"), targetElementId: "e03", expectedPostcondition: "")
