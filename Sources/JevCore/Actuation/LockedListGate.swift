@@ -144,9 +144,8 @@ public enum LockedListGate {
         let all = [label, recognised ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
         var out = labelCategories(all)
         if assentWords.contains(words(label)), let dialog, !dialog.isEmpty {
-            let quoted = dialog.count > 80 ? String(dialog.prefix(80)) + "…" : dialog
             out += labelCategories(dialog).map {
-                GateFinding($0.category, "\"\(label)\" agrees to a dialog that says \"\(quoted)\"")
+                GateFinding($0.category, "the button agrees to a dialog about a \($0.category.rawValue) action")
             }
         }
         return out
@@ -164,7 +163,9 @@ public enum LockedListGate {
         var out: [GateFinding] = []
         for (cat, phrases) in labelWords {
             if let hit = phrases.first(where: { contains(w, words($0)) }) {
-                out.append(GateFinding(cat, "the control is labelled \"\(text)\" (\(hit))"))
+                // The reason names the list's word, never the screen text: only the card's
+                // preview shows what is on screen.
+                out.append(GateFinding(cat, "the control's label has the locked word \"\(hit)\""))
             }
         }
         return out
