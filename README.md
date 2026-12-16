@@ -4,9 +4,9 @@
 
 > **Status: pre-alpha.** We're building it in the open, live on stream, starting from these docs. Code lands here as it's written. Expect things to be missing, broken and changing.
 >
-> **What is here today:** starter code from jev-cua, not the design below. It has no local model yet: it sends your words, and text describing on-screen controls, to TypeSafe's hosted Jev model using your own key. If you also set an Anthropic key, its multi-step goal mode uses Claude. Its safety checks are weaker than the planned gate.
+> **What is here today:** a first demo. A small local model reads the app you're using and plans the steps. On a normal Mac it is a dry run: it shows each step and does none of them. [TESTING.md](TESTING.md) says how to build it, what to try and what doesn't work yet.
 
-> ⚠️ **Do not run early builds on your main Mac.** This app is designed to control your mouse and keyboard, and it needs Screen Recording and Accessibility permission. Until the full safety gate is done (phase 6 in the [roadmap](ROADMAP.md)), run it only in a macOS virtual machine or on a spare Mac with nothing important signed in.
+> ⚠️ **Live input is for virtual machines only.** This app is designed to control your mouse and keyboard. Until the full safety gate is done (phase 6 in the [roadmap](ROADMAP.md)), it clicks and types for real only in a macOS virtual machine, and only when you turn that on. Use one with nothing important signed in.
 
 ## Follow and contribute
 - ⭐ **Star or watch** this repo to follow the build.

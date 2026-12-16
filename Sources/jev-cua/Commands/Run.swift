@@ -120,12 +120,14 @@ enum Run {
         }
         let perception = MacPerception(log: log)
         let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception)
+        // The executor decides: on a person's own Mac this is true whatever was asked for (`LiveInput`).
+        let dryRun = executor.mode == .dryRun
 
         let audio = AudioInput()
         let speakEnabled = args.flag("no-speak") ? false : (args.flag("speak") ? true : Speaker.enabledByDefault)
         let speaker = Speaker(audio: audio, enabled: speakEnabled)
         let style: RunUI.Style = args.flag("no-overlay") ? .none : (RunUI.Style(rawValue: args.string("ui") ?? "notch") ?? .notch)
-        let ui = RunUI(style: style, dryRun: args.flag("dry-run"), speaker: speaker)
+        let ui = RunUI(style: style, dryRun: dryRun, speaker: speaker)
         ui.trace = { kind, data in log.log("ui", { var d = data; d["what"] = .string(kind); return d }()) }
         let printer = args.flag("quiet") ? nil : EventPrinter()
 
@@ -147,7 +149,16 @@ enum Run {
         case "transcriber": provider = SpeechTranscriberProvider(audio: audio, module: .transcriber(fast: false))
         default: provider = SpeechTranscriberProvider(audio: audio, module: .dictation)
         }
-        let loop = VoiceLoop(provider: provider, audio: audio, session: session) { st in Task { @MainActor in ui.apply(st) } }
+        // With the panel, what is said in one hold is a request for it, like a typed one. A spoken "stop"
+        // still goes to the session, which stops the panel's task through the shared lock (#69).
+        let typedRef = TypedPanelRef()
+        let toPanel: @Sendable (String) -> Void = { words in
+            Task { @MainActor in
+                if let typed = typedRef.value { typed.submit(words) } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
+            }
+        }
+        let loop = VoiceLoop(provider: provider, audio: audio, session: session, onStatus: { st in Task { @MainActor in ui.apply(st) } },
+                             onRequest: args.flag("panel") ? toPanel : nil)
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
 
@@ -176,7 +187,6 @@ enum Run {
             cliShortcut = nil
         }
 
-        let typedRef = TypedPanelRef()
         let stopperRef = StopperRef()
         let startupHost = LocalModelStartupHost(
             backend: eosBackend,
@@ -204,8 +214,10 @@ enum Run {
         // --panel: see TypedPanelUI for what stays refused until the VM checks. Without Input
         // Monitoring it is nil and the voice loop runs alone.
         let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: swappableDecider,
-                                                      inner: executor, lock: acting, ui: ui, startup: startupHost) : nil
+                                                      inner: executor, lock: acting, ui: ui, startup: startupHost, dryRun: dryRun) : nil
         typedRef.value = typed
+        if let typed { ui.onShowPanel = { typed.show() } }
+        else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
         stopperRef.value = stopper
@@ -507,6 +519,8 @@ final class RunUI: NSObject {
     private weak var startupHost: LocalModelStartupHost?
     private var experimentalAlwaysListening = false
     var onQuit: (() -> Void)?
+    /// Set when the agent panel is there to show.
+    var onShowPanel: (() -> Void)?
     var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
     var trace: ((String, [String: JSONValue]) -> Void)? { didSet { (renderer as? NotchWindow)?.trace = trace } }
     /// A phrase to suggest when the pointer rests on the notch (item 3d).
@@ -653,7 +667,7 @@ final class RunUI: NSObject {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.image(for: .listening)
         item.button?.imagePosition = .imageOnly
-        item.button?.toolTip = "jev-cua"
+        item.button?.toolTip = "SpaceWalk"
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector?, tag: Int = 0, key: String = "") -> NSMenuItem {
@@ -662,6 +676,7 @@ final class RunUI: NSObject {
             menu.addItem(i)
             return i
         }
+        _ = add("Show panel", #selector(showPanel), tag: 10)
         _ = add("Listening (\(hotKeyDisplay))", #selector(toggleListening), tag: 1)
         _ = add("Hold \(hotKeyDisplay) to talk", #selector(toggleHold), tag: 4)
         add("Push-to-talk key", nil, tag: 9).submenu = NSMenu()
@@ -677,7 +692,7 @@ final class RunUI: NSObject {
         menu.addItem(.separator())
         _ = add("Open runs folder", #selector(openRuns))
         menu.addItem(.separator())
-        _ = add("Quit jev-cua", #selector(quit), key: "q")
+        _ = add("Quit SpaceWalk", #selector(quit), key: "q")
         menu.delegate = self
         item.menu = menu
         statusItem = item
@@ -727,6 +742,7 @@ final class RunUI: NSObject {
         render()
     }
     @objc private func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "runs")) }
+    @objc private func showPanel() { onShowPanel?() }
     @objc private func quit() { onQuit?() }
 
     static func mark(_ s: OverlayModel.Chip.State) -> String {
@@ -746,6 +762,7 @@ final class RunUI: NSObject {
 
 extension RunUI: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.item(withTag: 10)?.isHidden = onShowPanel == nil
         let hold = model.holdToTalk
         if let l = menu.item(withTag: 1) {
             l.title = hold ? "Listening (while \(hotKeyDisplay) is held)" : "Listening (\(hotKeyDisplay))"

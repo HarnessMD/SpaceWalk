@@ -37,7 +37,6 @@ public actor TypedSession: Replanning {
             }
             var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, since: pick.mark)
-            if dryRun, outcome.result.detail == ActionRunner.saidNo { outcome.result.detail = Self.wouldAsk }
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
@@ -65,8 +64,6 @@ public actor TypedSession: Replanning {
     }
 
     static let dryRunShowMs = 900
-    /// No one was asked in a dry run, so "You said no" would be wrong.
-    static let wouldAsk = "Dry run: I would ask you before this step, so I stopped there. Nothing was sent."
 
     /// What the panel says about a request that did not get done. Nil when there is nothing to add: it is
     /// done, the failed step has said why, or the user stopped it.
