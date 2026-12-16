@@ -23,9 +23,10 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
     public let events: AsyncStream<SpeechEvent>
 
     private let eventCont: AsyncStream<SpeechEvent>.Continuation
-    private let audio: AudioInput
+    private let audio: any AudioBufferSource
     private let locale: Locale
     private let module: Module
+    private let allowModelDownload: Bool
     private let converter = BufferConverter()
 
     private struct State {
@@ -45,10 +46,16 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
     }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
-    public init(audio: AudioInput, locale: Locale = Locale(identifier: "en-US"), module: Module = .transcriber(fast: false)) {
+    public init(
+        audio: any AudioBufferSource,
+        locale: Locale = Locale(identifier: "en-US"),
+        module: Module = .transcriber(fast: false),
+        allowModelDownload: Bool = false
+    ) {
         self.audio = audio
         self.locale = locale
         self.module = module
+        self.allowModelDownload = allowModelDownload
         switch module {
         case .transcriber(let fast): name = fast ? "SpeechTranscriber(fast)" : "SpeechTranscriber"
         case .dictation: name = "DictationTranscriber(shortForm)"
@@ -56,8 +63,13 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
         (events, eventCont) = AsyncStream<SpeechEvent>.makeStream(bufferingPolicy: .unbounded)
     }
 
-    public convenience init(audio: AudioInput, locale: Locale = Locale(identifier: "en-US"), fastResults: Bool) {
-        self.init(audio: audio, locale: locale, module: .transcriber(fast: fastResults))
+    public convenience init(
+        audio: any AudioBufferSource,
+        locale: Locale = Locale(identifier: "en-US"),
+        fastResults: Bool,
+        allowModelDownload: Bool = false
+    ) {
+        self.init(audio: audio, locale: locale, module: .transcriber(fast: fastResults), allowModelDownload: allowModelDownload)
     }
 
     public func start() async throws {
@@ -70,7 +82,7 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
             if fast { reporting.insert(.fastResults) }
             let t = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: reporting, attributeOptions: [.audioTimeRange])
             try await Self.ensureModel(for: t, locale: locale, installed: SpeechTranscriber.installedLocales,
-                                       supported: SpeechTranscriber.supportedLocales) { [eventCont] in eventCont.yield(.status($0)) }
+                                       supported: SpeechTranscriber.supportedLocales, allowDownload: allowModelDownload) { [eventCont] in eventCont.yield(.status($0)) }
             speechModule = t
             resultsTask = { provider in
                 Task { [weak provider] in
@@ -82,7 +94,7 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
             let d = DictationTranscriber(locale: locale, contentHints: [.shortForm], transcriptionOptions: [],
                                          reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [.audioTimeRange])
             try await Self.ensureModel(for: d, locale: locale, installed: DictationTranscriber.installedLocales,
-                                       supported: DictationTranscriber.supportedLocales) { [eventCont] in eventCont.yield(.status($0)) }
+                                       supported: DictationTranscriber.supportedLocales, allowDownload: allowModelDownload) { [eventCont] in eventCont.yield(.status($0)) }
             speechModule = d
             resultsTask = { provider in
                 Task { [weak provider] in
@@ -158,9 +170,12 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
         if let a {
             // finalizeAndFinishThroughEndOfInput can block when the analyzer still holds
             // undecoded audio; bound it and fall back to cancelling.
-            let finished = await finishesWithin(seconds: 2) { try? await a.finalizeAndFinishThroughEndOfInput() }
-            if !finished {
-                eventCont.yield(.status("stop: analyzer did not finish within 2 s, cancelling"))
+            let finished = await finishesWithin(seconds: 5) { try? await a.finalizeAndFinishThroughEndOfInput() }
+            if finished {
+                // Allow the results consumer task to drain the final emission before closing `events`.
+                if let task { _ = await finishesWithin(seconds: 2) { await task.value } }
+            } else {
+                eventCont.yield(.status("stop: analyzer did not finish within 5 s, cancelling"))
                 await a.cancelAndFinishNow()
             }
         }
@@ -171,12 +186,15 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
     // MARK: Model assets
 
     static func ensureModel(for module: any SpeechModule, locale: Locale, installed: [Locale], supported: [Locale],
-                            status: @Sendable (String) -> Void) async throws {
+                            allowDownload: Bool, status: @Sendable (String) -> Void) async throws {
         let id = locale.identifier(.bcp47)
         guard supported.contains(where: { $0.identifier(.bcp47) == id }) else {
             throw SpeechProviderError.unavailable("locale \(locale.identifier) not supported by this module")
         }
         if installed.contains(where: { $0.identifier(.bcp47) == id }) { return }
+        guard allowDownload else {
+            throw SpeechProviderError.assetMissing("speech model for \(locale.identifier) is not installed (automatic download disabled)")
+        }
         status("downloading speech model for \(locale.identifier)…")
         if let req = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
             try await req.downloadAndInstall()

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "description": "Phase 4 recorded audio fixtures (16 kHz mono 16-bit PCM WAV). Procedural MIT fixtures are committed here; spoken English fixtures are generated locally on macOS via scripts/generate-audio-fixtures.sh so no proprietary TTS audio is redistributed in the MIT repo.",
+  "committedFixtures": [
+    {
+      "id": "silence-1s",
+      "file": "silence-1s.wav",
+      "kind": "silence",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationSeconds": 1.0,
+      "license": "MIT",
+      "notes": "1.0 s of zero-amplitude PCM for silent push-to-talk and VAD floor tests."
+    },
+    {
+      "id": "speech-burst-cadence",
+      "file": "speech-burst-cadence.wav",
+      "kind": "synthetic_cadence",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationSeconds": 3.0,
+      "license": "MIT",
+      "notes": "Two 0.7 s speech-band harmonic bursts separated by 0.6 s silence for RecordedAudioSource and SileroVADStub cadence tests."
+    }
+  ],
+  "spokenFixturePhrases": [
+    {
+      "id": "ptt-open-notes",
+      "kind": "push_to_talk_command",
+      "phrase": "Open the Notes app",
+      "expectedKeywords": ["open", "notes"]
+    },
+    {
+      "id": "ptt-scroll-down",
+      "kind": "push_to_talk_command",
+      "phrase": "Scroll down",
+      "expectedKeywords": ["scroll", "down"]
+    },
+    {
+      "id": "bg-office-chatter",
+      "kind": "background_talk",
+      "phrase": "Hey did you catch the game last night? Could you pass the coffee and confirm the meeting time?",
+      "expectedKeywords": []
+    }
+  ]
+}
