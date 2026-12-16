@@ -77,7 +77,14 @@ extension ConfirmationRequest.Origin {
         approve = request.origin.fromScreen ? "Do it anyway" : "Yes"
         decline = request.origin.fromScreen ? "Don’t do it, continue my task" : "No"
         id = request.id
-        question = "Allow this action?"
+        switch request.actionKind {
+        case .openLink: question = "Open this link in \(request.app)?"
+        case .click: question = "Click this in \(request.app)?"
+        case .type: question = "Type this in \(request.app)?"
+        case .pressReturn: question = "Press Return in \(request.app)?"
+        case .chooseMenuItem: question = "Choose this menu item in \(request.app)?"
+        case .other: question = "Allow this action in \(request.app)?"
+        }
         preview = request.preview
         origin = request.origin
         deadline = request.issuedAt + 30
@@ -208,7 +215,8 @@ struct ConfirmationPreviews: PreviewProvider {
     static var previews: some View {
         let text = "Running ten minutes late. Please start without me."
         let request = ConfirmationRequest(category: .send, reason: "Sending cannot be undone.",
-            preview: text, origin: .userWords(text: "Text Priya " + text, span: 2..<10), issuedAt: Mono.now())
+            preview: text, origin: .userWords(text: "Text Priya " + text, span: 2..<10), issuedAt: Mono.now(),
+            app: "Messages", actionKind: .type)
         return ConfirmationCard(request: ConfirmationCardModel(request: request, commands: SampleConfirmation()))
     }
 }

@@ -20,7 +20,7 @@ import Testing
 
     private func makeRequest(preview: String = "Hi", age: TimeInterval = 0) -> ConfirmationCardModel {
         let request = ConfirmationRequest(category: .send, reason: "Cannot undo", preview: preview,
-            origin: .userWords(text: "Say Hi", span: 1..<2), issuedAt: start - age)
+            origin: .userWords(text: "Say Hi", span: 1..<2), issuedAt: start - age, app: "Messages", actionKind: .type)
         return ConfirmationCardModel(request: request, commands: commands)
     }
 
@@ -69,8 +69,9 @@ import Testing
 
     @Test func screenOriginHasDistinctDefault() {
         let core = ConfirmationRequest(category: .highRisk, reason: "Untrusted source",
-            preview: "https://example.org", origin: .screen(app: "Notes"), issuedAt: start)
+            preview: "https://example.org", origin: .screen(app: "Notes"), issuedAt: start, app: "Safari", actionKind: .openLink)
         let request = ConfirmationCardModel(request: core, commands: commands)
+        #expect(request.question == "Open this link in Safari?")
         #expect(request.id == core.id)
         #expect(request.preview == core.preview)
         #expect(request.reason == core.reason)
