@@ -156,8 +156,15 @@ public final class PanelHost: PanelCommands {
                     notice = nil; interrupted = false
                     if let label = s.label { step = label }
                     if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
+                case .showing:
+                    // Drive off, "Look here": the cursor marks the target and nothing is clicked.
+                    if let label = s.label { step = label }
+                    if runState == .ready || runState == .running { activity = .showing(target: step ?? "") }
                 case .idle, .hidden:
-                    if case .acting = activity { activity = .ready }
+                    switch activity {
+                    case .acting, .showing: activity = .ready
+                    default: break
+                    }
                 default: break
                 }
             case .executed(_, let outcome):
