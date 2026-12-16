@@ -13,6 +13,9 @@ public enum CardDecision: Equatable {
 /// Create once when the gate issues the request. Reuse across view updates.
 @MainActor @Observable public final class ConfirmationRequest: Identifiable {
     public let id: UUID
+    let category: String
+    let reason: String
+    let typed: Bool
     let question: String
     let preview: String
     let origin: String
@@ -21,7 +24,11 @@ public enum CardDecision: Equatable {
     private(set) var decision: CardDecision?
 
     public init(id: UUID, question: String, preview: String, origin: String,
-                issued: ContinuousClock.Instant, commands: any ConfirmationCommands) {
+                issued: ContinuousClock.Instant, commands: any ConfirmationCommands,
+                category: String, reason: String, typed: Bool = false) {
+        self.category = category
+        self.reason = reason
+        self.typed = typed
         self.id = id
         self.question = question
         self.preview = preview
@@ -59,6 +66,12 @@ public struct ConfirmationCard: View {
 
     public init(request: ConfirmationRequest) { self.request = request }
 
+    private var previewText: some View {
+        Text(verbatim: request.preview)
+            .underline(request.typed)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -67,16 +80,19 @@ public struct ConfirmationCard: View {
                 Spacer()
                 Button("Stop all", role: .destructive, action: request.stop)
             }
+            Text(verbatim: request.category).font(.headline)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(.orange.opacity(0.18), in: Capsule())
             Text(verbatim: request.question).font(.title2.bold())
                 .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Text(verbatim: request.preview)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+            ViewThatFits(in: .vertical) {
+                previewText.fixedSize(horizontal: false, vertical: true)
+                ScrollView { previewText }
             }
-            .frame(height: 78).padding(12)
+            .frame(maxHeight: 112).padding(12)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             Text("Came from: \(request.origin)").fixedSize(horizontal: false, vertical: true)
+            Text("Why: \(request.reason)").fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
                 if let decision = request.decision {
@@ -89,7 +105,7 @@ public struct ConfirmationCard: View {
                 }
                 Spacer()
                 Group {
-                    Button("No") { request.finish() }
+                    Button("No") { request.finish() }.keyboardShortcut(.defaultAction)
                     Button("Yes") { request.finish(yes: true) }
                         .accessibilityHint("Approve this action once")
                 }
@@ -117,7 +133,8 @@ struct ConfirmationPreviews: PreviewProvider {
         ConfirmationCard(request: ConfirmationRequest(
             id: UUID(), question: "Send this message to Priya?",
             preview: "Running ten minutes late. Please start without me.",
-            origin: "Your typed request in SpaceWalk", issued: .now, commands: SampleConfirmation()))
+            origin: "Your typed request in SpaceWalk", issued: .now, commands: SampleConfirmation(),
+            category: "Send message", reason: "Sending cannot be undone.", typed: true))
     }
 }
 #endif

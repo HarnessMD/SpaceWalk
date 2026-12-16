@@ -15,7 +15,7 @@ import Testing
 
     private func makeRequest() -> ConfirmationRequest {
         ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-                            origin: "Typed request", issued: start, commands: commands)
+                            origin: "Typed request", issued: start, commands: commands, category: "Send", reason: "Cannot undo")
     }
 
     @Test func countdownAndLateClick() {
@@ -44,7 +44,7 @@ import Testing
 
     @Test func alreadyExpired() async {
         let request = ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-            origin: "Typed request", issued: start - .seconds(31), commands: commands)
+            origin: "Typed request", issued: start - .seconds(31), commands: commands, category: "Send", reason: "Cannot undo")
         await request.awaitTimeout()
         #expect(commands.results == [.timedOut])
     }
