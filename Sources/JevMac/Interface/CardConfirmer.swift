@@ -62,5 +62,11 @@ public final class CardConfirmer: ConfirmationCommands {
 
     public func stopAll() { onStopAll() }
 
+    /// Teardown: every open question is answered No and the card goes.
+    public func dismissAll() {
+        for id in Array(waiting.keys) { resolve(id: id, decision: .no) }
+        card = nil
+    }
+
     private func clear(_ id: UUID) { if card?.id == id { card = nil } }
 }

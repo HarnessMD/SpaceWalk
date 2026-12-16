@@ -181,6 +181,9 @@ public actor ActionRunner {
     private var killSwitch: KillSwitch
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
+    /// The question on the card now. A stop or a takeover answers it No at once, so the card
+    /// goes with the task instead of waiting out its deadline (#82 follow-up).
+    private var openQuestion: AnswerBox?
     /// What bumped `epoch` last, for the sentence when a step decided before it is refused.
     private var lastCut: Cut?
     private enum Cut { case stop, takeover, failure }
@@ -378,6 +381,8 @@ public actor ActionRunner {
             let answer = await ask(request)
             onEvent(.pendingConfirmation(nil))
             note(.answered(action: label, answer: answer))
+            // Cut while the card was up (a stop or takeover also answers it No): say so, not "declined".
+            guard epoch == started else { return .cancelled(cutBefore) }
             guard answer == .yes else { return .declined(answer) }
             // The screen may have changed while the card was open: the target must still be the same.
             await perception.invalidate()
@@ -504,7 +509,9 @@ public actor ActionRunner {
         let ms = timing.confirmTimeoutMs
         let asking = Task { box.resolve(await confirmer.confirm(request)) }
         let deadline = Task { try? await Task.sleep(for: .milliseconds(ms)); if !Task.isCancelled { box.resolve(.timedOut) } }
+        openQuestion = box
         let answer = await box.wait()
+        if openQuestion === box { openQuestion = nil }
         asking.cancel(); deadline.cancel()
         return answer
     }
@@ -877,6 +884,8 @@ public actor ActionRunner {
     @discardableResult
     private func cancelAll() -> Int {
         epoch += 1
+        openQuestion?.resolve(.no)   // the card goes now; its asking task is cancelled
+        openQuestion = nil
         let n = queue.count
         queue.removeAll()
         held = []

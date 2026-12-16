@@ -8,8 +8,8 @@ import SwiftUI
 /// Off by default until the human's VM checks (issue 2):
 /// - The live sink refuses all input without SPACEWALK_LIVE_INPUT=vm-only.
 /// - Drive mode is off.
-/// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`, `CardWindow`): only Yes
-///   approves, once; no answer within the runner's deadline is No.
+/// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`; `CardWindow` keeps it
+///   off the panel): only Yes approves, once; no answer within the runner's deadline is No.
 /// - The perception has no ScreenReader, so no frame reaches a model before the frames gate (#54).
 ///
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
@@ -52,7 +52,8 @@ final class TypedPanelUI {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isFloatingPanel = true
-        window.level = .floating
+        // With the card, above the cursor overlay: the overlay never covers the panel's controls.
+        window.level = NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host, startup: startup))

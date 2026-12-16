@@ -73,4 +73,25 @@ struct CardConfirmerTests {
         host.card?.finish(yes: true)
         #expect(await t2.value == .yes)
     }
+
+    @Test func closingAnswersAnOpenQuestionNo() async {
+        let host = CardConfirmer(timeoutMs: 30_000)
+        let t = await asking(host)
+        host.dismissAll()
+        #expect(await t.value == .no)
+        #expect(host.card == nil)
+    }
+
+    /// Darrell's teardown case: a card change that runs after `close` (one queued before it,
+    /// or a new question) shows nothing. No window is ever made.
+    @Test func aClosedWindowShowsNothingLater() async {
+        let host = CardConfirmer(timeoutMs: 30_000)
+        let window = CardWindow(cards: host, below: nil)   // armed; nothing to show yet
+        window.close()
+        let t = await asking(host)   // the change's queued re-watch finds the window closed
+        for _ in 0..<20 { await Task.yield() }
+        #expect(window.shown == 0)
+        t.cancel()
+        #expect(await t.value == .timedOut)
+    }
 }
