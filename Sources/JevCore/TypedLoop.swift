@@ -35,6 +35,8 @@ public actor TypedLoop {
         case tooManySteps
         /// A newer request, a stop or a takeover came in between.
         case cancelled
+        /// A dry run went as far as it can. The steps it showed, in a person's words.
+        case shown([String])
     }
 
     public struct Limits: Sendable {
@@ -51,14 +53,19 @@ public actor TypedLoop {
     private let mark: @Sendable () async -> Int
     private let app: @Sendable () async -> AppIdentity?
     private let run: Run
+    private let dryRun: Bool
     private var epoch = 0
+    private var shown: [(action: Action, words: String)] = []
     /// The user's words of the latest request, for `resume`.
     private var words: String?
 
-    /// - Parameter app: the app the task is pinned to, asked before every look. nil means the one in front.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(),
+    /// - Parameters:
+    ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
+    ///   - dryRun: `run` shows steps and does nothing, so the screen never answers. Each action is shown
+    ///     once, and the request ends with the list instead of `done` or `unchanged`.
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), dryRun: Bool = false,
                 mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.app = app; self.run = run
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
@@ -76,7 +83,17 @@ public actor TypedLoop {
     public func start(_ raw: String) async -> End {
         epoch += 1
         words = raw
-        let mine = epoch, spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
+        shown = []
+        let mine = epoch, end = await go(raw, mine)
+        guard dryRun, mine == epoch, !shown.isEmpty else { return end }
+        switch end {
+        case .cancelled, .failed, .unreadable: return end
+        default: return .shown(shown.map(\.words))
+        }
+    }
+
+    private func go(_ raw: String, _ mine: Int) async -> End {
+        let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
         var changed = false, steps = 0, waits = 0
@@ -118,6 +135,7 @@ public actor TypedLoop {
                     pick.payload = span.text
                 }
                 if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
+                if dryRun, shown.contains(where: { $0.action == pick.action }) { return .stuck }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0
                 let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, observation: seen, mark: mark))
@@ -125,6 +143,10 @@ public actor TypedLoop {
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
                 last = (pick.action, outcome, seen)
+                if dryRun {
+                    shown.append((pick.action, pick.plainWords))
+                    if pick.action.leavesTheScreen { return .stuck }
+                }
                 try? await Task.sleep(for: .milliseconds(limits.settleMs))
             }
             guard mine == epoch else { return .cancelled }

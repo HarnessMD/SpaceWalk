@@ -46,4 +46,33 @@ struct TypedPanelTests {
         #expect(panel.host.notice == nil)
         #expect(panel.host.takenOver == ActionRunner.pausedByYou)
     }
+
+    /// Always the first step on offer of one kind.
+    struct Picks: Decider {
+        let kind: String
+        let name = "picks"
+        let capabilities = DeciderCapabilities(nativeMultiQuestion: false, acceptsImages: false, hosted: false)
+        func decide(_ b: DecisionBatch) async throws -> StepDecisions {
+            let c = b.candidates.first { $0.action.kind == kind }
+            return StepDecisions(snapshotId: b.snapshotId, intentEpoch: b.intentEpoch, forMe: BoolDecision(value: true, p: 1), requestComplete: BoolDecision(value: true, p: 1),
+                                 action: c.map { .candidate(id: $0.id) } ?? .wait, actionP: 1, risk: RiskDecision(level: .low, score: 0), taskDone: BoolDecision(value: false, p: 0), backend: name, latencyMs: 0)
+        }
+    }
+    actor Untouched: Executing {
+        private(set) var ran = 0
+        func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome { ran += 1; return await DryRunExecutor().execute(candidate, observation: observation) }
+    }
+
+    @Test(arguments: ["press_escape", "open_app"]) func aDryRunReachesNeitherTheSinkNorTheExecutor(kind: String) async {
+        let screens = LiveElementsTests.Screens([LiveElementsTests.screen("s1", pid: 7, elements: ["e1"])])
+        let sink = RecordingEventSink(), inner = Untouched()
+        let panel = TypedPanel(perception: screens, decider: Picks(kind: kind), inner: inner, allowPointer: true, sink: sink, dryRun: true)
+        panel.host.submit("open safari")
+        await panel.host.pending?.value
+        for _ in 0..<20 { await Task.yield() }
+        await panel.host.sync()
+        #expect(await sink.events.isEmpty)
+        #expect(await inner.ran == 0)
+        #expect(panel.host.notice?.hasPrefix("Dry run, nothing was sent. 1. ") == true)
+    }
 }

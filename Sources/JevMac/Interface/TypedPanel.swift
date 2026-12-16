@@ -22,19 +22,21 @@ public struct TypedPanel {
     ///     menu commands, searches, scrolling.
     ///   - sink: the event sink. Leave it nil in the app for the live sink, which refuses
     ///     everything without SPACEWALK_LIVE_INPUT=vm-only. Tests pass a recording sink.
+    ///   - dryRun: show every step and send nothing. `sink` and `inner` are not used at all then.
     public init(perception base: any Perceiving & ElementResolving, decider: any Decider, inner: (any Executing)?,
                 confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false,
-                sink: (any EventSink)? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                sink: (any EventSink)? = nil, dryRun: Bool = false, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         let live = LiveElements(base)
         // The session is made before the host, and calls in off the main actor.
         let link = HostLink()
-        let session = TypedSession(perception: live, decider: decider) { event in
+        let session = TypedSession(perception: live, decider: decider, dryRun: dryRun) { event in
             onEvent(event)
             Task { @MainActor in link.host?.handle(event) }
         }
-        let sink = sink ?? live.sink()
+        let sink: any EventSink = dryRun ? DryRunSink() : sink ?? live.sink()
+        let inner: (any Executing)? = dryRun ? DryRunExecutor() : inner
         host = PanelHost(replanner: session) { events in
-            let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer,
+            let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer && !dryRun,
                                       ownPid: ProcessInfo.processInfo.processIdentifier,
                                       onEvent: { events($0); onEvent($0) })
             session.attach(runner)
