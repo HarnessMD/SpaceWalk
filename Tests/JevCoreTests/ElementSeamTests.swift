@@ -22,4 +22,10 @@ struct ElementSeamTests {
         #expect(back.withheld == [send])
         #expect(back.elements.isEmpty && back.offscreen.isEmpty)
     }
+
+    /// The deny list matches parts of words on purpose. Withholding too much costs a confirmation;
+    /// missing one of these sends or deletes something.
+    @Test(arguments: ["Send", "Resend", "Send Later", "Undelete", "Payment", "Wallet & Apple Pay"]) func denyTermsMatchInsideWords(label: String) {
+        #expect(Config.isDenied(text: label))
+    }
 }
