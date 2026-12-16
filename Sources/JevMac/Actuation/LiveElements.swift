@@ -1,0 +1,44 @@
+import ApplicationServices
+import Foundation
+import JevCore
+
+/// The live sink's element references (wiring card, item 1).
+///
+/// The runner's perception goes through this wrapper, which remembers the snapshot it last
+/// handed out. The sink resolves an element id only in that snapshot, through the perception
+/// layer (`ElementResolving`). The runner observes at most twice per step, at its start and again
+/// after a Yes, and both happen before any event, so the snapshot is the one the gate judged.
+/// An id that the snapshot no longer holds (the screen was read again in between) resolves to
+/// nil. The press then fails and the hit test reads `.unknown`, so the step is refused, never
+/// guessed. Live input still needs SPACEWALK_LIVE_INPUT=vm-only.
+public final class LiveElements: Perceiving, @unchecked Sendable {
+    private let base: any Perceiving & ElementResolving
+    private let lock = NSLock()
+    private var snapshotId: String?
+    private var pid: pid_t?
+
+    public init(_ base: any Perceiving & ElementResolving) { self.base = base }
+
+    public func observe() async -> Observation {
+        let o = await base.observe()
+        lock.withLock { snapshotId = o.snapshotId; pid = o.app.pid > 0 ? o.app.pid : nil }
+        return o
+    }
+
+    public func invalidate() async { await base.invalidate() }
+
+    /// The app the runner last observed: keys and text go to its process.
+    public var targetPid: pid_t? { lock.withLock { pid } }
+
+    /// The element reference for an id, in the last observed snapshot only.
+    public func element(_ id: String) async -> AXUIElement? {
+        guard let snapshot = lock.withLock({ snapshotId }) else { return nil }
+        return await base.resolve(elementId: id, snapshotId: snapshot)?.ref
+    }
+
+    /// The live sink over these references: AXPress, the hit test and keys to the task's app.
+    /// Refuses everything unless the process runs with SPACEWALK_LIVE_INPUT=vm-only.
+    public func sink() -> CGEventSink {
+        .live(targetPid: { [self] in targetPid }, resolve: { [self] id in await element(id) })
+    }
+}
