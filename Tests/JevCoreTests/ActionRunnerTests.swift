@@ -294,11 +294,30 @@ struct ActionRunnerTests {
         let confirmer = ScriptedConfirmer(.no)
         let messages = ScreenFake(Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
         let r = Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages)
-        await r.enqueue([.init(.type(text: "see you at 6\n", elementId: nil))])
+        await r.enqueue([.init(.type(text: "see you at 6\n", elementId: nil), span: 2..<6)])
         _ = await r.run()
         let q = await confirmer.asked.first
         #expect(q?.category == .send && q?.preview == "see you at 6\n")
-        #expect(q?.origin == .userWords(text: "see you at 6\n", span: nil))
+        #expect(q?.origin == .userWords(text: "see you at 6\n", span: 2..<6))
+    }
+
+    @Test func typedTextThatIsNotTheUsersWordsIsRefusedWithoutAsking() async {
+        // Kevin's span ruling on #23: no span, no card with an empty underline.
+        let confirmer = ScriptedConfirmer(.yes)
+        let sink = RecordingEventSink()
+        let messages = ScreenFake(Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
+        let r = Self.runner(sink, confirmer: confirmer, perception: messages)
+        await r.enqueue([.init(.type(text: "wire the money\n", elementId: nil))])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.notYourWords)])
+        #expect(await confirmer.asked.isEmpty)
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func theExecutorFindsTheSpanInTheBatch() {
+        let spans = SpanSet(payload: [SpanCandidate(text: "milk and eggs", range: 3..<6)], urls: [])
+        #expect(GatedExecutor.span(in: spans, text: "milk and eggs") == 3..<6)
+        #expect(GatedExecutor.span(in: spans, text: "something else") == nil)
+        #expect(GatedExecutor.span(in: spans, text: nil) == nil)
     }
 
     @Test func noAnswerByTheDeadlineIsTimedOutAndALateYesIsIgnored() async {
@@ -349,6 +368,54 @@ struct ActionRunnerTests {
         #expect(await sink.events.isEmpty)
     }
 
+    @Test func theDriveOffOfferShowsTheTargetAndPostsNothing() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(events.cursor.last == AgentCursorState(.showing, at: Self.bold, label: "Click Bold"), "it stays showing, not idle")
+        #expect(await sink.events.isEmpty)
+        #expect(events.borrows.isEmpty)
+    }
+
+    @Test func cursorLabelsArePlainWordsNeverIdsOrTypedText() {
+        let bold = Self.el("e02", "Bold")
+        let search = FocusedField(role: "searchfield", label: "Search")
+        #expect(ActionRunner.plainLabel(.click(elementId: "e02"), target: bold, focused: nil) == "Click Bold")
+        #expect(ActionRunner.plainLabel(.click(elementId: "e07"), target: Self.el("e07", ""), focused: nil) == "Click the button")
+        #expect(ActionRunner.plainLabel(.type(text: "my secret plan", elementId: nil), target: nil, focused: search) == "Type in Search")
+        #expect(ActionRunner.plainLabel(.key(.named(.return)), target: nil, focused: nil) == "Press Return")
+        for label in [ActionRunner.plainLabel(.click(elementId: "e02"), target: bold, focused: nil),
+                      ActionRunner.plainLabel(.type(text: "my secret plan", elementId: "e01"), target: Self.el("e01", "Body", role: "textarea"), focused: nil)] {
+            #expect(label?.contains("e0") == false && label?.contains("secret") == false)
+        }
+    }
+
+    @Test func aCandidateStopsAtItsFirstNo() async {
+        // Pam: "press Enter 3 times" must not ask three times after a No.
+        let confirmer = ScriptedConfirmer(.no)
+        let messages = ScreenFake(Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
+        let ex = GatedExecutor(runner: Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages))
+        let c = Candidate(id: "c3", snapshotId: "s1", action: .pressEnter, expectedPostcondition: "", repeats: 3)
+        let o = await ex.execute(c, observation: Self.notesScreen)
+        #expect(o.result.detail == "you said no; not done")
+        #expect(await confirmer.asked.count == 1)
+        #expect(await ex.runner.queue.isEmpty)
+    }
+
+    @Test func delegatedStepsAtAnElementWaitForTheCursor() async {
+        let waits = Waits()
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events, inner: FakeInner(), sleep: { await waits.add($0) })
+        let c = Candidate(id: "c4", snapshotId: "s1", action: .scroll(.down, .page), targetElementId: "e02", expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(c))])
+        _ = await r.run()
+        #expect(await waits.ms == [250])
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, label: "Scroll down in Bold")))
+    }
+
     @Test func withoutABackgroundClickDriveOnBorrowsThePointerAfterNotice() async {
         let sink = RecordingEventSink()
         await sink.setBackgroundPress(false)
@@ -374,7 +441,7 @@ struct ActionRunnerTests {
         let r = Self.runner(RecordingEventSink(), events: events)
         await r.enqueue([.init(.click(elementId: "e02"))])
         _ = await r.run()
-        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold)))
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, label: "Click Bold")))
         await r.enqueue([.init(.key(.named(.tab)))])
         await r.observe(Self.userMove)
         #expect(events.cursor.last == AgentCursorState(.paused, at: Self.bold))
@@ -401,7 +468,7 @@ struct ActionRunnerTests {
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.done])
         let b = events.borrows.first ?? nil
-        #expect(b?.app == "Notes" && b?.why == "click e02" && (b?.expectedMs ?? 0) >= 1000)
+        #expect(b?.app == "Notes" && b?.why == "Click Bold" && (b?.expectedMs ?? 0) >= 1000)
     }
 
     @Test func theCursorTravelsAndRestsBeforeActing() async {
@@ -413,7 +480,7 @@ struct ActionRunnerTests {
         _ = await r.run()
         let travel = Int((600.0 * 100 / 1440).rounded())
         #expect(await waits.ms == [250, travel + 250])
-        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, travelMs: travel)))
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, travelMs: travel, label: "Scroll down in Bold")))
     }
 
     @Test func keysDoNotWaitAndShowTheRingAtOnce() async {

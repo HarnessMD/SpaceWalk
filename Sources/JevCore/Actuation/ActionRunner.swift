@@ -98,8 +98,11 @@ public actor ActionRunner {
         public var modelRiskHigh: Bool
         /// The candidate this step was built from, when it came through `Executing`.
         public var origin: Candidate?
-        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil) {
-            self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin
+        /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
+        /// that needs a Yes and has no span is refused: its text is not the user's words.
+        public var span: Range<Int>?
+        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil) {
+            self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
         }
     }
 
@@ -170,6 +173,8 @@ public actor ActionRunner {
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
     private var lastPoint: ScreenPoint?
+    /// The last step left the cursor `.showing` a target (the Drive-off offer).
+    private var showing = false
 
     /// - Parameters:
     ///   - inner: runs `.delegate` steps (open an app, a menu command) after they pass the gate.
@@ -206,18 +211,28 @@ public actor ActionRunner {
             let step = queue.removeFirst()
             let outcome = await perform(step)
             results.append((step, outcome))
-            if case .failed = outcome { cancelAll(); break }
+            switch outcome {
+            case .failed: cancelAll()
+            case .declined, .refused:
+                // "Press Enter 3 times": after a No, the candidate's other steps do not ask again.
+                if let id = step.origin?.id { queue.removeAll { $0.origin?.id == id } }
+            default: break
+            }
+            if case .failed = outcome { break }
         }
         if state == .running { state = .ready }
-        if state == .ready { cursor(AgentCursorState(.idle, at: lastPoint)) }
+        // A Drive-off offer leaves the cursor showing the target; otherwise it goes idle.
+        if state == .ready, !showing { cursor(AgentCursorState(.idle, at: lastPoint)) }
         return results
     }
 
     private func perform(_ step: Step) async -> Outcome {
         let started = epoch
+        showing = false
         let label = step.action.label
         let observation = await perception.observe()
         let target = step.action.elementId.flatMap { observation.element(id: $0) }
+        let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
 
         // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
@@ -226,11 +241,13 @@ public actor ActionRunner {
         switch verdict {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
+            // Typed text must be the user's own words, with the span the card underlines.
+            guard let origin = Self.origin(step, app: observation.app.name) else { return .refused(Self.notYourWords) }
             note(.asked(action: label, categories: findings.map(\.category)))
             let request = ConfirmationRequest(category: findings[0].category,
                                               reason: findings.map(\.why).joined(separator: "; "),
                                               preview: Self.preview(step, target: target, held: held),
-                                              origin: Self.origin(step, app: observation.app.name), issuedAt: now())
+                                              origin: origin, issuedAt: now())
             onEvent(.pendingConfirmation(step.origin))
             let answer = await ask(request)
             onEvent(.pendingConfirmation(nil))
@@ -268,6 +285,15 @@ public actor ActionRunner {
         case .releaseModifiers(let m): held.subtract(m); return .done
         case .delegate(let c):
             guard let inner else { return .refused("no executor for \(label)") }
+            // A delegated step aimed at an element (a scroll there) waits for the cursor too.
+            if let t = c.targetElementId.flatMap({ fresh.element(id: $0) }) {
+                let to = ScreenPoint(t.frame)
+                let travel = timing.travelMs(from: lastPoint, to: to)
+                lastPoint = to
+                cursor(AgentCursorState(.acting, at: to, travelMs: travel, label: plain))
+                await sleep(travel + timing.restMs)
+                guard epoch == started else { return .cancelled("you took over before it ran") }
+            }
             let out = await inner.execute(c, observation: fresh)
             return .delegated(out)
         default: break
@@ -279,7 +305,7 @@ public actor ActionRunner {
         let aimed = step.action.elementId != nil
         // First in the background: the user's pointer is never touched.
         if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
-            switch await act(plan, label: label, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
+            switch await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
             case .outcome(let o): return o
             case .needsPointer: break
             }
@@ -287,8 +313,13 @@ public actor ActionRunner {
         // The background click was not possible. Only Drive mode may borrow the real pointer.
         guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, usePointer: true),
               plan.movesPointer else { return .refused("nothing to act on for \(label)") }
-        guard allowPointer else { return .refused(Self.needsDrive) }
-        let result = await act(plan, label: label, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        guard allowPointer else {
+            // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
+            cursor(AgentCursorState(.showing, at: plan.point, label: plain))
+            showing = true
+            return .refused(Self.needsDrive)
+        }
+        let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
         note(.borrowEnded)
         onEvent(.pointerBorrow(nil))
         if case .outcome(let o) = result { return o }
@@ -340,21 +371,54 @@ public actor ActionRunner {
     }
 
     /// Typed text is the user's own words; everything else is something on screen.
-    static func origin(_ step: Step, app: String) -> ConfirmationRequest.Origin {
+    /// Nil for typed text with no span: it is not the user's words, so there is nothing to ask.
+    static func origin(_ step: Step, app: String) -> ConfirmationRequest.Origin? {
         switch step.action {
-        case .type(let text, _): return .userWords(text: text, span: nil)
-        case .delegate(let c) where c.payload != nil: return .userWords(text: c.payload!, span: nil)
+        case .type(let text, _): return step.span.map { .userWords(text: text, span: $0) }
+        case .delegate(let c) where c.payload != nil: return step.span.map { .userWords(text: c.payload!, span: $0) }
         default: return .screen(app: app)
         }
     }
 
-    /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is off.
-    public static let needsDrive = "I can't click that without using your pointer. I can show you where it is, or you can turn on Drive mode in Settings > Safety."
+    public static let notYourWords = "the text to type is not in your words, so it was not typed"
+
+    /// The cursor's label: a verb and the target's visible name ("Click Export", "Type in
+    /// Search"). Never an element id, `Action.summary` or the text being typed.
+    static func plainLabel(_ action: AgentAction, target: Element?, focused: FocusedField?) -> String? {
+        func name(_ e: Element?) -> String? {
+            guard let t = e?.text.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return t
+        }
+        func field() -> String? {
+            name(target) ?? [focused?.label, focused?.placeholder].compactMap { $0 }.first { !$0.isEmpty }
+        }
+        switch action {
+        case .click: return "Click " + (name(target) ?? "the \(target?.role ?? "control")")
+        case .type: return field().map { "Type in \($0)" } ?? "Type"
+        case .key(let combo): return "Press \(combo.label)"
+        case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
+        case .delegate(let c):
+            switch c.action {
+            case .openApp(_, let app): return "Open \(app)"
+            case .menuItem(_, let path):
+                return "Choose " + (path.components(separatedBy: "›").last?.trimmingCharacters(in: .whitespaces) ?? path)
+            case .clickElement: return "Click " + (name(target) ?? "the control")
+            case .scroll(let d, _): return (d == .up ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
+            case .goBack: return "Go back"
+            default: return nil
+            }
+        case .holdModifiers, .releaseModifiers: return nil
+        }
+    }
+
+    /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is
+    /// off. The cursor is left showing the target (Pam's wording).
+    public static let needsDrive = "I can't click that without using your pointer. It's marked on screen: click it yourself, or turn on Drive mode in Settings > Safety."
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
+    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.
         let to = plan.point ?? lastPoint
@@ -362,12 +426,12 @@ public actor ActionRunner {
         var waitMs = waitForCursor ? travel + timing.restMs : 0
         if plan.movesPointer {
             waitMs = max(waitMs, timing.borrowNoticeMs)
-            let borrow = PointerBorrow(app: app, why: label, expectedMs: waitMs + 100 * plan.groups.count)
+            let borrow = PointerBorrow(app: app, why: plain ?? "use your pointer", expectedMs: waitMs + 100 * plan.groups.count)
             note(.borrowingPointer(app: borrow.app, why: borrow.why, expectedMs: borrow.expectedMs))
             onEvent(.pointerBorrow(borrow))
         }
         if let to { lastPoint = to }
-        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel))
+        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
@@ -451,12 +515,20 @@ public actor ActionRunner {
 /// else (open an app, a menu command, a URL, a scroll) goes to `inner` once it has passed.
 public struct GatedExecutor: Executing {
     public let runner: ActionRunner
-    public init(runner: ActionRunner) { self.runner = runner }
+    /// Finds the user's words for a candidate's typed text: `SpanSet.payload(text:)?.range` of
+    /// the batch it came from. Nil means the text is not the user's words.
+    public let span: @Sendable (Candidate) -> Range<Int>?
+    public init(runner: ActionRunner, span: @escaping @Sendable (Candidate) -> Range<Int>? = { _ in nil }) {
+        self.runner = runner; self.span = span
+    }
+
+    /// Kevin's ruling on #23: `batch.spans.payload(text: decision.textSpan ?? candidate.payload)?.range`.
+    public static func span(in spans: SpanSet, text: String?) -> Range<Int>? { text.flatMap { spans.payload(text: $0)?.range } }
 
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
-    public static func steps(for c: Candidate) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c) }
+    public static func steps(for c: Candidate, span: Range<Int>? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c, span: span) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -474,11 +546,11 @@ public struct GatedExecutor: Executing {
                              verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
-        let steps = Self.steps(for: candidate)
+        let steps = Self.steps(for: candidate, span: span(candidate))
         guard await runner.enqueue(steps) else { return out(.failed, "paused: you took over or stopped; resume first") }
         let results = await runner.run()
-        guard results.count == steps.count, let last = results.last?.1 else {
-            if let first = results.first(where: { $0.1 != .done })?.1, case .cancelled(let why) = first { return out(.failed, "cancelled: \(why)") }
+        // The first step that did not finish decides; a candidate stops at its first No.
+        guard let last = results.first(where: { $0.1 != .done })?.1 ?? (results.count == steps.count ? results.last?.1 : nil) else {
             return out(.failed, "cancelled: you took over")
         }
         switch last {
