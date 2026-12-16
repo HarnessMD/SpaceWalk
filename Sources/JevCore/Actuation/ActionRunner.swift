@@ -52,7 +52,7 @@ public enum EventPlanner {
     ///     touches the user's pointer. True plans the real-pointer click, Drive mode's fallback.
     public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, usePointer: Bool = false) -> Plan? {
         func click(_ id: String, _ button: MouseButton, _ p: ScreenPoint) -> [[InputEvent]] {
-            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]]
+            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p, on: id), .mouseUp(button, at: p)]]
                        : [[.press(elementId: id, at: p)]]
         }
         switch action {
@@ -367,7 +367,7 @@ public actor ActionRunner {
         let aimed = step.action.elementId != nil
         // First in the background: the user's pointer is never touched.
         if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
-            switch await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
+            switch await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
             case .outcome(let o): return o
             case .needsPointer: break
             }
@@ -379,13 +379,18 @@ public actor ActionRunner {
             return .refused(Self.notFound)
         }
         guard allowPointer else {
+            // The target app is behind another window: pointing at it would point at the
+            // front app. Say so instead, and show nothing (Pam, Kevin).
+            if case .covered = await checkPoints(plan) {
+                return .refused(Self.covered(target2, app: observation.app.name))
+            }
             // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
             cursor(AgentCursorState(.showing, at: plan.point, label: plain))
             showing = true
             showingFrame = target2?.frame
             return .refused(Self.needsDrive)
         }
-        let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        let result = await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
         // The banner ends only if it was shown: a step refused before the borrowing notice
         // (a covered target) sends no borrow events at all.
         if pointerBorrowed {
@@ -579,11 +584,79 @@ public actor ActionRunner {
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 
+    /// The refusal when another app's window covers the target (Pam's sentence, exactly).
+    static func covered(_ target: Element?, app: String) -> String {
+        let t = target?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let a = appName(app)
+        return "I can't click \(t.isEmpty ? "that" : t) while \(a) is behind another window. Bring \(a) to the front, then ask again."
+    }
+
+    /// An app's name for the panel: "the app" when it has none (Pam, as for the card).
+    static func appName(_ app: String) -> String {
+        let a = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        return a.isEmpty || a == "?" ? "the app" : a
+    }
+
+    /// "Click Export in Notes". When nothing is drawn the app is the only cue, so the plain part
+    /// is shortened first and " in <app>" stays inside the 40-character cap.
+    static func coveredLabel(_ plain: String?, app: String) -> String {
+        let suffix = " in \(appName(app))"
+        let head = plain ?? "Working"
+        let room = AgentCursorState.labelLimit - suffix.count
+        guard head.count > room, room > 1 else { return head + suffix }
+        return String(head.prefix(room - 1)) + "…" + suffix
+    }
+
+    /// A hit-test finding as one sentence: "<why>, so nothing was clicked."
+    static func wrongPoint(_ why: String) -> String {
+        (why.prefix(1).uppercased() + why.dropFirst()) + ", so nothing was clicked."
+    }
+
+    private enum PointCheck { case clear, covered, wrong(String, detail: String), failed(String) }
+
+    /// What is under each click point, read before anything is posted. Posts nothing.
+    private func checkPoints(_ plan: EventPlanner.Plan) async -> PointCheck {
+        for case .mouseDown(_, let p, let id?) in plan.groups.joined() {
+            do { try await sink.check(p, isOn: id) }
+            catch EventSinkError.covered { return .covered }
+            catch EventSinkError.wrongElement(let why, let detail) { return .wrong(why, detail: detail) }
+            catch { return .failed("could not check the click point: \(error)") }
+        }
+        return .clear
+    }
+
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
+    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, target: Element?, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
+        // The target app behind another window: no cursor over the front app, only a label
+        // that names the app (Kevin, Pam), and nothing posted.
+        func coveredRefusal() -> ActResult {
+            cursor(AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app)))
+            return .outcome(.refused(Self.covered(target, app: app)))
+        }
+        func pointRefusal(_ c: PointCheck) -> ActResult? {
+            switch c {
+            case .clear: return nil
+            case .covered: return coveredRefusal()
+            case .wrong(let why, let detail):
+                note(.failed(action: label, detail: detail))
+                return .outcome(.refused(Self.wrongPoint(why)))
+            case .failed(let why):
+                note(.failed(action: label, detail: why))
+                return .outcome(.failed(Self.couldNotFinish))
+            }
+        }
+        // Checked before the cursor flies and the borrowing notice shows.
+        if let r = pointRefusal(await checkPoints(plan)) { return r }
+        // A background press acts on the element, not the point, so a covered target is still
+        // pressed. Only the cursor stays off the front app: no position, a label naming the app
+        // (Kevin). A point the hit test can't read counts as covered, for display only.
+        var hidden = false
+        for case .press(let id, let p) in plan.groups.joined() {
+            do { try await sink.check(p, isOn: id) } catch { hidden = true }
+        }
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.
-        let to = plan.point ?? lastPoint
+        let to: ScreenPoint? = hidden ? nil : (plan.point ?? lastPoint)
         let travel = waitForCursor ? (to.map { timing.travelMs(from: lastPoint, to: $0) } ?? 0) : 0
         var waitMs = waitForCursor ? travel + timing.restMs : 0
         if plan.movesPointer {
@@ -594,12 +667,17 @@ public actor ActionRunner {
             pointerBorrowed = true
         }
         if let to { lastPoint = to }
-        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
+        cursor(hidden ? AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app))
+                      : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
             guard epoch == started else { return .outcome(.cancelled(cutBefore)) }
         }
+
+        // The real pointer must land on the target: another app's window may cover it now.
+        // Checked again after the wait and before the first event, so nothing at all is posted.
+        if let r = pointRefusal(await checkPoints(plan)) { return r }
 
         // 3. The events, a whole group at a time, checking for a takeover before each group.
         var posted = 0
@@ -611,6 +689,13 @@ public actor ActionRunner {
             for event in group {
                 do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
                     return .needsPointer
+                } catch EventSinkError.covered {
+                    note(.posted(action: label, events: posted))
+                    return coveredRefusal()
+                } catch EventSinkError.wrongElement(let why, let detail) {
+                    note(.posted(action: label, events: posted))
+                    note(.failed(action: label, detail: detail))
+                    return .outcome(.refused(Self.wrongPoint(why)))
                 } catch {
                     note(.posted(action: label, events: posted))
                     note(.failed(action: label, detail: "could not send input: \(error)"))

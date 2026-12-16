@@ -1,0 +1,297 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import JevCore
+
+/// Every synthetic event SpaceWalk makes carries this value in `eventSourceUserData`, so the
+/// input monitor can tell our events from the user's (the opendive approach). An event without
+/// it is the user, and cancels the queue.
+public enum SpaceWalkEvent {
+    /// "SPWK" in ASCII.
+    public static let tag: Int64 = 0x5350_574B
+
+    public static func tag(_ event: CGEvent) { event.setIntegerValueField(.eventSourceUserData, value: tag) }
+    public static func isOurs(_ event: CGEvent) -> Bool { event.getIntegerValueField(.eventSourceUserData) == tag }
+}
+
+/// Live input is off unless the process is started with SPACEWALK_LIVE_INPUT set to the phrase
+/// below. Our rule bars live actuation before phase 6 outside a VM; this makes the rule code.
+public enum LiveInput {
+    public static let variable = "SPACEWALK_LIVE_INPUT"
+    public static let phrase = "vm-only"
+    public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        env[variable] == phrase
+    }
+}
+
+public enum LiveInputError: Error, Equatable, CustomStringConvertible {
+    case disabled
+    case couldNotCreate(String)
+    public var description: String {
+        switch self {
+        case .disabled: return "live input is off (set \(LiveInput.variable)=\(LiveInput.phrase), in a VM only)"
+        case .couldNotCreate(let what): return "could not create the event for \(what)"
+        }
+    }
+}
+
+/// Builds tagged CGEvents from `InputEvent`s. It never posts: building is safe anywhere, tests included.
+public enum CGEventFactory {
+    public static func keyCode(_ key: Key) -> CGKeyCode? {
+        switch key {
+        case .character(let s):
+            guard s.count == 1, let ch = s.lowercased().first else { return nil }
+            return Keys.keyCode(for: ch)
+        case .named(let n): return namedCodes[n]
+        }
+    }
+
+    static let namedCodes: [NamedKey: CGKeyCode] = [
+        .return: 36, .enter: 76, .tab: 48, .space: 49, .escape: 53, .delete: 51, .forwardDelete: 117,
+        .left: 123, .right: 124, .down: 125, .up: 126, .home: 115, .end: 119, .pageUp: 116, .pageDown: 121,
+        .f1: 122, .f2: 120, .f3: 99, .f4: 118, .f5: 96, .f6: 97, .f7: 98, .f8: 100, .f9: 101, .f10: 109, .f11: 103, .f12: 111,
+    ]
+
+    public static func key(for code: CGKeyCode) -> Key? {
+        if let n = namedCodes.first(where: { $0.value == code })?.key { return .named(n) }
+        for ch in "abcdefghijklmnopqrstuvwxyz0123456789=-][';\\,/.`" where Keys.keyCode(for: ch) == code { return .character(String(ch)) }
+        return nil
+    }
+
+    public static func flags(_ m: Modifiers) -> CGEventFlags {
+        var f: CGEventFlags = []
+        if m.contains(.command) { f.insert(.maskCommand) }
+        if m.contains(.shift) { f.insert(.maskShift) }
+        if m.contains(.option) { f.insert(.maskAlternate) }
+        if m.contains(.control) { f.insert(.maskControl) }
+        if m.contains(.function) { f.insert(.maskSecondaryFn) }
+        return f
+    }
+
+    public static func modifiers(_ f: CGEventFlags) -> Modifiers {
+        var m: Modifiers = []
+        if f.contains(.maskCommand) { m.insert(.command) }
+        if f.contains(.maskShift) { m.insert(.shift) }
+        if f.contains(.maskAlternate) { m.insert(.option) }
+        if f.contains(.maskControl) { m.insert(.control) }
+        if f.contains(.maskSecondaryFn) { m.insert(.function) }
+        return m
+    }
+
+    static func cg(_ p: ScreenPoint) -> CGPoint { CGPoint(x: p.x, y: p.y) }
+
+    /// The tagged CGEvent for one input event.
+    public static func make(_ event: InputEvent) throws -> CGEvent {
+        let made: CGEvent?
+        switch event {
+        case .press:
+            // Not an event: the sink presses through accessibility (AXPress).
+            throw LiveInputError.couldNotCreate("a background press")
+        case .mouseMove(let p):
+            made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
+        case .mouseDown(let b, let p, _), .mouseUp(let b, let p):
+            let down = { if case .mouseDown = event { return true }; return false }()
+            let type: CGEventType = b == .left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
+            made = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: cg(p), mouseButton: b == .left ? .left : .right)
+            made?.setIntegerValueField(.mouseEventClickState, value: 1)
+        case .keyDown(let k, let m), .keyUp(let k, let m):
+            guard let code = keyCode(k) else { throw LiveInputError.couldNotCreate("key \(k.label)") }
+            let down = { if case .keyDown = event { return true }; return false }()
+            made = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            made?.flags = flags(m)
+        case .text(let s):
+            made = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
+            let units = Array(s.utf16)
+            units.withUnsafeBufferPointer { made?.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
+            made?.flags = []
+        case .scroll(let lines, let p):
+            // Positive lines scroll the content down, which is a negative wheel delta.
+            made = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-lines), wheel2: 0, wheel3: 0)
+            made?.location = cg(p)
+        }
+        guard let ev = made else { throw LiveInputError.couldNotCreate("\(event)") }
+        SpaceWalkEvent.tag(ev)
+        return ev
+    }
+
+    /// A text event needs a matching key up carrying the same string.
+    public static func textUp(_ s: String) throws -> CGEvent {
+        guard let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { throw LiveInputError.couldNotCreate("text") }
+        let units = Array(s.utf16)
+        units.withUnsafeBufferPointer { up.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
+        up.flags = []
+        SpaceWalkEvent.tag(up)
+        return up
+    }
+
+    /// What the input monitor reports for an event it saw. The target app is the event's own
+    /// target pid when the system set it; for keys and modifiers it falls back to the frontmost
+    /// app, where they go. Unknown stays nil, which the runner treats as a takeover.
+    public static func observation(_ event: CGEvent, type: CGEventType, frontmostPid: Int32? = nil) -> InputObservation {
+        let kind: InputObservation.Kind
+        switch type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged: kind = .mouseMove
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: kind = .mouseDown
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp: kind = .mouseUp
+        case .keyDown: kind = .keyDown
+        case .keyUp: kind = .keyUp
+        case .flagsChanged: kind = .flagsChanged
+        case .scrollWheel: kind = .scroll
+        default: kind = .other
+        }
+        let key = (kind == .keyDown || kind == .keyUp) ? self.key(for: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))) : nil
+        let raw = Int32(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
+        let keyish = kind == .keyDown || kind == .keyUp || kind == .flagsChanged
+        let target: Int32? = raw > 0 ? raw : (keyish ? frontmostPid : nil)
+        let mouse = kind == .mouseDown || kind == .mouseUp || kind == .mouseMove || kind == .scroll
+        return InputObservation(kind, key: key, modifiers: modifiers(event.flags), isOurs: SpaceWalkEvent.isOurs(event),
+                                targetPid: target, location: mouse ? ScreenPoint(x: event.location.x, y: event.location.y) : nil)
+    }
+}
+
+/// The live sink: posts tagged CGEvents. A `press` (background click) is an accessibility
+/// action only (AXPress): a posted click would go to whatever window is on top at the point.
+/// Keys and text go to the app's process. Only the Drive-mode fallback (mouse move, down,
+/// up) and scrolls use the HID event tap. Refuses everything unless `LiveInput.isAllowed()`.
+public struct CGEventSink: EventSink {
+    public typealias Poster = @Sendable (CGEvent, pid_t?) -> Void
+    /// Presses an element by id through accessibility (AXPress); true when it did. The app
+    /// wires this to the perception layer's element references (jev-cua's `ElementResolving`).
+    public typealias Presser = @Sendable (String) -> Bool
+    /// What is under a screen point, compared with the element id the click is meant for.
+    /// The app wires `AXHitTester`; the default knows nothing, so every positional click is refused.
+    public typealias HitTester = @Sendable (ScreenPoint, String) -> HitCheck
+    private let targetPid: @Sendable () -> pid_t?
+    private let poster: Poster
+    private let presser: Presser
+    private let hitTester: HitTester
+    private let allowed: Bool
+
+    public init(targetPid: @escaping @Sendable () -> pid_t? = { nil }, allowed: Bool = LiveInput.isAllowed(),
+                presser: @escaping Presser = { _ in false }, hitTester: @escaping HitTester = { _, _ in .unknown },
+                poster: @escaping Poster = CGEventSink.systemPost) {
+        self.targetPid = targetPid; self.allowed = allowed; self.presser = presser
+        self.hitTester = hitTester; self.poster = poster
+    }
+
+    /// Kevin's #6 review, item 4: the gate judged the target's label, but a click lands on
+    /// whatever is at the point (a row's centre on its Delete button, an overlay). Checked just
+    /// before posting. AXPress needs no check: it acts on the element itself.
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {
+        guard allowed else { throw LiveInputError.disabled }
+        try checkPoint(point, isOn: elementId)
+    }
+
+    func checkPoint(_ p: ScreenPoint, isOn id: String?) throws {
+        guard let id else { throw EventSinkError.wrongElement("I don't know what to click", detail: "a click with no target id") }
+        switch hitTester(p, id) {
+        case .target:
+            return
+        case .inside(let label, let targetLabel):
+            let judged = Set(LockedListGate.labelCategories(targetLabel).map(\.category))
+            let found = LockedListGate.labelCategories(label).map(\.category)
+            if let extra = found.first(where: { !judged.contains($0) }) {
+                throw EventSinkError.wrongElement("the click would land on another button inside it that I haven't checked with you",
+                                                  detail: "lands on \"\(label)\" inside \"\(targetLabel)\", a \(extra.rawValue) control")
+            }
+        case .covered:
+            throw EventSinkError.covered
+        case .elsewhere(let label):
+            throw EventSinkError.wrongElement("the click would land on something else", detail: "lands on \"\(label)\"")
+        case .unknown:
+            throw EventSinkError.wrongElement("I can't tell what's under that spot", detail: "the hit test could not read the point")
+        }
+    }
+
+    /// The live sink, wired to the perception layer's element references: AXPress first, and
+    /// the hit test for every positional click. Use this, not the bare init, in the app.
+    public static func live(targetPid: @escaping @Sendable () -> pid_t?,
+                            resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink {
+        CGEventSink(targetPid: targetPid,
+                    presser: { id in resolve(id).map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false },
+                    hitTester: AXHitTester.make(resolve: resolve))
+    }
+
+    public static let systemPost: Poster = { ev, pid in
+        if let pid { ev.postToPid(pid) } else { ev.post(tap: .cghidEventTap) }
+    }
+
+    public func post(_ event: InputEvent) async throws {
+        guard allowed else { throw LiveInputError.disabled }
+        if case .press(let id, _) = event {
+            // Background mode uses accessibility actions only (Kevin, #16/#22): a posted click
+            // goes to whatever window is on top at that point, which may be another app's.
+            if presser(id) { return }
+            throw EventSinkError.backgroundUnavailable("accessibility could not press the target")
+        }
+        let ev = try CGEventFactory.make(event)
+        switch event {
+        case .press: return
+        case .mouseDown(_, let p, let id):
+            try checkPoint(p, isOn: id)
+            poster(ev, nil)
+        case .mouseMove, .mouseUp, .scroll:
+            poster(ev, nil)
+        case .keyDown, .keyUp:
+            poster(ev, targetPid())
+        case .text(let s):
+            let pid = targetPid()
+            poster(ev, pid)
+            poster(try CGEventFactory.textUp(s), pid)
+        }
+        // Give the target app a moment, as jev-cua's Keys does between events.
+        try? await Task.sleep(for: .milliseconds(15))
+    }
+}
+
+/// What `CGEventSink` finds under a click point.
+public enum HitCheck: Sendable, Equatable {
+    /// The target element itself.
+    case target
+    /// A descendant of the target, with its own label and the target's.
+    case inside(label: String, targetLabel: String)
+    /// Some other element.
+    case elsewhere(label: String)
+    /// An element of another app: its window is over the target's.
+    case covered
+    /// Nothing could be read, or the target id is not resolvable.
+    case unknown
+}
+
+/// The live hit test: `AXUIElementCopyElementAtPosition`, then up the parents to the target.
+/// `resolve` maps an element id to the perception layer's element reference.
+public enum AXHitTester {
+    public static func make(resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink.HitTester {
+        { point, id in
+            guard let target = resolve(id) else { return .unknown }
+            var found: AXUIElement?
+            let system = AXUIElementCreateSystemWide()
+            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
+                  let hit = found else { return .unknown }
+            // Another app's window over the point: the target app is behind it.
+            var hitPid: pid_t = 0, targetPid: pid_t = 0
+            if AXUIElementGetPid(hit, &hitPid) == .success, AXUIElementGetPid(target, &targetPid) == .success,
+               hitPid != targetPid { return .covered }
+            let label = Self.label(hit)
+            var node: AXUIElement? = hit
+            for depth in 0..<32 {
+                guard let n = node else { break }
+                if CFEqual(n, target) { return depth == 0 ? .target : .inside(label: label, targetLabel: Self.label(target)) }
+                node = Self.parent(n)
+            }
+            return .elsewhere(label: label)
+        }
+    }
+
+    static func label(_ el: AXUIElement) -> String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].lazy
+            .compactMap { AX.string(el, $0) }.first { !$0.isEmpty } ?? ""
+    }
+
+    static func parent(_ el: AXUIElement) -> AXUIElement? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &v) == .success, let v,
+              CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+}

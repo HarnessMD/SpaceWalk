@@ -604,6 +604,88 @@ struct ActionRunnerTests {
         #expect(events.cursor.last == AgentCursorState(.idle, at: Self.bold))
     }
 
+    // Kevin's #22 follow-up (Pam's review): the target app is behind another app's window.
+    @Test func aCoveredTargetWithDriveOnSendsNoFlightOnlyALabelNamingTheApp() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.covered(Self.el("e02", "Bold"), app: "Notes"))])
+        #expect(await sink.events.isEmpty, "nothing posted, not even the pointer move")
+        // The background attempt (AXPress) came first; after the hit test the cursor has no position.
+        #expect(events.cursor.last(where: { $0.phase != .idle }) == AgentCursorState(.acting, at: nil, label: "Click Bold in Notes"))
+        #expect(!events.cursor.contains { $0.position != nil && $0.phase == .acting }, "no cursor flies over the front app")
+        #expect(events.borrows.isEmpty, "the pointer is never borrowed")
+    }
+
+    @Test func aCoveredTargetIsStillPressedInTheBackgroundWithNoCursorOverTheFrontApp() async {
+        let sink = RecordingEventSink()
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)], "the AXPress only; no event is posted")
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: nil, label: "Click Bold in Notes")))
+        #expect(!events.cursor.contains { $0.position != nil && $0.phase != .idle }, "no cursor and no ripple over the front app")
+        #expect(events.borrows.isEmpty)
+    }
+
+    @Test func anUnreadablePointCountsAsCoveredForDisplayOnly() async {
+        let sink = RecordingEventSink()
+        await sink.setCheckError(.wrongElement("I can't tell what's under that spot"))
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)])
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: nil, label: "Click Bold in Notes")))
+    }
+
+    @Test func anInternalFailureReachesThePanelAsAPlainSentence() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.backgroundUnavailable("an internal error"))
+        let r = Self.runner(sink, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.failed(ActionRunner.couldNotFinish)], "no Swift error in the panel text")
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func theCoveredLabelKeepsTheAppNameAndAnUnnamedAppIsTheApp() {
+        let long = ActionRunner.coveredLabel("Click Export Selected Items as PDF", app: "Notes")
+        #expect(long.hasSuffix("… in Notes") && long.count <= AgentCursorState.labelLimit)
+        #expect(AgentCursorState(.acting, label: long).label == long, "the state does not cut it again")
+        #expect(ActionRunner.coveredLabel("Click Bold", app: "Notes") == "Click Bold in Notes")
+        #expect(ActionRunner.coveredLabel(nil, app: "?") == "Working in the app")
+        #expect(ActionRunner.covered(Self.el("e02", "Bold"), app: "") ==
+                "I can't click Bold while the app is behind another window. Bring the app to the front, then ask again.")
+    }
+
+    @Test func aCoveredTargetWithDriveOffSaysSoAndShowsNothing() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused("I can't click Bold while Notes is behind another window. Bring Notes to the front, then ask again.")])
+        #expect(!events.cursor.contains { $0.phase == .showing })
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func aPointOnTheWrongElementIsRefusedInOneSentence() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.wrongElement("the click would land on something else", detail: "lands on \"Delete\""))
+        let r = Self.runner(sink, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused("The click would land on something else, so nothing was clicked.")])
+        #expect(await sink.events.isEmpty)
+    }
+
     @Test func cursorLabelsArePlainWordsNeverIdsOrTypedText() {
         let bold = Self.el("e02", "Bold")
         let search = FocusedField(role: "searchfield", label: "Search")
@@ -682,7 +764,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, events: events)
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.done])
-        #expect(await sink.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold), .mouseUp(.left, at: Self.bold)])
+        #expect(await sink.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold, on: "e02"), .mouseUp(.left, at: Self.bold)])
         #expect(events.borrows.count == 2)
         #expect(events.borrows.first??.app == "Notes" && events.borrows.last! == nil)
     }

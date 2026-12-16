@@ -63,11 +63,12 @@ public enum MouseButton: String, Codable, Sendable { case left, right }
 /// real event (JevMac, CGEvent, tagged as ours) or records it (tests). Nothing in JevCore posts.
 public enum InputEvent: Codable, Sendable, Equatable {
     /// A click that never touches the user's pointer: the sink presses the element through
-    /// accessibility, else posts the click to the app's process. It throws
-    /// `EventSinkError.backgroundUnavailable` when it can do neither.
+    /// accessibility (AXPress). It throws `EventSinkError.backgroundUnavailable` when it can't.
     case press(elementId: String, at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
-    case mouseDown(MouseButton, at: ScreenPoint)
+    /// `on` names the element the click is meant for, so the live sink can check what is
+    /// under the point just before it posts.
+    case mouseDown(MouseButton, at: ScreenPoint, on: String? = nil)
     case mouseUp(MouseButton, at: ScreenPoint)
     /// A key press, down and up, with the modifiers in force carried as event flags. The agent
     /// never posts a bare modifier-down event, so a cancelled queue can never leave a key stuck.
@@ -83,11 +84,25 @@ public enum InputEvent: Codable, Sendable, Equatable {
 /// recording sink. A sink must never be handed an event the gate has not passed.
 public protocol EventSink: Sendable {
     func post(_ event: InputEvent) async throws
+    /// Checks, before anything is posted, that a click at `point` would land on `elementId`.
+    /// Throws `EventSinkError.wrongElement` if not. The live sink hit-tests; others accept.
+    func check(_ point: ScreenPoint, isOn elementId: String) async throws
+}
+
+extension EventSink {
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {}
 }
 
 public enum EventSinkError: Error, Equatable {
     /// A background click (`press`) is not possible here; only the real pointer could do it.
     case backgroundUnavailable(String)
+    /// The element under the click point is not the judged target (or holds a locked control
+    /// the target did not). Never retried with the pointer: it would land on the same thing.
+    /// `reason` reaches the panel: a clause with no "point", "target" or screen text (Pam).
+    /// `detail` (the label found, the category) goes to the notes only.
+    case wrongElement(String, detail: String = "")
+    /// Another app's window is over the click point: the target app is behind it.
+    case covered
 }
 
 /// A sink that keeps every event in order. For tests, and for dry runs.
@@ -96,6 +111,12 @@ public actor RecordingEventSink: EventSink {
     /// Whether `press` works. Tests turn it off to reach the real-pointer fallback.
     public private(set) var backgroundPress = true
     public func setBackgroundPress(_ on: Bool) { backgroundPress = on }
+    /// What `check` throws. Tests set it to stand in for the live hit test.
+    private var checkError: EventSinkError?
+    public func setCheckError(_ e: EventSinkError?) { checkError = e }
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {
+        if let checkError { throw checkError }
+    }
     /// Runs before each event is stored. Tests use it to inject a takeover mid-action.
     private var beforePost: (@Sendable (InputEvent) async -> Void)?
     public init() {}
