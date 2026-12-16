@@ -6,10 +6,13 @@ public struct ConfirmationRequest: Sendable, Equatable {
     public var action: String
     public var findings: [GateFinding]
     public var app: String?
+    /// The candidate being confirmed, when the step came through the `Executing` seam.
+    public var candidate: Candidate?
 }
 
 /// Asks the user for a Yes. Phase 6 brings the confirmation card (a real Yes button, a 30 s
-/// countdown that only denies). Until then the default refuses everything.
+/// countdown that only denies). Until then the default refuses everything. Proposed as a seam
+/// on PR #14: the card's answer has to come back to the core somehow.
 public protocol Confirmer: Sendable {
     func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer
 }
@@ -17,6 +20,13 @@ public protocol Confirmer: Sendable {
 public struct DenyingConfirmer: Confirmer {
     public init() {}
     public func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer { .no }
+}
+
+private func chunks(_ s: String, _ size: Int) -> [String] {
+    var out: [String] = [], current = ""
+    for ch in s { current.append(ch); if current.count >= size { out.append(current); current = "" } }
+    if !current.isEmpty { out.append(current) }
+    return out
 }
 
 /// Turns one gated action into input events, in groups. A group is posted whole: a key down is
@@ -35,7 +45,9 @@ public enum EventPlanner {
         public var movesPointer: Bool
     }
 
-    public static func plan(_ action: AgentAction, target: Element?, focused: Element?, held: Modifiers) -> Plan? {
+    /// - Parameter lastPoint: where the agent last acted; keys and focused-field typing show the
+    ///   ring there, and a scroll with no element scrolls there.
+    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers) -> Plan? {
         switch action {
         case .click(_, let button):
             guard let t = target else { return nil }
@@ -43,7 +55,7 @@ public enum EventPlanner {
             return Plan(groups: [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]], point: p, movesPointer: true)
         case .type(let text, let id):
             var groups: [[InputEvent]] = []
-            var point: ScreenPoint? = nil
+            var point = lastPoint
             if id != nil {
                 guard let t = target else { return nil }
                 let p = ScreenPoint(t.frame)
@@ -51,59 +63,58 @@ public enum EventPlanner {
                 groups = [[.mouseMove(to: p)], [.mouseDown(.left, at: p), .mouseUp(.left, at: p)]]
             }
             groups += chunks(text, textChunk).map { [.text($0)] }
-            return Plan(groups: groups, point: point ?? focused.map { ScreenPoint($0.frame) }, movesPointer: id != nil)
+            return Plan(groups: groups, point: point, movesPointer: id != nil)
         case .key(let combo):
             let m = combo.modifiers.union(held)
-            return Plan(groups: [[.keyDown(combo.key, modifiers: m), .keyUp(combo.key, modifiers: m)]],
-                        point: focused.map { ScreenPoint($0.frame) }, movesPointer: false)
+            return Plan(groups: [[.keyDown(combo.key, modifiers: m), .keyUp(combo.key, modifiers: m)]], point: lastPoint, movesPointer: false)
         case .scroll(let lines, _):
-            guard let at = (target ?? focused).map({ ScreenPoint($0.frame) }), lines != 0 else { return nil }
+            guard let at = target.map({ ScreenPoint($0.frame) }) ?? lastPoint, lines != 0 else { return nil }
             var groups: [[InputEvent]] = []
             var left = abs(lines)
             while left > 0 { let s = min(scrollStep, left); groups.append([.scroll(lines: lines < 0 ? -s : s, at: at)]); left -= s }
             return Plan(groups: groups, point: at, movesPointer: false)
-        case .holdModifiers, .releaseModifiers:
+        case .holdModifiers, .releaseModifiers, .delegate:
             return Plan(groups: [], point: nil, movesPointer: false)
         }
     }
 }
 
-private func chunks(_ s: String, _ size: Int) -> [String] {
-    var out: [String] = [], current = ""
-    for ch in s { current.append(ch); if current.count >= size { out.append(current); current = "" } }
-    if !current.isEmpty { out.append(current) }
-    return out
-}
-
 /// Runs agent actions one at a time: gate, then a Yes if the gate asks for one, then the
 /// interruption check, then the events. Any input from the user cancels every queued action and
 /// pauses; the kill switch stops. Neither ever resumes on its own: only `resume()` does.
+///
+/// Seams (docs/SEAMS.md): it reads the screen through `Perceiving`, tells the UI everything
+/// through `SessionEvent`, and is reached from the session through `GatedExecutor: Executing`.
 public actor ActionRunner {
     public struct Step: Sendable, Equatable {
         public var action: AgentAction
         public var modelRiskHigh: Bool
-        public init(_ action: AgentAction, modelRiskHigh: Bool = false) { self.action = action; self.modelRiskHigh = modelRiskHigh }
+        /// The candidate this step was built from, when it came through `Executing`.
+        public var origin: Candidate?
+        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil) {
+            self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin
+        }
     }
 
     public enum State: String, Sendable { case ready, running, paused, stopped }
 
     public enum Outcome: Sendable, Equatable {
         case done
+        /// The inner executor ran a delegated candidate; its own outcome, verification included.
+        case delegated(ExecutionOutcome)
         case refused(String)
         case declined(ConfirmationAnswer)
         case cancelled(String)
         case failed(String)
     }
 
-    /// What happened, in order. The shell shows these; phase 6 writes them to the audit log.
+    /// The runner's own log, in order. Phase 6 writes it to the audit log. Not a seam: the UI
+    /// hears about all of it through `SessionEvent`.
     public enum Note: Sendable, Equatable {
         case gate(action: String, verdict: GateVerdict)
         case asked(action: String, categories: [LockedCategory])
         case answered(action: String, answer: ConfirmationAnswer)
-        /// Sent at least `Timing.borrowNoticeMs` before the agent moves the user's real pointer:
-        /// which app, why and about how long. The UI shows the borrowing banner.
         case borrowingPointer(app: String, why: String, expectedMs: Int)
-        /// The pointer is the user's again (the action finished, failed or was cancelled).
         case borrowEnded
         case posted(action: String, events: Int)
         case tookOver(dropped: Int)
@@ -111,13 +122,32 @@ public actor ActionRunner {
         case resumed
     }
 
+    /// The UI's motion numbers (Darrell's MOTION.md, Pam's review), which the runner keeps by
+    /// waiting. All are design numbers and can be tuned.
+    public struct Timing: Sendable, Equatable {
+        /// Agent cursor travel time for one screen width, scaled by the distance.
+        public var travelMsPerScreenWidth = 600
+        /// The cursor rests on the target ring at least this long before the action.
+        public var restMs = 250
+        /// The borrowing notice comes at least this long before a real-pointer event.
+        public var borrowNoticeMs = 1000
+        public var screenWidth = 1440.0
+        public init() {}
+
+        public func travelMs(from a: ScreenPoint?, to b: ScreenPoint) -> Int {
+            guard let a, screenWidth > 0 else { return 0 }
+            let d = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
+            return Int((Double(travelMsPerScreenWidth) * min(d / screenWidth, 2)).rounded())
+        }
+    }
+
     private let sink: any EventSink
-    private let elements: any ElementLookup
+    private let perception: any Perceiving
     private let confirmer: any Confirmer
-    private let cursor: (any AgentCursorDisplay)?
+    private let inner: (any Executing)?
+    private let onEvent: @Sendable (SessionEvent) -> Void
     private let now: @Sendable () -> Double
     private let sleep: @Sendable (Int) async -> Void
-    private let onNote: (@Sendable (Note) -> Void)?
     public let timing: Timing
     /// Whether a click may move the user's real pointer. Off by default: the 06 spec makes this
     /// "Drive" mode opt-in, and the human has not said otherwise for the new plan.
@@ -132,37 +162,21 @@ public actor ActionRunner {
     private var epoch = 0
     private var lastPoint: ScreenPoint?
 
-    public init(sink: any EventSink, elements: any ElementLookup, confirmer: any Confirmer = DenyingConfirmer(),
-                cursor: (any AgentCursorDisplay)? = nil, allowPointer: Bool = false, killSwitch: KillSwitch = KillSwitch(),
-                timing: Timing = Timing(), onNote: (@Sendable (Note) -> Void)? = nil,
+    /// - Parameters:
+    ///   - inner: runs `.delegate` steps (open an app, a menu command) after they pass the gate.
+    ///   - onEvent: the UI seam: agent cursor, pointer borrowing, confirmation, cancellations.
+    public init(sink: any EventSink, perception: any Perceiving, confirmer: any Confirmer = DenyingConfirmer(),
+                inner: (any Executing)? = nil, allowPointer: Bool = false, killSwitch: KillSwitch = KillSwitch(),
+                timing: Timing = Timing(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
                 now: @escaping @Sendable () -> Double = { Mono.now() },
                 sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
-        self.sink = sink; self.elements = elements; self.confirmer = confirmer; self.cursor = cursor
-        self.allowPointer = allowPointer; self.killSwitch = killSwitch; self.now = now
-        self.timing = timing; self.onNote = onNote; self.sleep = sleep
+        self.sink = sink; self.perception = perception; self.confirmer = confirmer; self.inner = inner
+        self.allowPointer = allowPointer; self.killSwitch = killSwitch; self.timing = timing
+        self.onEvent = onEvent; self.now = now; self.sleep = sleep
     }
 
-    /// The UI's motion numbers (Darrell's MOTION.md, Pam's review), which the runner keeps by
-    /// waiting. All are design numbers and can be tuned.
-    public struct Timing: Sendable, Equatable {
-        /// Agent cursor travel time for one screen width, scaled by the distance.
-        public var travelMsPerScreenWidth = 600
-        /// The cursor rests on the target ring at least this long before the action.
-        public var restMs = 250
-        /// The borrowing notice comes at least this long before a real-pointer event.
-        public var borrowNoticeMs = 1000
-        public var screenWidth = 1440.0
-        public init() {}
-        public static let none: Timing = { var t = Timing(); t.travelMsPerScreenWidth = 0; t.restMs = 0; t.borrowNoticeMs = 0; return t }()
-
-        public func travelMs(from a: ScreenPoint?, to b: ScreenPoint) -> Int {
-            guard let a, screenWidth > 0 else { return 0 }
-            let d = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
-            return Int((Double(travelMsPerScreenWidth) * min(d / screenWidth, 2)).rounded())
-        }
-    }
-
-    private func note(_ n: Note) { notes.append(n); onNote?(n) }
+    private func note(_ n: Note) { notes.append(n) }
+    private func cursor(_ s: AgentCursorState) { onEvent(.agentCursor(s)) }
 
     // MARK: queue
 
@@ -186,29 +200,42 @@ public actor ActionRunner {
             if case .failed = outcome { cancelAll(); break }
         }
         if state == .running { state = .ready }
-        if state == .ready { await cursor?.show(AgentCursorState(.idle, at: lastPoint)) }
+        if state == .ready { cursor(AgentCursorState(.idle, at: lastPoint)) }
         return results
     }
 
     private func perform(_ step: Step) async -> Outcome {
         let started = epoch
         let label = step.action.label
-        let app = await elements.frontApp()
-        let focused = await elements.focusedElement()
-        var target: Element? = nil
-        if let id = step.action.elementId { target = await elements.element(id: id) }
+        let observation = await perception.observe()
+        let target = step.action.elementId.flatMap { observation.element(id: $0) }
 
-        // 1. The safety decision.
+        // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(GateRequest(action: step.action, heldModifiers: held, target: target,
-                                                       focused: focused, app: app, modelRiskHigh: step.modelRiskHigh))
+                                                       focused: observation.focusedField, app: observation.app,
+                                                       modelRiskHigh: step.modelRiskHigh))
         note(.gate(action: label, verdict: verdict))
+        var fresh = observation
         switch verdict {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
             note(.asked(action: label, categories: findings.map(\.category)))
-            let answer = await confirmer.confirm(ConfirmationRequest(action: label, findings: findings, app: app?.name))
+            onEvent(.pendingConfirmation(step.origin))
+            let answer = await confirmer.confirm(ConfirmationRequest(action: label, findings: findings,
+                                                                     app: observation.app.name, candidate: step.origin))
+            onEvent(.pendingConfirmation(nil))
             note(.answered(action: label, answer: answer))
             guard answer == .yes else { return .declined(answer) }
+            // The screen may have changed while the card was open: the target must still be the same.
+            await perception.invalidate()
+            fresh = await perception.observe()
+            if let id = step.action.elementId {
+                guard let again = fresh.element(id: id), let t = target,
+                      again.role == t.role, again.text == t.text, again.secure == t.secure else {
+                    return epoch == started ? .refused("element \(id) changed while waiting for your answer")
+                                            : .cancelled("you took over before it ran")
+                }
+            }
         case .allow: break
         }
 
@@ -216,35 +243,35 @@ public actor ActionRunner {
         // while the card was open cancels the step even if the answer was Yes.
         guard epoch == started, state == .running else { return .cancelled("you took over before it ran") }
 
-        // The screen may have changed while the card was open: the target must still be the same.
-        if let id = step.action.elementId, verdict.needsConfirmation {
-            let again = await elements.element(id: id)
-            guard epoch == started else { return .cancelled("you took over before it ran") }
-            guard let again, let t = target, again.role == t.role, again.text == t.text, again.secure == t.secure else {
-                return .refused("element \(id) changed while waiting for your answer")
-            }
-            target = again
-        }
-
         switch step.action {
         case .holdModifiers(let m): held.formUnion(m); return .done
         case .releaseModifiers(let m): held.subtract(m); return .done
+        case .delegate(let c):
+            guard let inner else { return .refused("no executor for \(label)") }
+            let out = await inner.execute(c, observation: fresh)
+            return .delegated(out)
         default: break
         }
 
-        guard let plan = EventPlanner.plan(step.action, target: target, focused: focused, held: held) else {
+        let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
+        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) else {
             return .refused("nothing to act on for \(label)")
         }
         if plan.movesPointer {
             guard allowPointer else { return .refused("moving your pointer is off; turn on Drive mode to allow clicks") }
         }
-        let outcome = await act(plan, label: label, app: app, started: started, waitForCursor: plan.movesPointer || step.action.isScroll)
-        if plan.movesPointer { note(.borrowEnded) }
+        let typing: Bool = { if case .type = step.action { return true }; return false }()
+        let outcome = await act(plan, label: label, app: observation.app.name, started: started,
+                                waitForCursor: plan.movesPointer || step.action.isScroll, typing: typing)
+        if plan.movesPointer {
+            note(.borrowEnded)
+            onEvent(.pointerBorrow(nil))
+        }
         return outcome
     }
 
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, app: FrontApp?, started: Int, waitForCursor: Bool) async -> Outcome {
+    private func act(_ plan: EventPlanner.Plan, label: String, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> Outcome {
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.
         let to = plan.point ?? lastPoint
@@ -252,10 +279,12 @@ public actor ActionRunner {
         var waitMs = waitForCursor ? travel + timing.restMs : 0
         if plan.movesPointer {
             waitMs = max(waitMs, timing.borrowNoticeMs)
-            note(.borrowingPointer(app: app?.name ?? "the front app", why: label, expectedMs: waitMs + 100 * plan.groups.count))
+            let borrow = PointerBorrow(app: app, why: label, expectedMs: waitMs + 100 * plan.groups.count)
+            note(.borrowingPointer(app: borrow.app, why: borrow.why, expectedMs: borrow.expectedMs))
+            onEvent(.pointerBorrow(borrow))
         }
         if let to { lastPoint = to }
-        await cursor?.show(AgentCursorState(.acting, at: to, travelMs: travel))
+        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel))
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
@@ -279,7 +308,7 @@ public actor ActionRunner {
         note(.posted(action: label, events: posted))
         // The click ripple plays only once the click has been posted.
         if plan.groups.joined().contains(where: { if case .mouseDown = $0 { return true }; return false }) {
-            await cursor?.show(AgentCursorState(.clicked, at: to))
+            cursor(AgentCursorState(.clicked, at: to))
         }
         return .done
     }
@@ -287,35 +316,37 @@ public actor ActionRunner {
     // MARK: interruption
 
     /// Every input event the monitor sees. Our own tagged events are ignored.
-    public func observe(_ o: InputObservation) async {
+    public func observe(_ o: InputObservation) {
         guard !o.isOurs else { return }
-        if killSwitch.trips(o, at: now()) { await stop(); return }
-        if o.isUserTakeover, state == .running || !queue.isEmpty { await takeOver() }
+        if killSwitch.trips(o, at: now()) { stop(); return }
+        if o.isUserTakeover, state == .running || !queue.isEmpty { takeOver() }
     }
 
     /// The user moved the mouse or typed: cancel every queued action and pause.
-    public func takeOver() async {
+    public func takeOver() {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
         state = .paused
         note(.tookOver(dropped: dropped))
-        await cursor?.show(AgentCursorState(.paused, at: lastPoint))
+        cursor(AgentCursorState(.paused, at: lastPoint))
+        onEvent(.cancelled(reason: dropped > 0 ? "you took over; \(dropped) queued steps cancelled" : "you took over"))
     }
 
     /// The kill switch or the Stop button: cancel everything and stop the task.
-    public func stop() async {
+    public func stop() {
         let dropped = cancelAll()
         state = .stopped
         note(.stopped(dropped: dropped))
-        await cursor?.show(.hidden)
+        cursor(.hidden)
+        onEvent(.cancelled(reason: "stopped"))
     }
 
     /// The only way back after a takeover or a stop. Cancelled steps stay cancelled.
-    public func resume() async {
+    public func resume() {
         guard state == .paused || state == .stopped else { return }
         state = .ready
         note(.resumed)
-        await cursor?.show(AgentCursorState(.idle, at: lastPoint))
+        cursor(AgentCursorState(.idle, at: lastPoint))
     }
 
     @discardableResult
@@ -325,5 +356,50 @@ public actor ActionRunner {
         queue.removeAll()
         held = []
         return n
+    }
+}
+
+/// The phase 2 executor behind the `Executing` seam. Every candidate passes the locked-list gate
+/// in the runner. Clicks, typing at the caret, Enter and Escape become tagged events; everything
+/// else (open an app, a menu command, a URL, a scroll) goes to `inner` once it has passed.
+public struct GatedExecutor: Executing {
+    public let runner: ActionRunner
+    public init(runner: ActionRunner) { self.runner = runner }
+
+    public static func steps(for c: Candidate) -> [ActionRunner.Step] {
+        let risky = c.tier == .gated
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: risky, origin: c) }
+        let times = c.action.repeatable ? max(1, c.repeats) : 1
+        switch c.action {
+        case .clickElement(let id): return [step(.click(elementId: id))]
+        case .typeText(let text, .insert): return [step(.type(text: c.payload ?? text, elementId: c.targetElementId))]
+        case .pressEnter: return Array(repeating: step(.key(.named(.return))), count: times)
+        case .pressEscape: return Array(repeating: step(.key(.named(.escape))), count: times)
+        default: return [step(.delegate(c))]
+        }
+    }
+
+    public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+        let t0 = Mono.now()
+        func out(_ status: DispatchStatus, _ detail: String) -> ExecutionOutcome {
+            ExecutionOutcome(result: ActionResult(dispatchId: "", status: status, detail: detail, tookMs: (Mono.now() - t0) * 1000),
+                             verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
+                                                        outcome: .unknown, evidence: .none, nextStep: "observe"))
+        }
+        let steps = Self.steps(for: candidate)
+        guard await runner.enqueue(steps) else { return out(.failed, "paused: you took over or stopped; resume first") }
+        let results = await runner.run()
+        guard results.count == steps.count, let last = results.last?.1 else {
+            if let first = results.first(where: { $0.1 != .done })?.1, case .cancelled(let why) = first { return out(.failed, "cancelled: \(why)") }
+            return out(.failed, "cancelled: you took over")
+        }
+        switch last {
+        case .done: return out(.acknowledged, "sent")
+        case .delegated(let o): return o
+        case .refused(let why): return out(.failed, "refused: \(why)")
+        case .declined(let a): return out(.failed, a == .timedOut ? "no answer in time; not done" : "you said no; not done")
+        case .cancelled(let why): return out(.failed, "cancelled: \(why)")
+        case .failed(let why): return out(.failed, why)
+        }
     }
 }

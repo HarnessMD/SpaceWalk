@@ -7,13 +7,42 @@ actor ScriptedConfirmer: Confirmer {
     var answer: ConfirmationAnswer
     var asked: [ConfirmationRequest] = []
     private var whileOpen: (@Sendable () async -> Void)?
-    init(_ answer: ConfirmationAnswer, whileOpen: (@Sendable () async -> Void)? = nil) { self.answer = answer; self.whileOpen = whileOpen }
+    init(_ answer: ConfirmationAnswer) { self.answer = answer }
     func setWhileOpen(_ f: @escaping @Sendable () async -> Void) { whileOpen = f }
     func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
         asked.append(request)
         if let whileOpen { await whileOpen() }
         return answer
     }
+}
+
+/// The element-list seam, faked: one observation, and optionally another after `invalidate()`.
+actor ScreenFake: Perceiving {
+    private var current: Observation
+    private let afterInvalidate: Observation?
+    init(_ o: Observation, afterInvalidate: Observation? = nil) { current = o; self.afterInvalidate = afterInvalidate }
+    func observe() async -> Observation { current }
+    func invalidate() async { if let afterInvalidate { current = afterInvalidate } }
+}
+
+/// The executor seam, faked, for delegated candidates.
+actor FakeInner: Executing {
+    var ran: [Candidate] = []
+    func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+        ran.append(candidate)
+        return ExecutionOutcome(result: ActionResult(dispatchId: "", status: .acknowledged, detail: "inner", tookMs: 0),
+                                verification: Verification(dispatchId: "", expected: "", observed: "", outcome: .verified, evidence: .none, nextStep: ""))
+    }
+}
+
+/// Every `SessionEvent` the runner sends: the UI seam.
+final class EventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [SessionEvent] = []
+    func add(_ e: SessionEvent) { lock.withLock { items.append(e) } }
+    var all: [SessionEvent] { lock.withLock { items } }
+    var cursor: [AgentCursorState] { all.compactMap { if case .agentCursor(let s) = $0 { return s }; return nil } }
+    var borrows: [PointerBorrow?] { all.compactMap { if case .pointerBorrow(let b) = $0 { return .some(b) }; return nil } }
 }
 
 final class TestClock: @unchecked Sendable {
@@ -23,23 +52,31 @@ final class TestClock: @unchecked Sendable {
     func advance(_ s: Double) { lock.withLock { t += s } }
 }
 
+actor Waits { var ms: [Int] = []; func add(_ n: Int) { ms.append(n) } }
+actor Holder { var runner: ActionRunner?; func set(_ r: ActionRunner) { runner = r } }
+
 struct ActionRunnerTests {
-    static func el(_ id: String, _ text: String, role: String = "button", editable: Bool = false, secure: Bool = false, x: Double = 100) -> Element {
-        Element(id: id, role: role, text: text, where: "center", editable: editable, secure: secure,
+    static func el(_ id: String, _ text: String, role: String = "button", x: Double = 100) -> Element {
+        Element(id: id, role: role, text: text, where: "center", editable: false, secure: false,
                 frame: Frame(x: x, y: 100, width: 80, height: 20))
     }
-    static let notes = FrontApp(bundleId: "com.apple.Notes", name: "Notes")
-    static let body = el("e01", "Body", role: "textarea", editable: true, x: 0)
-    static let lookup = StaticElementLookup([body, el("e02", "Bold"), el("e03", "Delete")], focusedId: "e01", app: notes)
+    static func screen(_ els: [Element], app: AppIdentity = notes, focused: FocusedField? = FocusedField(role: "textarea", label: "Body")) -> Observation {
+        Observation(snapshotId: "s1", takenAt: 0, app: app, focusedField: focused, elements: els, truncated: false, tookMs: 0)
+    }
+    static let notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1)
+    static let finder = AppIdentity(name: "Finder", bundleId: "com.apple.finder", pid: 2)
+    static let notesScreen = screen([el("e01", "Body", role: "textarea", x: 0), el("e02", "Bold"), el("e03", "Delete")])
 
-    static func runner(_ sink: RecordingEventSink, confirmer: any Confirmer = DenyingConfirmer(), cursor: RecordingCursorDisplay? = nil,
-                       lookup: any ElementLookup = lookup, pointer: Bool = true, clock: TestClock = TestClock(),
+    static func runner(_ sink: RecordingEventSink, confirmer: any Confirmer = DenyingConfirmer(), events: EventLog = EventLog(),
+                       perception: any Perceiving = ScreenFake(notesScreen), inner: (any Executing)? = nil,
+                       pointer: Bool = true, clock: TestClock = TestClock(),
                        sleep: @escaping @Sendable (Int) async -> Void = { _ in }) -> ActionRunner {
-        ActionRunner(sink: sink, elements: lookup, confirmer: confirmer, cursor: cursor, allowPointer: pointer,
-                     now: { clock.now() }, sleep: sleep)
+        ActionRunner(sink: sink, perception: perception, confirmer: confirmer, inner: inner, allowPointer: pointer,
+                     onEvent: { events.add($0) }, now: { clock.now() }, sleep: sleep)
     }
     static let userMove = InputObservation(.mouseMove)
     static let esc = InputObservation(.keyDown, key: .named(.escape))
+    static let bold = ScreenPoint(x: 140, y: 110)
 
     // MARK: B2. Takeover after the safety decision; takeover cancels every queued action.
 
@@ -58,7 +95,8 @@ struct ActionRunnerTests {
 
     @Test func takeoverMidQueueCancelsEveryQueuedAction() async {
         let sink = RecordingEventSink()
-        let r = Self.runner(sink)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events)
         await sink.onBeforePost { e in if case .keyDown(.character("b"), _) = e { await r.observe(Self.userMove) } }
         await r.enqueue([.init(.key(.char("a"))), .init(.key(.char("b"))), .init(.key(.char("c"))), .init(.key(.char("d")))])
         let results = await r.run()
@@ -67,6 +105,7 @@ struct ActionRunnerTests {
         #expect(await sink.events == [.keyDown(.character("a"), modifiers: []), .keyUp(.character("a"), modifiers: []),
                                       .keyDown(.character("b"), modifiers: []), .keyUp(.character("b"), modifiers: [])])
         #expect(await r.notes.contains(.tookOver(dropped: 2)))
+        #expect(events.all.contains(.cancelled(reason: "you took over; 2 queued steps cancelled")))
         #expect(await r.state == .paused)
     }
 
@@ -81,8 +120,7 @@ struct ActionRunnerTests {
     }
 
     @Test func neverResumesByItself() async {
-        let sink = RecordingEventSink()
-        let r = Self.runner(sink)
+        let r = Self.runner(RecordingEventSink())
         await r.enqueue([.init(.key(.named(.tab)))])
         await r.observe(Self.userMove)
         #expect(await r.run().isEmpty)
@@ -115,15 +153,16 @@ struct ActionRunnerTests {
 
     @Test func escTwiceStops() async {
         let clock = TestClock()
-        let cursor = RecordingCursorDisplay()
-        let r = Self.runner(RecordingEventSink(), cursor: cursor, clock: clock)
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events, clock: clock)
         await r.enqueue([.init(.key(.named(.tab)))])
         await r.observe(Self.esc)
         #expect(await r.state == .paused, "the first Esc is a takeover")
         clock.advance(0.3)
         await r.observe(Self.esc)
         #expect(await r.state == .stopped)
-        #expect(await cursor.last == .hidden)
+        #expect(events.cursor.last == .hidden)
+        #expect(events.all.last == .cancelled(reason: "stopped"))
         #expect(await r.enqueue([.init(.key(.named(.tab)))]) == false)
     }
 
@@ -176,9 +215,8 @@ struct ActionRunnerTests {
     @Test func holdCmdThenDeleteNeedsAYesEndToEnd() async {
         let sink = RecordingEventSink()
         let confirmer = ScriptedConfirmer(.no)
-        let lookup = StaticElementLookup([Self.el("e09", "Files", role: "list")], focusedId: "e09",
-                                         app: FrontApp(bundleId: "com.apple.finder", name: "Finder"))
-        let r = Self.runner(sink, confirmer: confirmer, lookup: lookup)
+        let finder = ScreenFake(Self.screen([Self.el("e09", "Files", role: "list")], app: Self.finder, focused: nil))
+        let r = Self.runner(sink, confirmer: confirmer, perception: finder)
         await r.enqueue([.init(.holdModifiers(.command)), .init(.key(.named(.delete)))])
         #expect(await r.run().map(\.1) == [.done, .declined(.no)])
         #expect(await confirmer.asked.first?.findings.map(\.category) == [.delete])
@@ -197,20 +235,23 @@ struct ActionRunnerTests {
     }
 
     @Test func aTargetThatChangedWhileWaitingIsRefused() async {
-        actor Shifting: ElementLookup {
-            var calls = 0
-            func element(id: String) async -> Element? {
-                calls += 1
-                return ActionRunnerTests.el(id, calls == 1 ? "Delete draft" : "Delete account")
-            }
-            func focusedElement() async -> Element? { nil }
-            func frontApp() async -> FrontApp? { ActionRunnerTests.notes }
-        }
+        let before = Self.screen([Self.el("e03", "Delete draft")])
+        let after = Self.screen([Self.el("e03", "Delete account")])
         let sink = RecordingEventSink()
-        let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes), lookup: Shifting())
+        let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes), perception: ScreenFake(before, afterInvalidate: after))
         await r.enqueue([.init(.click(elementId: "e03"))])
         #expect(await r.run().map(\.1) == [.refused("element e03 changed while waiting for your answer")])
         #expect(await sink.events.isEmpty)
+    }
+
+    @Test func theConfirmationIsShownThroughTheSession() async {
+        let events = EventLog()
+        let c = Candidate(id: "c1", snapshotId: "s1", action: .clickElement(elementId: "e03"), targetElementId: "e03", expectedPostcondition: "")
+        let r = Self.runner(RecordingEventSink(), events: events)
+        await r.enqueue([.init(.click(elementId: "e03"), origin: c)])
+        _ = await r.run()
+        #expect(events.all.contains(.pendingConfirmation(c)))
+        #expect(events.all.contains(.pendingConfirmation(nil)))
     }
 
     // MARK: pointer and agent cursor
@@ -223,86 +264,13 @@ struct ActionRunnerTests {
         #expect(await off.events.isEmpty)
 
         let on = RecordingEventSink()
-        let r2 = Self.runner(on)
+        let events = EventLog()
+        let r2 = Self.runner(on, events: events)
         await r2.enqueue([.init(.click(elementId: "e02"))])
         _ = await r2.run()
-        let p = ScreenPoint(x: 140, y: 110)
-        #expect(await on.events == [.mouseMove(to: p), .mouseDown(.left, at: p), .mouseUp(.left, at: p)])
-        let notes = await r2.notes
-        let warn = notes.firstIndex { if case .borrowingPointer = $0 { return true }; return false }
-        let post = notes.firstIndex { if case .posted = $0 { return true }; return false }
-        #expect(warn != nil && post != nil && warn! < post!)
-        #expect(notes.last == .borrowEnded)
-    }
-
-    // MARK: motion timing (MOTION.md; Pam, SWL-21)
-
-    actor Waits { var ms: [Int] = []; func add(_ n: Int) { ms.append(n) } }
-
-    @Test func theBorrowNoticeComesAtLeastASecondBeforeTheClick() async {
-        let waits = Waits()
-        let sink = RecordingEventSink()
-        let r = Self.runner(sink, sleep: { await waits.add($0) })
-        await sink.onBeforePost { _ in #expect(await waits.ms.reduce(0, +) >= 1000) }
-        await r.enqueue([.init(.click(elementId: "e02"))])
-        #expect(await r.run().map(\.1) == [.done])
-        if case .borrowingPointer(let app, let why, let ms)? = await r.notes.first(where: { if case .borrowingPointer = $0 { return true }; return false }) {
-            #expect(app == "Notes" && why == "click e02" && ms >= 1000)
-        } else { Issue.record("no borrowing notice") }
-    }
-
-    @Test func theCursorTravelsAndRestsBeforeActing() async {
-        let waits = Waits()
-        let cursor = RecordingCursorDisplay()
-        let r = Self.runner(RecordingEventSink(), cursor: cursor, sleep: { await waits.add($0) })
-        // e01 sits at x 0..80, e02 at x 100..180: 100 pt apart on a 1440 pt screen.
-        await r.enqueue([.init(.scroll(lines: 1, elementId: "e01")), .init(.scroll(lines: 1, elementId: "e02"))])
-        _ = await r.run()
-        let travel = Int((600.0 * 100 / 1440).rounded())
-        #expect(await waits.ms == [250, travel + 250])
-        #expect(await cursor.states.contains(AgentCursorState(.acting, at: ScreenPoint(x: 140, y: 110), travelMs: travel)))
-    }
-
-    @Test func keysDoNotWaitAndShowTheRingAtOnce() async {
-        let waits = Waits()
-        let cursor = RecordingCursorDisplay()
-        let r = Self.runner(RecordingEventSink(), cursor: cursor, sleep: { await waits.add($0) })
-        await r.enqueue([.init(.key(.named(.tab))), .init(.type(text: "milk", elementId: nil))])
-        _ = await r.run()
-        #expect(await waits.ms.isEmpty)
-        #expect(await cursor.states.first == AgentCursorState(.acting, at: ScreenPoint(x: 40, y: 110), travelMs: 0))
-    }
-
-    @Test func movingTheMouseWhileBorrowingCancels() async {
-        let sink = RecordingEventSink()
-        let holder = Holder()
-        let r = Self.runner(sink, sleep: { _ in await holder.runner?.observe(Self.userMove) })
-        await holder.set(r)
-        await r.enqueue([.init(.click(elementId: "e02"))])
-        #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
-        #expect(await sink.events.isEmpty)
-        #expect(await r.notes.last == .borrowEnded)
-        #expect(await r.state == .paused)
-    }
-    actor Holder { var runner: ActionRunner?; func set(_ r: ActionRunner) { runner = r } }
-
-    @Test func theRipplePlaysOnlyAfterTheClickIsPosted() async {
-        let cursor = RecordingCursorDisplay()
-        let sink = RecordingEventSink()
-        let r = Self.runner(sink, cursor: cursor)
-        await sink.onBeforePost { e in
-            if case .mouseUp = e { #expect(await !cursor.states.contains { $0.phase == .clicked }) }
-        }
-        await r.enqueue([.init(.click(elementId: "e02"))])
-        _ = await r.run()
-        #expect(await cursor.states.contains(AgentCursorState(.clicked, at: ScreenPoint(x: 140, y: 110))))
-    }
-
-    @Test func travelScalesWithDistance() {
-        let t = ActionRunner.Timing()
-        #expect(t.travelMs(from: nil, to: ScreenPoint(x: 0, y: 0)) == 0)
-        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 1440, y: 0)) == 600)
-        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 720, y: 0)) == 300)
+        #expect(await on.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold), .mouseUp(.left, at: Self.bold)])
+        #expect(events.borrows.count == 2)
+        #expect(events.borrows.first??.app == "Notes" && events.borrows.last! == nil)
     }
 
     @Test func keysAndTypingInTheFocusedFieldDoNotNeedThePointer() async {
@@ -314,22 +282,146 @@ struct ActionRunnerTests {
     }
 
     @Test func theAgentCursorFollowsTheRunner() async {
-        let cursor = RecordingCursorDisplay()
-        let sink = RecordingEventSink()
-        let r = Self.runner(sink, cursor: cursor)
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events)
         await r.enqueue([.init(.click(elementId: "e02"))])
         _ = await r.run()
-        #expect(await cursor.states.contains(AgentCursorState(.acting, at: ScreenPoint(x: 140, y: 110))))
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold)))
         await r.enqueue([.init(.key(.named(.tab)))])
         await r.observe(Self.userMove)
-        #expect(await cursor.last == AgentCursorState(.paused, at: ScreenPoint(x: 140, y: 110)))
+        #expect(events.cursor.last == AgentCursorState(.paused, at: Self.bold))
         await r.stop()
-        #expect(await cursor.last == .hidden)
+        #expect(events.cursor.last == .hidden)
     }
 
     @Test func scrollIsPostedInSmallSteps() {
-        let plan = EventPlanner.plan(.scroll(lines: -7, elementId: nil), target: nil, focused: Self.body, held: [])
+        let plan = EventPlanner.plan(.scroll(lines: -7, elementId: nil), target: nil, lastPoint: Self.bold, held: [])
         #expect(plan?.groups.flatMap { $0 }.map { if case .scroll(let n, _) = $0 { return n }; return 0 } == [-3, -3, -1])
         #expect(plan?.movesPointer == false)
+        #expect(EventPlanner.plan(.scroll(lines: 3, elementId: nil), target: nil, lastPoint: nil, held: []) == nil)
+    }
+
+    // MARK: motion timing (MOTION.md; Pam, SWL-21)
+
+    @Test func theBorrowNoticeComesAtLeastASecondBeforeTheClick() async {
+        let waits = Waits()
+        let sink = RecordingEventSink()
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, sleep: { await waits.add($0) })
+        await sink.onBeforePost { _ in #expect(await waits.ms.reduce(0, +) >= 1000) }
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        let b = events.borrows.first ?? nil
+        #expect(b?.app == "Notes" && b?.why == "click e02" && (b?.expectedMs ?? 0) >= 1000)
+    }
+
+    @Test func theCursorTravelsAndRestsBeforeActing() async {
+        let waits = Waits()
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events, sleep: { await waits.add($0) })
+        // e01 sits at x 0..80, e02 at x 100..180: 100 pt apart on a 1440 pt screen.
+        await r.enqueue([.init(.scroll(lines: 1, elementId: "e01")), .init(.scroll(lines: 1, elementId: "e02"))])
+        _ = await r.run()
+        let travel = Int((600.0 * 100 / 1440).rounded())
+        #expect(await waits.ms == [250, travel + 250])
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, travelMs: travel)))
+    }
+
+    @Test func keysDoNotWaitAndShowTheRingAtOnce() async {
+        let waits = Waits()
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events, sleep: { await waits.add($0) })
+        await r.enqueue([.init(.key(.named(.tab))), .init(.type(text: "milk", elementId: nil))])
+        _ = await r.run()
+        #expect(await waits.ms.isEmpty)
+        #expect(events.cursor.prefix(2).map(\.travelMs) == [0, 0])
+        #expect(events.cursor.contains { $0.phase == .typing })
+    }
+
+    @Test func movingTheMouseWhileBorrowingCancels() async {
+        let sink = RecordingEventSink()
+        let holder = Holder()
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, sleep: { _ in await holder.runner?.observe(Self.userMove) })
+        await holder.set(r)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
+        #expect(await sink.events.isEmpty)
+        #expect(events.borrows.last! == nil, "the borrowing ends")
+        #expect(await r.state == .paused)
+    }
+
+    @Test func theRipplePlaysOnlyAfterTheClickIsPosted() async {
+        let events = EventLog()
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, events: events)
+        await sink.onBeforePost { e in
+            if case .mouseUp = e { #expect(!events.cursor.contains { $0.phase == .clicked }) }
+        }
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(events.cursor.contains(AgentCursorState(.clicked, at: Self.bold)))
+    }
+
+    @Test func travelScalesWithDistance() {
+        let t = ActionRunner.Timing()
+        #expect(t.travelMs(from: nil, to: ScreenPoint(x: 0, y: 0)) == 0)
+        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 1440, y: 0)) == 600)
+        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 720, y: 0)) == 300)
+    }
+}
+
+/// The `Executing` seam: every candidate passes the gate, whoever runs it.
+struct GatedExecutorTests {
+    static func cand(_ a: Action, target: String? = nil, payload: String? = nil) -> Candidate {
+        Candidate(id: "c1", snapshotId: "s1", action: a, targetElementId: target, payload: payload, expectedPostcondition: "done")
+    }
+    static func exec(_ sink: RecordingEventSink, inner: FakeInner = FakeInner(), confirmer: any Confirmer = DenyingConfirmer(),
+                     perception: any Perceiving = ScreenFake(ActionRunnerTests.notesScreen)) -> GatedExecutor {
+        GatedExecutor(runner: ActionRunner(sink: sink, perception: perception, confirmer: confirmer, inner: inner,
+                                           allowPointer: true, sleep: { _ in }))
+    }
+
+    @Test func aClickCandidateBecomesTaggedEvents() async {
+        let sink = RecordingEventSink()
+        let o = await Self.exec(sink).execute(Self.cand(.clickElement(elementId: "e02"), target: "e02"), observation: ActionRunnerTests.notesScreen)
+        #expect(o.result.status == .acknowledged)
+        #expect(await sink.events.count == 3)
+    }
+
+    @Test func typedTextComesFromThePayload() async {
+        let sink = RecordingEventSink()
+        _ = await Self.exec(sink).execute(Self.cand(.typeText(text: "milk"), payload: "milk"), observation: ActionRunnerTests.notesScreen)
+        #expect(await sink.events == [.text("milk")])
+    }
+
+    @Test func lockedMenuCommandsNeverReachTheInnerExecutor() async {
+        let inner = FakeInner()
+        let o = await Self.exec(RecordingEventSink(), inner: inner).execute(Self.cand(.menuItem(id: "m1", path: "Edit › Delete")),
+                                                                           observation: ActionRunnerTests.notesScreen)
+        #expect(o.result.status == .failed && o.result.detail == "you said no; not done")
+        #expect(await inner.ran.isEmpty)
+    }
+
+    @Test func plainCandidatesGoToTheInnerExecutorAfterTheGate() async {
+        let inner = FakeInner()
+        let o = await Self.exec(RecordingEventSink(), inner: inner).execute(Self.cand(.openApp(bundleId: "com.apple.Notes", name: "Notes")),
+                                                                           observation: ActionRunnerTests.notesScreen)
+        #expect(o.result.detail == "inner" && o.verification.outcome == .verified)
+        #expect(await inner.ran.count == 1)
+        let term = FakeInner()
+        _ = await Self.exec(RecordingEventSink(), inner: term).execute(Self.cand(.openApp(bundleId: "com.apple.Terminal", name: "Terminal")),
+                                                                       observation: ActionRunnerTests.notesScreen)
+        #expect(await term.ran.isEmpty, "opening a terminal needs a Yes")
+    }
+
+    @Test func afterATakeoverTheExecutorRefusesUntilResume() async {
+        let ex = Self.exec(RecordingEventSink())
+        await ex.runner.enqueue([.init(.key(.named(.tab)))])
+        await ex.runner.observe(InputObservation(.mouseMove))
+        let o = await ex.execute(Self.cand(.pressEnter), observation: ActionRunnerTests.notesScreen)
+        #expect(o.result.status == .failed)
+        await ex.runner.resume()
+        #expect(await ex.execute(Self.cand(.pressEnter), observation: ActionRunnerTests.notesScreen).result.status == .acknowledged)
     }
 }
