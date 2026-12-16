@@ -4,6 +4,21 @@ public enum PanelDock: Int, CaseIterable { case left, center, right }
 public enum ViewingScope: String, CaseIterable {
     case screen = "Whole screen", window = "This window", pointer = "Near cursor"
 }
+/// Supplied by the host from the observed window, independent of cursor position.
+public enum PanelWindowVisibility: Equatable, Sendable {
+    case frontmost
+    case covered(app: String?)
+
+    /// The host must hide the window outline while another app covers it.
+    public var allowsOutline: Bool { self == .frontmost }
+
+    func label(for scope: ViewingScope) -> String {
+        guard scope == .window, case .covered(let app) = self else { return scope.rawValue }
+        let name = app?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty || name == "?" ? "Hidden window" : name
+    }
+}
+
 public enum PanelModel: String {
     case local = "Eos · On this Mac · Free", jev = "Jev · Your key", luna = "gpt-6-luna · Your key"
 }
@@ -66,6 +81,8 @@ public struct AgentPanel: View {
     let scope: ViewingScope
     let model: PanelModel
     let completed: [String]
+    let windowVisibility: PanelWindowVisibility
+    let notice: String?
     let fallback: String?
     let pointer: PointerNotice?
     let heard: String?
@@ -82,6 +99,7 @@ public struct AgentPanel: View {
 
     public init(activity: PanelActivity, scope: ViewingScope, draft: Binding<String>, commands: any PanelCommands,
                 model: PanelModel = .local, completed: [String] = [],
+                windowVisibility: PanelWindowVisibility = .frontmost, notice: String? = nil,
                 fallback: String? = nil, pointer: PointerNotice? = nil, heard: String? = nil,
                 hostedVision: Bool = false, showHints: Bool = true, dock: PanelDock = .center) {
         self.pointer = pointer
@@ -91,6 +109,8 @@ public struct AgentPanel: View {
         self.dock = dock
         self.model = model
         self.completed = completed
+        self.windowVisibility = windowVisibility
+        self.notice = notice
         self.fallback = fallback
         self.activity = activity
         self.scope = scope
@@ -101,6 +121,11 @@ public struct AgentPanel: View {
     private var paused: Bool {
         if case .paused = activity { return true }
         return false
+    }
+
+    private var statusColor: Color {
+        if paused { return .yellow }
+        return activity.active ? Color(red: 0.36, green: 0.24, blue: 0.96) : Color(white: 0.37)
     }
 
     public var body: some View {
@@ -119,7 +144,7 @@ public struct AgentPanel: View {
                     .accessibilityAction(named: "Dock top right") { commands.dock(.right) }
                 Text(activity.title).bold()
                     .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(paused ? Color.yellow : Color(red: 0.36, green: 0.24, blue: 0.96), in: Capsule())
+                    .background(statusColor, in: Capsule())
                     .foregroundStyle(paused ? Color.black : Color.white)
                 Spacer()
                 Button(action: commands.stopAll) {
@@ -150,6 +175,17 @@ public struct AgentPanel: View {
                     .font(.callout)
             }
             content.font(.title3).fixedSize(horizontal: false, vertical: true)
+            if let notice, !notice.isEmpty {
+                Label {
+                    Text(verbatim: notice).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                .padding(8).background(.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+                .onChange(of: notice, initial: true) {
+                    AccessibilityNotification.Announcement(notice).post()
+                }
+            }
             if showHints || activity.offersNewInstructions {
                 Divider()
                 if activity.offersNewInstructions && editingInstructions {
@@ -169,7 +205,7 @@ public struct AgentPanel: View {
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
-                    HStack {
+                    HStack(alignment: activity.offersNewInstructions ? .top : .center) {
                         if activity.active || !activity.offersNewInstructions {
                             HStack(spacing: 4) {
                                 Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
@@ -179,7 +215,11 @@ public struct AgentPanel: View {
                         }
                         Spacer()
                         if activity.offersNewInstructions {
-                            Button("Give new instructions") { editingInstructions = true }
+                            VStack(spacing: 3) {
+                                Button("Give new instructions") { editingInstructions = true }
+                                Text("or hold ⌃Space").font(.callout)
+                                    .accessibilityLabel("Or hold Control Space to talk")
+                            }
                             if paused { Button("Resume", action: commands.resume) }
                         } else if case .listening = activity {
                             Text("Release to finish")
@@ -217,7 +257,7 @@ public struct AgentPanel: View {
         HStack {
             Button { choosingScope = true } label: {
                 HStack(spacing: 4) {
-                    Label("Seeing: \(scope.rawValue)", systemImage: "eye")
+                    Label("Seeing: \(windowVisibility.label(for: scope))", systemImage: "eye")
                     Image(systemName: "chevron.down").accessibilityHidden(true)
                 }
                 .padding(6).background(.quaternary, in: Capsule())
