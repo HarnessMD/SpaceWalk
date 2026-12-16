@@ -18,3 +18,7 @@ jev-cua credits these in its own [NOTICES.md](https://github.com/edgeteamio/jev-
 - [savka777/jev-use](https://github.com/savka777/jev-use), Copyright (c) 2026 Savva Bojko: the menu bar as an action surface, spoken repetition counts, `AXSelectedText` insertion, the AXPress-then-shortcut fallback.
 
 It also follows the AVAudioConverter usage in Apple's WWDC25 SpeechAnalyzer sample (`BufferConverter` in `Sources/JevMac/AudioInput.swift`).
+
+## Screen recordings
+
+`fixtures/screens/` holds pictures and accessibility trees of Apple's macOS apps, recorded as test data. Apple owns the software they show, and they are not covered by this repository's licence.
