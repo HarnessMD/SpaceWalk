@@ -4,7 +4,7 @@ import Foundation
 /// words. The decider picks an id and, for typed text, one of the user's own spans; it adds nothing.
 ///
 /// What is never offered: a withheld or denied control, a password field, a control without a label
-/// (nobody could say what it does), and anything inside an app on the deny list. The safety gate still
+/// (nobody could say what it does; the focused field is the exception), and anything inside an app on the deny list. The safety gate still
 /// judges whatever is picked.
 public enum StepCandidates {
     /// Small enough for a local model's prompt. Clicks are cut first, the least related to the words.
@@ -42,9 +42,10 @@ public enum StepCandidates {
         if !o.unreadable {
             if let text = spans.payload.first?.text {
                 // One per field: which words go in is the decider's separate pick among the spans.
-                let fields = o.elements.filter { $0.editable && !$0.secure }
+                let fields = o.elements.filter { $0.editable && !$0.secure && !$0.text.isEmpty && !Config.isDenied(text: $0.text) }
                 for f in fields { add(.typeText(text: text), target: f, payload: text, post: "the field contains the text") }
-                if let focused = o.focusedField, !focused.secure { add(.typeText(text: text), payload: text, post: "the focused field contains the text") }
+                // A field without a label, such as a note's body, can be typed into only while it has the focus.
+                if let focused = o.focusedField, !focused.secure, !Config.isDenied(text: focused.label ?? "") { add(.typeText(text: text), payload: text, post: "the focused field contains the text") }
             }
             let menus = o.menus.filter { !Config.isMenuDenied(path: $0.path) }.map { ($0, overlap($0.path, said)) }.filter { $0.1 > 0 }
             for (menu, _) in menus.sorted(by: { $0.1 > $1.1 }).prefix(maxMenus) { add(.menuItem(id: menu.id, path: menu.path), post: "the menu command ran") }

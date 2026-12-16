@@ -34,6 +34,16 @@ struct StepCandidatesTests {
         #expect(typed.allSatisfy { c in Spans.extract(from: words).payload(text: c.payload ?? "") != nil && words.contains(c.payload ?? "?") })
     }
 
+    @Test func deniedAndUnlabelledFieldsAreNotOffered() {
+        // Perception withholds denied controls already; this holds even if one gets through.
+        let o = Self.screen([Self.element("e01", "Title", role: "textbox", editable: true), Self.element("e02", "", role: "textbox", editable: true),
+                             Self.element("e03", "Delete", role: "textbox", editable: true)])
+        func typed(_ o: Observation) -> [String?] { Self.build("type hello", o).filter { $0.action.kind == "type_text" }.map(\.targetElementId) }
+        #expect(typed(o) == ["e01"])
+        #expect(typed(Self.screen([], focused: FocusedField(role: "textarea"))) == [nil], "where the caret is, without a label")
+        #expect(typed(Self.screen([], focused: FocusedField(role: "textbox", label: "Delete"))).isEmpty)
+    }
+
     @Test func aFocusedPasswordFieldIsNeverTypedInto() {
         let o = Self.screen([], focused: FocusedField(role: "textbox", secure: true))
         let kinds = Self.build("type hunter2", o).map(\.action.kind)
