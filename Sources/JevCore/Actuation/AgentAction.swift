@@ -1,7 +1,8 @@
 import Foundation
 
-/// One step the agent asks the executor to take. Targets are element ids from the element list,
-/// never raw coordinates: phase 2 has no path for a click that is not on a known element.
+/// The executor's own vocabulary, below the `Executing` seam (docs/SEAMS.md): what one
+/// `Candidate` becomes once code has built it. Not a seam: nothing outside the executor makes
+/// these except tests. Targets are element ids from the `Observation`, never raw coordinates.
 public enum AgentAction: Codable, Sendable, Equatable {
     case click(elementId: String, button: MouseButton = .left)
     /// Type text. With an element id, the element is clicked first to focus it.
@@ -13,6 +14,9 @@ public enum AgentAction: Codable, Sendable, Equatable {
     case holdModifiers(Modifiers)
     case releaseModifiers(Modifiers)
     case scroll(lines: Int, elementId: String?)
+    /// A candidate the event layer does not run itself (open an app, a menu command, a URL). It
+    /// still passes the gate, then goes to the inner executor.
+    case delegate(Candidate)
 
     public var label: String {
         switch self {
@@ -22,6 +26,7 @@ public enum AgentAction: Codable, Sendable, Equatable {
         case .holdModifiers(let m): return "hold \(m.label)"
         case .releaseModifiers(let m): return "release \(m.label)"
         case .scroll(let n, let id): return "scroll \(n)" + (id.map { " at \($0)" } ?? "")
+        case .delegate(let c): return c.action.summary
         }
     }
 
@@ -29,37 +34,12 @@ public enum AgentAction: Codable, Sendable, Equatable {
         switch self {
         case .click(let id, _): return id
         case .type(_, let id), .scroll(_, let id): return id
+        case .delegate(let c): return c.targetElementId
         case .key, .holdModifiers, .releaseModifiers: return nil
         }
     }
 }
 
-/// The app in front, as the gate needs it.
-public struct FrontApp: Codable, Sendable, Equatable {
-    public var bundleId: String
-    public var name: String
-    public init(bundleId: String, name: String) { self.bundleId = bundleId; self.name = name }
-}
-
-/// The phase 2 stand-in for perception (phase 1, Jim): what the executor and gate can ask about
-/// the current screen. Phase 1's element list will conform to this.
-public protocol ElementLookup: Sendable {
-    /// The element with this id on the freshest snapshot, or nil if it is gone.
-    func element(id: String) async -> Element?
-    /// The element with keyboard focus, if any.
-    func focusedElement() async -> Element?
-    func frontApp() async -> FrontApp?
-}
-
-/// A fixed element list. Tests, and the stub until phase 1 lands.
-public struct StaticElementLookup: ElementLookup {
-    public var elements: [Element]
-    public var focusedId: String?
-    public var app: FrontApp?
-    public init(_ elements: [Element], focusedId: String? = nil, app: FrontApp? = nil) {
-        self.elements = elements; self.focusedId = focusedId; self.app = app
-    }
-    public func element(id: String) async -> Element? { elements.first { $0.id == id } }
-    public func focusedElement() async -> Element? { focusedId.flatMap { id in elements.first { $0.id == id } } }
-    public func frontApp() async -> FrontApp? { app }
+extension Observation {
+    public func element(id: String) -> Element? { elements.first { $0.id == id } }
 }

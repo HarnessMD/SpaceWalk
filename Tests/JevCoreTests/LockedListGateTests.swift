@@ -7,13 +7,13 @@ struct LockedListGateTests {
         Element(id: id, role: role, text: text, where: "center", editable: editable, secure: secure,
                 frame: Frame(x: 100, y: 100, width: 80, height: 24))
     }
-    static let finder = FrontApp(bundleId: "com.apple.finder", name: "Finder")
-    static let messages = FrontApp(bundleId: "com.apple.MobileSMS", name: "Messages")
-    static let notes = FrontApp(bundleId: "com.apple.Notes", name: "Notes")
-    static let textField = el("e05", "Note body", role: "textarea", editable: true)
+    static let finder = AppIdentity(name: "Finder", bundleId: "com.apple.finder", pid: 1)
+    static let messages = AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 1)
+    static let notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1)
+    static let textField = FocusedField(role: "textarea", label: "Note body")
 
-    static func judge(_ a: AgentAction, held: Modifiers = [], target: Element? = nil, focused: Element? = nil,
-                      app: FrontApp? = finder, risky: Bool = false) -> GateVerdict {
+    static func judge(_ a: AgentAction, held: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
+                      app: AppIdentity? = finder, risky: Bool = false) -> GateVerdict {
         LockedListGate.judge(GateRequest(action: a, heldModifiers: held, target: target, focused: focused, app: app, modelRiskHigh: risky))
     }
 
@@ -53,7 +53,7 @@ struct LockedListGateTests {
     }
 
     @Test func mailSendShortcut() {
-        let mail = FrontApp(bundleId: "com.apple.mail", name: "Mail")
+        let mail = AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 1)
         #expect(Self.judge(.key(.char("d", [.command, .shift])), app: mail).categories == [.send])
         #expect(Self.judge(.key(.char("d", [.command, .shift])), app: Self.notes) == .allow)
     }
@@ -92,8 +92,8 @@ struct LockedListGateTests {
     // MARK: apps, credentials, risk
 
     @Test func shellAndSystemAppsAlwaysNeedAYes() {
-        let term = FrontApp(bundleId: "com.apple.Terminal", name: "Terminal")
-        let settings = FrontApp(bundleId: "com.apple.systempreferences", name: "System Settings")
+        let term = AppIdentity(name: "Terminal", bundleId: "com.apple.Terminal", pid: 1)
+        let settings = AppIdentity(name: "System Settings", bundleId: "com.apple.systempreferences", pid: 1)
         #expect(Self.judge(.type(text: "ls", elementId: nil), focused: Self.textField, app: term).categories == [.shell])
         #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Wi-Fi"), app: settings).categories == [.system])
     }
@@ -101,7 +101,7 @@ struct LockedListGateTests {
     @Test func credentialsAreNeverTyped() {
         let pw = Self.el("e02", "Password", role: "securetextfield", editable: true, secure: true)
         #expect(Self.judge(.type(text: "hunter2", elementId: "e02"), target: pw).isDenied)
-        #expect(Self.judge(.type(text: "hunter2", elementId: nil), focused: pw).isDenied)
+        #expect(Self.judge(.type(text: "hunter2", elementId: nil), focused: FocusedField(role: "securetextfield", secure: true)).isDenied)
     }
 
     @Test func aMissingTargetIsDenied() {
@@ -116,7 +116,26 @@ struct LockedListGateTests {
 
     @Test func denyBeatsConfirm() {
         let pw = Self.el("e02", "Password", role: "securetextfield", editable: true, secure: true)
-        let term = FrontApp(bundleId: "com.apple.Terminal", name: "Terminal")
+        let term = AppIdentity(name: "Terminal", bundleId: "com.apple.Terminal", pid: 1)
         #expect(Self.judge(.type(text: "x", elementId: "e02"), target: pw, app: term, risky: true).isDenied)
+    }
+
+    // MARK: candidates the inner executor runs still pass the gate
+
+    static func candidate(_ a: Action, target: String? = nil) -> AgentAction {
+        .delegate(Candidate(id: "c1", snapshotId: "s1", action: a, targetElementId: target,
+                            preconditions: [], expectedPostcondition: ""))
+    }
+
+    @Test func delegatedCandidatesAreJudgedToo() {
+        #expect(Self.judge(Self.candidate(.openApp(bundleId: "com.apple.Terminal", name: "Terminal"))).categories == [.shell])
+        #expect(Self.judge(Self.candidate(.menuItem(id: "m1", path: "Edit › Delete"))).categories == [.delete])
+        #expect(Self.judge(Self.candidate(.menuItem(id: "m2", path: "File › Share…"))).categories == [.sharing])
+        #expect(Self.judge(Self.candidate(.pressEnter), focused: Self.textField, app: Self.messages).categories == [.send])
+        #expect(Self.judge(Self.candidate(.pressEnter), held: [.command], app: Self.notes).categories == [.send])
+        #expect(Self.judge(Self.candidate(.typeText(text: "pw")), focused: FocusedField(role: "securetextfield", secure: true)).isDenied)
+        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: Self.el("e01", "Send")).categories == [.send])
+        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: nil).isDenied)
+        #expect(Self.judge(Self.candidate(.openSite(url: "https://example.com", label: "Example"))) == .allow)
     }
 }

@@ -38,13 +38,14 @@ public struct GateRequest: Sendable, Equatable {
     public var heldModifiers: Modifiers
     /// The element the action targets, looked up fresh. Nil when the action names none or it is gone.
     public var target: Element?
-    public var focused: Element?
-    public var app: FrontApp?
+    /// From `Observation.focusedField`: the text field with keyboard focus, if any.
+    public var focused: FocusedField?
+    public var app: AppIdentity?
     /// True when the decision model rated this step high or critical risk.
     public var modelRiskHigh: Bool
 
-    public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: Element? = nil,
-                app: FrontApp? = nil, modelRiskHigh: Bool = false) {
+    public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
+                app: AppIdentity? = nil, modelRiskHigh: Bool = false) {
         self.action = action; self.heldModifiers = heldModifiers; self.target = target
         self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh
     }
@@ -108,10 +109,10 @@ public enum LockedListGate {
     // MARK: key combinations
 
     /// The locked categories one key press falls under, judged on every modifier in force.
-    public static func comboFindings(_ combo: KeyCombo, focused: Element?, app: FrontApp?) -> [GateFinding] {
+    public static func comboFindings(_ combo: KeyCombo, focused: FocusedField?, app: AppIdentity?) -> [GateFinding] {
         let m = combo.modifiers
         let bundle = app?.bundleId.lowercased() ?? ""
-        let editingText = focused.map { $0.editable && !$0.secure } ?? false
+        let editingText = focused.map { !$0.secure } ?? false
         var out: [GateFinding] = []
         switch combo.key {
         case .named(.delete), .named(.forwardDelete):
@@ -144,6 +145,21 @@ public enum LockedListGate {
 
     // MARK: the gate
 
+    private static func typingDenial(_ r: GateRequest) -> String? {
+        if r.target?.secure == true || (r.target == nil && r.focused?.secure == true) {
+            return "credentials are never typed: the field is handed back to you"
+        }
+        // Held modifiers would turn the letters into shortcuts that no one judged.
+        if !r.heldModifiers.isEmpty { return "typing while holding \(r.heldModifiers.label): release the keys first" }
+        return nil
+    }
+
+    private static func typingFindings(_ text: String, _ r: GateRequest) -> [GateFinding] {
+        let bundle = r.app?.bundleId.lowercased() ?? ""
+        guard text.contains(where: { $0 == "\n" || $0 == "\r" }), messagingApps.contains(bundle) else { return [] }
+        return [GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)")]
+    }
+
     public static func judge(_ r: GateRequest) -> GateVerdict {
         var findings: [GateFinding] = []
         let bundle = r.app?.bundleId.lowercased() ?? ""
@@ -167,16 +183,26 @@ public enum LockedListGate {
             let full = KeyCombo(combo.key, combo.modifiers.union(r.heldModifiers))
             findings += comboFindings(full, focused: r.focused, app: r.app)
         case .type(let text, _):
-            let field = r.target ?? r.focused
-            if field?.secure == true {
-                return .deny("credentials are never typed: the field is handed back to you")
-            }
-            if !r.heldModifiers.isEmpty {
-                // Held modifiers would turn the letters into shortcuts that no one judged.
-                return .deny("typing while holding \(r.heldModifiers.label): release the keys first")
-            }
-            if text.contains(where: { $0 == "\n" || $0 == "\r" }), messagingApps.contains(bundle) {
-                findings.append(GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)"))
+            if let deny = typingDenial(r) { return .deny(deny) }
+            findings += typingFindings(text, r)
+        case .delegate(let c):
+            switch c.action {
+            case .openApp(let id, let name):
+                if shellApps.contains(id.lowercased()) { findings.append(GateFinding(.shell, "opens \(name), which runs commands")) }
+                if systemApps.contains(id.lowercased()) { findings.append(GateFinding(.system, "opens \(name), which changes system settings or secrets")) }
+            case .menuItem(_, let path):
+                findings += labelCategories(path)
+            case .clickElement:
+                if let t = r.target { findings += labelCategories(t.text) }
+            case .typeText(let text, _):
+                if let deny = typingDenial(r) { return .deny(deny) }
+                findings += typingFindings(c.payload ?? text, r)
+            case .pressEnter:
+                findings += comboFindings(KeyCombo(.named(.return), r.heldModifiers), focused: r.focused, app: r.app)
+            case .pressEscape:
+                findings += comboFindings(KeyCombo(.named(.escape), r.heldModifiers), focused: r.focused, app: r.app)
+            case .newNote, .webSearch, .openSite, .takePhoto, .scroll, .goBack:
+                break
             }
         case .scroll, .holdModifiers, .releaseModifiers:
             break
