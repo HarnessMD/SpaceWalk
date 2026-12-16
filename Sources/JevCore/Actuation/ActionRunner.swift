@@ -220,9 +220,7 @@ public actor ActionRunner {
         let target = step.action.elementId.flatMap { observation.element(id: $0) }
 
         // 1. The safety decision, on the fresh screen.
-        let verdict = LockedListGate.judge(GateRequest(action: step.action, heldModifiers: held, target: target,
-                                                       focused: observation.focusedField, app: observation.app,
-                                                       modelRiskHigh: step.modelRiskHigh))
+        let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
         note(.gate(action: label, verdict: verdict))
         var fresh = observation
         switch verdict {
@@ -247,6 +245,16 @@ public actor ActionRunner {
                     return epoch == started ? .refused("element \(id) changed while waiting for your answer")
                                             : .cancelled("you took over before it ran")
                 }
+            }
+            // The Yes answered one request. Judge again on the fresh screen: anything the
+            // person did not see on the card (another app, a new reason) is not approved.
+            let approved = Set(findings.map(\.category))
+            switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh)) {
+            case .deny(let why): return .refused(why)
+            case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
+                return epoch == started ? .refused("the screen changed while waiting for your answer")
+                                        : .cancelled("you took over before it ran")
+            default: break
             }
         case .allow: break
         }
@@ -285,6 +293,26 @@ public actor ActionRunner {
         onEvent(.pointerBorrow(nil))
         if case .outcome(let o) = result { return o }
         return .failed("the click could not be sent")
+    }
+
+    /// Everything the gate needs, from one observation. The default button, the focused control
+    /// and recognised text are not on `Observation` yet, so they stay nil and the gate asks.
+    static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
+        GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
+                    modelRiskHigh: step.modelRiskHigh, dialogText: dialogText(around: target, in: o), pageHost: o.pageHost)
+    }
+
+    /// The text around a button, for the OK/Continue/Yes rule: the other elements in the
+    /// target's named container, or with none, every static text and heading on screen.
+    static func dialogText(around target: Element?, in o: Observation) -> String? {
+        guard let target else { return nil }
+        let near = o.elements.filter { e in
+            guard e.id != target.id else { return false }
+            if let c = target.container { return e.container == c }
+            return ["text", "statictext", "heading"].contains(e.role.lowercased())
+        }
+        let text = near.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+        return text.isEmpty ? nil : text
     }
 
     /// Asks once and waits for the first answer or the deadline, whichever comes first. A later
@@ -425,9 +453,10 @@ public struct GatedExecutor: Executing {
     public let runner: ActionRunner
     public init(runner: ActionRunner) { self.runner = runner }
 
+    /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
+    /// model, so it does not raise the step: the locked list judges what is clicked.
     public static func steps(for c: Candidate) -> [ActionRunner.Step] {
-        let risky = c.tier == .gated
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: risky, origin: c) }
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]

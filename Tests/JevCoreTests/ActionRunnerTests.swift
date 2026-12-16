@@ -244,6 +244,37 @@ struct ActionRunnerTests {
         #expect(await sink.events.isEmpty)
     }
 
+    @Test func aYesIsNotAppliedAfterTheScreenChanged() async {
+        // Kevin on #6, item 7: the request is rebuilt from a fresh observe after the answer.
+        // Same element, same label, but the front app is now a terminal: a reason the card never showed.
+        let before = Self.screen([Self.el("e03", "Delete")])
+        let after = Self.screen([Self.el("e03", "Delete")], app: AppIdentity(name: "Terminal", bundleId: "com.apple.Terminal", pid: 4))
+        let sink = RecordingEventSink()
+        let confirmer = ScriptedConfirmer(.yes)
+        let r = Self.runner(sink, confirmer: confirmer, perception: ScreenFake(before, afterInvalidate: after))
+        await r.enqueue([.init(.click(elementId: "e03"))])
+        #expect(await r.run().map(\.1) == [.refused("the screen changed while waiting for your answer")])
+        #expect(await confirmer.asked.count == 1)
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func aYesForTheSameReasonsStillRuns() async {
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes))
+        await r.enqueue([.init(.click(elementId: "e03"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e03", at: ScreenPoint(x: 140, y: 110))])
+    }
+
+    @Test func okInADialogAboutDeletingAsks() async {
+        let dialog = Self.screen([Self.el("e01", "Delete 3 messages?", role: "text"), Self.el("e02", "OK"), Self.el("e03", "Cancel")])
+        let confirmer = ScriptedConfirmer(.no)
+        let r = Self.runner(RecordingEventSink(), confirmer: confirmer, perception: ScreenFake(dialog))
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.declined(.no)])
+        #expect(await confirmer.asked.first?.category == .delete)
+    }
+
     // MARK: the Confirmer seam (Kevin's decision on #14)
 
     @Test func theRequestCarriesTheLockedListNotModelText() async {
@@ -481,6 +512,11 @@ struct GatedExecutorTests {
         _ = await Self.exec(RecordingEventSink(), inner: term).execute(Self.cand(.openApp(bundleId: "com.apple.Terminal", name: "Terminal")),
                                                                        observation: ActionRunnerTests.notesScreen)
         #expect(await term.ran.isEmpty, "opening a terminal needs a Yes")
+    }
+
+    @Test func aPlainClickCandidateNeedsNoYes() async {
+        // Candidate.tier is .gated for every click by kind; that is not a model rating.
+        #expect(GatedExecutor.steps(for: Self.cand(.clickElement(elementId: "e02"), target: "e02")).allSatisfy { !$0.modelRiskHigh })
     }
 
     @Test func afterATakeoverTheExecutorRefusesUntilResume() async {
