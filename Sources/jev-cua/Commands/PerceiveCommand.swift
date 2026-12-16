@@ -22,6 +22,7 @@ enum PerceiveCommand {
             print("recorded \(name)")
             return
         }
+        if let hidden = args.string("check-hidden") { return try await checkHidden(hidden, seen: args.string("check-seen"), seconds: args.int("seconds", default: 6)) }
         guard app == nil else { throw UsageError("--app goes with --record; the live list is always the front app") }
         let reader = pixels ? ScreenReader() : nil
         let perception = MacPerception(screen: reader)
@@ -43,6 +44,47 @@ enum PerceiveCommand {
         let stats = reader.capture.stats, held = reader.capture.ring.byteCount
         await reader.capture.stop()
         print("# frames kept \(stats.kept), dropped \(stats.dropped), held at the end \(held / 1_048_576) MB")
+    }
+
+    /// Live check of the blackout rules, for a test Mac: `hidden` is a word that only a private window
+    /// shows. It must be on screen when nothing is blacked out (or the check means nothing), in no
+    /// frame that is kept otherwise, and in no element. `seen` must be in a kept frame.
+    static func checkHidden(_ hidden: String, seen: String?, seconds: Int) async throws {
+        func words(_ blackout: Blackout) async throws -> (text: String, stats: ScreenCapture.Counts) {
+            let capture = ScreenCapture(blackout: blackout, framesPerSecond: 2)
+            try await capture.start()
+            var text = "", last: TimeInterval = 0
+            for _ in 0..<(seconds * 4) {
+                try await Task.sleep(for: .milliseconds(250))
+                for f in capture.ring.all where f.takenAt > last {
+                    last = f.takenAt
+                    text += " " + (try TextReader.read(f.image, display: f.display, region: f.display, accurate: true)).map(\.text).joined(separator: " ")
+                }
+            }
+            let stats = capture.stats
+            await capture.stop()
+            return (text.lowercased(), stats)
+        }
+        let control = try await words(Blackout(apps: [], titleTerms: [])), kept = try await words(Blackout())
+        let o = await MacPerception().observe()
+        var read: [String] = []
+        for e in o.elements + o.offscreen + o.withheld { read.append(e.text) }
+        for m in o.menus { read.append(m.path) }
+        if let host = o.pageHost { read.append(host) }
+        let everything = read.joined(separator: " ").lowercased()
+        func has(_ text: String, _ word: String?) -> Bool { word.map { text.contains($0.lowercased()) } ?? true }
+        print("CHECK front \(o.app.name): \(o.elements.count) elements, \(o.menus.count) menu items; frames kept \(kept.stats.kept), dropped \(kept.stats.dropped)")
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            print("CHECK \(ok ? "pass" : "FAIL")  \(name)")
+            if !ok { failed = true }
+        }
+        check("control: the private word is on screen", has(control.text, hidden))
+        check("no kept frame shows it", !has(kept.text, hidden))
+        check("the ordinary word is in a kept frame", kept.stats.kept > 0 && has(kept.text, seen))
+        check("nothing was read from the window in front", o.elements.isEmpty && o.menus.isEmpty && o.pageHost == nil)
+        check("no element holds the private word", !has(everything, hidden))
+        if failed { throw UsageError("blackout check failed") }
     }
 
     static func fixtures(_ directory: URL, accurate: Bool?, verbose: Bool) throws {

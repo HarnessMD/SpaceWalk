@@ -55,7 +55,9 @@ public actor MacPerception: Perceiving, ElementResolving {
         // The window that is checked is the window that is walked, even if the focus moves in between.
         let window = app.pid > 0 ? AX.focusedWindow(AX.app(app.pid)) : nil
         let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
-        if blackout.covers(bundleId: app.bundleId, title: title) {
+        // Only a browser's private window needs the window list: its own title may not give it away.
+        let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
+        if blackout.covers(app: app, title: title, listed: listed, english: Browser.isEnglish(app.bundleId)) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
             cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil

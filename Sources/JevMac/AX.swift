@@ -298,6 +298,14 @@ public enum Browser {
     static let bundleIds = Config.browserBundleIds
     static func isBrowser(_ bundleId: String) -> Bool { bundleIds.contains(bundleId) }
 
+    /// Whether the browser's own words on screen are English: the Mac's first language, and the app's if
+    /// the user chose another for it. A browser that brings its own language whatever the Mac's is
+    /// (a Firefox download can) is not noticed.
+    static func isEnglish(_ bundleId: String) -> Bool {
+        let app = (CFPreferencesCopyAppValue("AppleLanguages" as CFString, bundleId as CFString) as? [String])?.first
+        return [app, Locale.preferredLanguages.first].compactMap { $0 }.allSatisfy { $0 == "en" || $0.hasPrefix("en-") }
+    }
+
     /// Chrome's profile picker ("Who's using Chrome?") is its key window while it is open: new-tab
     /// and close-tab then do nothing anywhere, while AX still reports the browser window as focused
     /// (the sessions Chrome case, 2026-09-22 and 2026-09-28). Found by its title, read locally.
