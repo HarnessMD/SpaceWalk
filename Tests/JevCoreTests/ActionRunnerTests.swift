@@ -33,8 +33,10 @@ struct ActionRunnerTests {
     static let lookup = StaticElementLookup([body, el("e02", "Bold"), el("e03", "Delete")], focusedId: "e01", app: notes)
 
     static func runner(_ sink: RecordingEventSink, confirmer: any Confirmer = DenyingConfirmer(), cursor: RecordingCursorDisplay? = nil,
-                       lookup: any ElementLookup = lookup, pointer: Bool = true, clock: TestClock = TestClock()) -> ActionRunner {
-        ActionRunner(sink: sink, elements: lookup, confirmer: confirmer, cursor: cursor, allowPointer: pointer, now: { clock.now() })
+                       lookup: any ElementLookup = lookup, pointer: Bool = true, clock: TestClock = TestClock(),
+                       sleep: @escaping @Sendable (Int) async -> Void = { _ in }) -> ActionRunner {
+        ActionRunner(sink: sink, elements: lookup, confirmer: confirmer, cursor: cursor, allowPointer: pointer,
+                     now: { clock.now() }, sleep: sleep)
     }
     static let userMove = InputObservation(.mouseMove)
     static let esc = InputObservation(.keyDown, key: .named(.escape))
@@ -227,9 +229,80 @@ struct ActionRunnerTests {
         let p = ScreenPoint(x: 140, y: 110)
         #expect(await on.events == [.mouseMove(to: p), .mouseDown(.left, at: p), .mouseUp(.left, at: p)])
         let notes = await r2.notes
-        let warn = notes.firstIndex { if case .willMovePointer = $0 { return true }; return false }
+        let warn = notes.firstIndex { if case .borrowingPointer = $0 { return true }; return false }
         let post = notes.firstIndex { if case .posted = $0 { return true }; return false }
         #expect(warn != nil && post != nil && warn! < post!)
+        #expect(notes.last == .borrowEnded)
+    }
+
+    // MARK: motion timing (MOTION.md; Pam, SWL-21)
+
+    actor Waits { var ms: [Int] = []; func add(_ n: Int) { ms.append(n) } }
+
+    @Test func theBorrowNoticeComesAtLeastASecondBeforeTheClick() async {
+        let waits = Waits()
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, sleep: { await waits.add($0) })
+        await sink.onBeforePost { _ in #expect(await waits.ms.reduce(0, +) >= 1000) }
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        if case .borrowingPointer(let app, let why, let ms)? = await r.notes.first(where: { if case .borrowingPointer = $0 { return true }; return false }) {
+            #expect(app == "Notes" && why == "click e02" && ms >= 1000)
+        } else { Issue.record("no borrowing notice") }
+    }
+
+    @Test func theCursorTravelsAndRestsBeforeActing() async {
+        let waits = Waits()
+        let cursor = RecordingCursorDisplay()
+        let r = Self.runner(RecordingEventSink(), cursor: cursor, sleep: { await waits.add($0) })
+        // e01 sits at x 0..80, e02 at x 100..180: 100 pt apart on a 1440 pt screen.
+        await r.enqueue([.init(.scroll(lines: 1, elementId: "e01")), .init(.scroll(lines: 1, elementId: "e02"))])
+        _ = await r.run()
+        let travel = Int((600.0 * 100 / 1440).rounded())
+        #expect(await waits.ms == [250, travel + 250])
+        #expect(await cursor.states.contains(AgentCursorState(.acting, at: ScreenPoint(x: 140, y: 110), travelMs: travel)))
+    }
+
+    @Test func keysDoNotWaitAndShowTheRingAtOnce() async {
+        let waits = Waits()
+        let cursor = RecordingCursorDisplay()
+        let r = Self.runner(RecordingEventSink(), cursor: cursor, sleep: { await waits.add($0) })
+        await r.enqueue([.init(.key(.named(.tab))), .init(.type(text: "milk", elementId: nil))])
+        _ = await r.run()
+        #expect(await waits.ms.isEmpty)
+        #expect(await cursor.states.first == AgentCursorState(.acting, at: ScreenPoint(x: 40, y: 110), travelMs: 0))
+    }
+
+    @Test func movingTheMouseWhileBorrowingCancels() async {
+        let sink = RecordingEventSink()
+        let holder = Holder()
+        let r = Self.runner(sink, sleep: { _ in await holder.runner?.observe(Self.userMove) })
+        await holder.set(r)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
+        #expect(await sink.events.isEmpty)
+        #expect(await r.notes.last == .borrowEnded)
+        #expect(await r.state == .paused)
+    }
+    actor Holder { var runner: ActionRunner?; func set(_ r: ActionRunner) { runner = r } }
+
+    @Test func theRipplePlaysOnlyAfterTheClickIsPosted() async {
+        let cursor = RecordingCursorDisplay()
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, cursor: cursor)
+        await sink.onBeforePost { e in
+            if case .mouseUp = e { #expect(await !cursor.states.contains { $0.phase == .clicked }) }
+        }
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(await cursor.states.contains(AgentCursorState(.clicked, at: ScreenPoint(x: 140, y: 110))))
+    }
+
+    @Test func travelScalesWithDistance() {
+        let t = ActionRunner.Timing()
+        #expect(t.travelMs(from: nil, to: ScreenPoint(x: 0, y: 0)) == 0)
+        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 1440, y: 0)) == 600)
+        #expect(t.travelMs(from: ScreenPoint(x: 0, y: 0), to: ScreenPoint(x: 720, y: 0)) == 300)
     }
 
     @Test func keysAndTypingInTheFocusedFieldDoNotNeedThePointer() async {

@@ -30,6 +30,8 @@ public enum AgentAction: Codable, Sendable, Equatable {
         }
     }
 
+    public var isScroll: Bool { if case .scroll = self { return true }; return false }
+
     public var elementId: String? {
         switch self {
         case .click(let id, _): return id

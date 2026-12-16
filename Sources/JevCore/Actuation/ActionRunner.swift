@@ -100,8 +100,11 @@ public actor ActionRunner {
         case gate(action: String, verdict: GateVerdict)
         case asked(action: String, categories: [LockedCategory])
         case answered(action: String, answer: ConfirmationAnswer)
-        /// Sent before the agent moves the user's real pointer: which app, why and about how long.
-        case willMovePointer(app: String, why: String, aboutMs: Int)
+        /// Sent at least `Timing.borrowNoticeMs` before the agent moves the user's real pointer:
+        /// which app, why and about how long. The UI shows the borrowing banner.
+        case borrowingPointer(app: String, why: String, expectedMs: Int)
+        /// The pointer is the user's again (the action finished, failed or was cancelled).
+        case borrowEnded
         case posted(action: String, events: Int)
         case tookOver(dropped: Int)
         case stopped(dropped: Int)
@@ -113,6 +116,9 @@ public actor ActionRunner {
     private let confirmer: any Confirmer
     private let cursor: (any AgentCursorDisplay)?
     private let now: @Sendable () -> Double
+    private let sleep: @Sendable (Int) async -> Void
+    private let onNote: (@Sendable (Note) -> Void)?
+    public let timing: Timing
     /// Whether a click may move the user's real pointer. Off by default: the 06 spec makes this
     /// "Drive" mode opt-in, and the human has not said otherwise for the new plan.
     public let allowPointer: Bool
@@ -128,10 +134,35 @@ public actor ActionRunner {
 
     public init(sink: any EventSink, elements: any ElementLookup, confirmer: any Confirmer = DenyingConfirmer(),
                 cursor: (any AgentCursorDisplay)? = nil, allowPointer: Bool = false, killSwitch: KillSwitch = KillSwitch(),
-                now: @escaping @Sendable () -> Double = { Mono.now() }) {
+                timing: Timing = Timing(), onNote: (@Sendable (Note) -> Void)? = nil,
+                now: @escaping @Sendable () -> Double = { Mono.now() },
+                sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
         self.sink = sink; self.elements = elements; self.confirmer = confirmer; self.cursor = cursor
         self.allowPointer = allowPointer; self.killSwitch = killSwitch; self.now = now
+        self.timing = timing; self.onNote = onNote; self.sleep = sleep
     }
+
+    /// The UI's motion numbers (Darrell's MOTION.md, Pam's review), which the runner keeps by
+    /// waiting. All are design numbers and can be tuned.
+    public struct Timing: Sendable, Equatable {
+        /// Agent cursor travel time for one screen width, scaled by the distance.
+        public var travelMsPerScreenWidth = 600
+        /// The cursor rests on the target ring at least this long before the action.
+        public var restMs = 250
+        /// The borrowing notice comes at least this long before a real-pointer event.
+        public var borrowNoticeMs = 1000
+        public var screenWidth = 1440.0
+        public init() {}
+        public static let none: Timing = { var t = Timing(); t.travelMsPerScreenWidth = 0; t.restMs = 0; t.borrowNoticeMs = 0; return t }()
+
+        public func travelMs(from a: ScreenPoint?, to b: ScreenPoint) -> Int {
+            guard let a, screenWidth > 0 else { return 0 }
+            let d = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
+            return Int((Double(travelMsPerScreenWidth) * min(d / screenWidth, 2)).rounded())
+        }
+    }
+
+    private func note(_ n: Note) { notes.append(n); onNote?(n) }
 
     // MARK: queue
 
@@ -170,13 +201,13 @@ public actor ActionRunner {
         // 1. The safety decision.
         let verdict = LockedListGate.judge(GateRequest(action: step.action, heldModifiers: held, target: target,
                                                        focused: focused, app: app, modelRiskHigh: step.modelRiskHigh))
-        notes.append(.gate(action: label, verdict: verdict))
+        note(.gate(action: label, verdict: verdict))
         switch verdict {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
-            notes.append(.asked(action: label, categories: findings.map(\.category)))
+            note(.asked(action: label, categories: findings.map(\.category)))
             let answer = await confirmer.confirm(ConfirmationRequest(action: label, findings: findings, app: app?.name))
-            notes.append(.answered(action: label, answer: answer))
+            note(.answered(action: label, answer: answer))
             guard answer == .yes else { return .declined(answer) }
         case .allow: break
         }
@@ -206,26 +237,50 @@ public actor ActionRunner {
         }
         if plan.movesPointer {
             guard allowPointer else { return .refused("moving your pointer is off; turn on Drive mode to allow clicks") }
-            notes.append(.willMovePointer(app: app?.name ?? "the front app", why: label, aboutMs: 100 * plan.groups.count))
         }
-        if let p = plan.point { lastPoint = p }
-        await cursor?.show(AgentCursorState(.acting, at: plan.point ?? lastPoint))
+        let outcome = await act(plan, label: label, app: app, started: started, waitForCursor: plan.movesPointer || step.action.isScroll)
+        if plan.movesPointer { note(.borrowEnded) }
+        return outcome
+    }
+
+    /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
+    private func act(_ plan: EventPlanner.Plan, label: String, app: FrontApp?, started: Int, waitForCursor: Bool) async -> Outcome {
+        // The cursor travels and rests on the target before the action. A step that does not
+        // wait (keys, typing into the focused field) shows the ring at the target at once.
+        let to = plan.point ?? lastPoint
+        let travel = waitForCursor ? (to.map { timing.travelMs(from: lastPoint, to: $0) } ?? 0) : 0
+        var waitMs = waitForCursor ? travel + timing.restMs : 0
+        if plan.movesPointer {
+            waitMs = max(waitMs, timing.borrowNoticeMs)
+            note(.borrowingPointer(app: app?.name ?? "the front app", why: label, expectedMs: waitMs + 100 * plan.groups.count))
+        }
+        if let to { lastPoint = to }
+        await cursor?.show(AgentCursorState(.acting, at: to, travelMs: travel))
+        if waitMs > 0 {
+            await sleep(waitMs)
+            // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
+            guard epoch == started else { return .cancelled("you took over before it ran") }
+        }
 
         // 3. The events, a whole group at a time, checking for a takeover before each group.
         var posted = 0
         for group in plan.groups {
             guard epoch == started else {
-                if posted > 0 { notes.append(.posted(action: label, events: posted)) }
+                if posted > 0 { note(.posted(action: label, events: posted)) }
                 return .cancelled("you took over during the action")
             }
             for event in group {
                 do { try await sink.post(event); posted += 1 } catch {
-                    notes.append(.posted(action: label, events: posted))
+                    note(.posted(action: label, events: posted))
                     return .failed("could not send input: \(error)")
                 }
             }
         }
-        notes.append(.posted(action: label, events: posted))
+        note(.posted(action: label, events: posted))
+        // The click ripple plays only once the click has been posted.
+        if plan.groups.joined().contains(where: { if case .mouseDown = $0 { return true }; return false }) {
+            await cursor?.show(AgentCursorState(.clicked, at: to))
+        }
         return .done
     }
 
@@ -243,7 +298,7 @@ public actor ActionRunner {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
         state = .paused
-        notes.append(.tookOver(dropped: dropped))
+        note(.tookOver(dropped: dropped))
         await cursor?.show(AgentCursorState(.paused, at: lastPoint))
     }
 
@@ -251,7 +306,7 @@ public actor ActionRunner {
     public func stop() async {
         let dropped = cancelAll()
         state = .stopped
-        notes.append(.stopped(dropped: dropped))
+        note(.stopped(dropped: dropped))
         await cursor?.show(.hidden)
     }
 
@@ -259,7 +314,7 @@ public actor ActionRunner {
     public func resume() async {
         guard state == .paused || state == .stopped else { return }
         state = .ready
-        notes.append(.resumed)
+        note(.resumed)
         await cursor?.show(AgentCursorState(.idle, at: lastPoint))
     }
 
