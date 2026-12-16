@@ -69,10 +69,49 @@ struct ElementMergeTests {
         #expect(other.map(\.id) == ["e06"], "ids are not reused in another window")
     }
 
-    @Test func twinsKeepTheirOwnIds() {
+    @Test func closeTwinsGetNewIds() {
         var t = ElementTracker()
-        _ = t.assignIds([Self.control("Edit", 200, 200), Self.control("Edit", 200, 208)], window: "w")
-        let again = t.assignIds([Self.control("Edit", 200, 208)], window: "w")
-        #expect(again.map(\.id) == ["e02"])
+        let first = [Self.control("Edit", 200, 200), Self.control("Edit", 200, 208)]
+        #expect(t.assignIds(first, window: "w").map(\.id) == ["e01", "e02"])
+        #expect(t.assignIds(first, window: "w").map(\.id) == ["e01", "e02"], "the same screen read again")
+        #expect(t.assignIds([Self.control("Edit", 200, 208)], window: "w").map(\.id) == ["e03"], "either one could have gone")
+    }
+
+    /// Rows of a name and a "Delete" button, `pitch` points apart, starting at row `first`.
+    static func rows(_ first: Int, pitch: Double, named: Bool = true) -> [Element] {
+        (0..<3).flatMap { i -> [Element] in
+            let y = 200 + Double(i) * pitch
+            let delete = control("Delete", 400, y, 60, 10)
+            return named ? [control("File \(first + i)", role: "row", 200, y, 150, 10), delete] : [delete]
+        }
+    }
+
+    @Test(arguments: [10.0, 12, 24, 40]) func anIdNeverMovesToTheNextRow(pitch: Double) {
+        var t = ElementTracker()
+        let before = t.assignIds(Self.rows(1, pitch: pitch), window: "w")
+        let after = t.assignIds(Self.rows(2, pitch: pitch), window: "w")     // scrolled by one row
+        #expect(Set(before.map(\.id)).isDisjoint(with: after.filter { $0.text == "Delete" }.map(\.id)))
+    }
+
+    @Test func repeatedLabelsKeepTheirIdsWhenTheirRowsStay() {
+        var t = ElementTracker()
+        let before = t.assignIds(Self.rows(1, pitch: 40), window: "w")
+        let after = t.assignIds(Self.rows(1, pitch: 40) + [Self.control("New", 200, 600)], window: "w")
+        #expect(after.prefix(6).map(\.id) == before.map(\.id))
+    }
+
+    @Test func repeatedLabelsWithNothingBesideThemGetNewIds() {
+        var t = ElementTracker()
+        let before = t.assignIds(Self.rows(1, pitch: 40, named: false), window: "w")
+        let after = t.assignIds(Self.rows(1, pitch: 40, named: false) + [Self.control("New", 200, 600)], window: "w")
+        #expect(Set(before.map(\.id)).isDisjoint(with: after.map(\.id)))
+    }
+
+    @Test func aDifferentSizeOrContainerIsADifferentElement() {
+        var t = ElementTracker()
+        var inbox = Self.control("Open", 200, 200); inbox.container = "Inbox"
+        _ = t.assignIds([inbox, Self.control("Save", 400, 200, 100, 24)], window: "w")
+        var archive = inbox; archive.container = "Archive"
+        #expect(t.assignIds([archive, Self.control("Save", 390, 200, 130, 24)], window: "w").map(\.id) == ["e03", "e04"])
     }
 }
