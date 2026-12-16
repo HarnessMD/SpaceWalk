@@ -43,6 +43,16 @@ struct LocalModelStartupTests {
         #expect(state.startupDetail().contains("hosted model in Settings"))
     }
 
+    @Test func setupAndDiskFailureUseTheSelectedModel() {
+        for (model, size) in [(Decision2Model.eos, "1.4 GB"), (.kai, "1.1 GB")] {
+            let setup = LocalModelPreparationState.notInstalled.startupDetail(model: model)
+            let disk = LocalModelPreparationState.failed.startupDetail(model: model, error: POSIXError(.ENOSPC))
+            #expect(setup.contains(size))
+            #expect(disk.contains(size))
+            #expect(disk.contains("extra space"))
+        }
+    }
+
     @Test func setupDisclosesDownloadAndBothInputRoutes() {
         let setup = LocalModelPreparationState.notInstalled.startupDetail()
         #expect(setup.contains("once") && setup.contains("1.4 GB") && setup.contains("free"))

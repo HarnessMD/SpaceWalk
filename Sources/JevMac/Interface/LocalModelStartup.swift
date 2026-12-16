@@ -2,6 +2,16 @@ import Foundation
 import JevCore
 import SwiftUI
 
+private extension Decision2Model {
+    /// Snapshot estimates from Decision2ModelStore. The compiled cache is separate.
+    var downloadSize: String {
+        switch self {
+        case .eos: "1.4 GB"
+        case .kai: "1.1 GB"
+        }
+    }
+}
+
 extension LocalModelPreparationState {
     /// The host must check this at the global push-to-talk shortcut too.
     public var allowsLocalPushToTalk: Bool { self == .ready }
@@ -28,13 +38,12 @@ extension LocalModelPreparationState {
         return Task.isCancelled ? nil : startupTitle
     }
 
-    func startupDetail(error: (any Error)? = nil) -> String {
+    func startupDetail(model: Decision2Model = .eos, error: (any Error)? = nil) -> String {
         switch self {
         case .notInstalled:
-            // Default Eos snapshot size from Decision2ModelStore.swift.
-            return "Set up downloads the model once (about 1.4 GB). It runs for free on this Mac."
+            return "Set up downloads the model once (about \(model.downloadSize)). It runs for free on this Mac."
         case .failed:
-            return Self.failureReason(error) + " Try again, or choose a hosted model in Settings."
+            return Self.failureReason(error, model: model) + " Try again, or choose a hosted model in Settings."
         case .compilingModel, .loading, .warmingUp:
             return "First setup can take a few minutes. When ready, type a command or hold ⌃Space to talk."
         case .ready: return ""
@@ -42,11 +51,11 @@ extension LocalModelPreparationState {
     }
 
     // Only fixed, user-facing sentences may leave this function.
-    private static func failureReason(_ error: (any Error)?) -> String {
+    private static func failureReason(_ error: (any Error)?, model: Decision2Model) -> String {
         let cocoa = error as? CocoaError
         let posix = (error as? POSIXError) ?? (cocoa?.underlying as? POSIXError)
         if cocoa?.code == .fileWriteOutOfSpace || posix?.code == .ENOSPC {
-            return "There isn’t enough disk space."
+            return "Free up disk space. The download needs about \(model.downloadSize) and setup needs extra space."
         }
         if posix?.code == .ENOMEM {
             return "There isn’t enough free memory."
@@ -66,11 +75,12 @@ public struct LocalModelStartup<Content: View>: View {
     @State private var announcedStartup = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    public init(state: LocalModelPreparationState, error: (any Error)? = nil,
+    public init(state: LocalModelPreparationState, model: Decision2Model = .eos,
+                error: (any Error)? = nil,
                 setup: @escaping () -> Void,
                 retry: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.state = state
-        self.detail = state.startupDetail(error: error)
+        self.detail = state.startupDetail(model: model, error: error)
         self.setup = setup
         self.retry = retry
         self.content = content
