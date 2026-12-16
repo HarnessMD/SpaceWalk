@@ -23,6 +23,8 @@ public final class CardConfirmer: ConfirmationCommands {
     @ObservationIgnored public var onStopAll: @MainActor () -> Void = {}
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ConfirmationAnswer, Never>] = [:]
     @ObservationIgnored private let timeoutMs: Int
+    /// Set by `retire`: the window is gone, so every later question is No at once.
+    @ObservationIgnored private var retired = false
 
     /// - Parameter timeoutMs: the runner's `Timing.confirmTimeoutMs`, so both deadlines match.
     public init(timeoutMs: Int) { self.timeoutMs = timeoutMs }
@@ -38,6 +40,7 @@ public final class CardConfirmer: ConfirmationCommands {
     }
 
     func ask(_ r: ConfirmationRequest) async -> ConfirmationAnswer {
+        if retired { return .no }   // no window to show it in: never wait invisibly
         if let old = card { resolve(id: old.id, decision: .no) }   // never two at once
         let id = r.id
         card = ConfirmationCardModel(request: r, commands: self, timeoutMs: timeoutMs)
@@ -62,8 +65,10 @@ public final class CardConfirmer: ConfirmationCommands {
 
     public func stopAll() { onStopAll() }
 
-    /// Teardown: every open question is answered No and the card goes.
-    public func dismissAll() {
+    /// Teardown, for good: every open question is answered No, the card goes, and any later
+    /// question is No without waiting.
+    public func retire() {
+        retired = true
         for id in Array(waiting.keys) { resolve(id: id, decision: .no) }
         card = nil
     }

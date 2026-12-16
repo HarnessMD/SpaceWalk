@@ -47,4 +47,13 @@ struct CardPlacementTests {
         let l = CardPlacement.layout(cardHeight: 200, width: 470, anchor: off, visible: Self.screen)
         #expect(Self.apart(l))
     }
+
+    /// Darrell: a 260 pt panel on a 360 pt frame leaves 92 pt. The card takes exactly that and
+    /// scrolls, rather than a 120 pt minimum that would cover the panel by 20 pt.
+    @Test func aShortScreenCapsTheCardToTheRoomLeft() {
+        let short = CGRect(x: 0, y: 0, width: 1280, height: 360)
+        let l = CardPlacement.layout(cardHeight: 300, width: 470, anchor: Self.centred, visible: short)
+        #expect(l.card.height == 92 && l.scrolls)
+        #expect(!l.card.intersects(l.anchor) && short.contains(l.card) && short.contains(l.anchor))
+    }
 }
