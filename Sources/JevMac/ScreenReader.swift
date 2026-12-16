@@ -14,8 +14,12 @@ public enum ScreenMerger {
         try? TextReader.read(image, display: display, region: walk.windowFrame ?? display, accurate: accurate ?? (walk.elements.count + walk.texts.count < sparse))
     }
 
-    public static func merge<Ref>(_ walk: AXWalker.Walk<Ref>, lines: [TextLine], display: Frame) -> [Element] {
-        ElementMerge.merge(walk.elements, withheld: walk.withheld, texts: walk.texts, lines: lines, window: walk.windowFrame ?? display)
+    public static func merge<Ref>(_ walk: AXWalker.Walk<Ref>, lines: [TextLine], display: Frame) -> ElementMerge.Merged {
+        // Without the whole window there may be a field nobody knows of, so recognised text is not used.
+        var merged = ElementMerge.merge(walk.elements, shields: walk.shields, texts: walk.texts, lines: walk.cutShort ? [] : lines, window: walk.windowFrame ?? display)
+        merged.withheld = walk.withheld + merged.withheld
+        for i in merged.withheld.indices { merged.withheld[i].id = String(format: "w%02d", i + 1) }
+        return merged
     }
 }
 
@@ -35,7 +39,7 @@ public struct ScreenReader: Sendable {
 
     /// The walk's elements merged with the text on screen, under ids that last from one snapshot to the
     /// next, and the live references under those same ids. Recognised text has no reference.
-    mutating func merge(_ walk: AXWalker.Result, window: String) -> (elements: [Element], refs: [String: AXUIElement], ocrMs: Double?) {
+    mutating func merge(_ walk: AXWalker.Result, window: String) -> (elements: [Element], withheld: [Element], refs: [String: AXUIElement], ocrMs: Double?) {
         // Over budget: let the frames go and work from accessibility alone.
         let over = MemoryBudget.footprint() > MemoryBudget.processBytes
         if over { capture.ring.removeAll() }
@@ -53,9 +57,9 @@ public struct ScreenReader: Sendable {
         }
         lastText = frame.flatMap { f in lines.map { (f.takenAt, walk.windowFrame, $0) } }
         let merged = ScreenMerger.merge(walk, lines: lines ?? [], display: display)
-        let elements = tracker.assignIds(merged, window: window)
+        let elements = tracker.assignIds(merged.elements, window: window)
         var refs = walk.refs.filter { $0.key.hasPrefix("o") }      // off-screen controls keep the walk's ids
-        for (before, after) in zip(merged, elements) { if let ref = walk.refs[before.id] { refs[after.id] = ref } }
-        return (elements, refs, lines == nil ? nil : (Mono.now() - t0) * 1000)
+        for (before, after) in zip(merged.elements, elements) { if let ref = walk.refs[before.id] { refs[after.id] = ref } }
+        return (elements, merged.withheld, refs, lines == nil ? nil : (Mono.now() - t0) * 1000)
     }
 }

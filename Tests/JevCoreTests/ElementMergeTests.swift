@@ -11,8 +11,8 @@ struct ElementMergeTests {
     static func line(_ text: String, confidence: Double = 1, _ x: Double, _ y: Double, _ w: Double = 60, _ h: Double = 14) -> TextLine {
         TextLine(text: text, confidence: confidence, frame: Frame(x: x, y: y, width: w, height: h))
     }
-    static func merge(_ c: [Element], withheld: [Element] = [], _ l: [TextLine], max: Int = 100) -> [Element] {
-        ElementMerge.merge(c, withheld: withheld, lines: l, window: window, maxElements: max)
+    static func merge(_ c: [Element], shields: [Frame] = [], _ l: [TextLine], max: Int = 100) -> [Element] {
+        ElementMerge.merge(c, shields: shields, lines: l, window: window, maxElements: max).elements
     }
 
     @Test func textOnAControlIsNotListedTwice() {
@@ -31,13 +31,13 @@ struct ElementMergeTests {
     @Test func privateAndWithheldTextStaysOut() {
         let password = Self.control("Password", role: "securetextfield", secure: true, editable: true, 200, 200, 200)
         let note = Self.control("", role: "textarea", editable: true, 200, 300, 200, 100)
-        let out = Self.merge([password, note], withheld: [Self.control("Send", 600, 600)],
+        let out = Self.merge([password, note], shields: [Self.control("Send", 600, 600).frame],
                              [Self.line("hunter2", 210, 205), Self.line("dear diary", 210, 320), Self.line("Send", 610, 605)])
         #expect(out.map(\.text) == ["Password", ""], "no field content, and no denied control under another name")
     }
 
     @Test func exactTextFromAccessibilityBeatsRecognisedText() {
-        let out = ElementMerge.merge([], withheld: [], texts: [Self.line("Olive oil", 200, 200)], lines: [Self.line("0live oll", 201, 201), Self.line("Bread", 200, 260)], window: Self.window)
+        let out = ElementMerge.merge([], shields: [], texts: [Self.line("Olive oil", 200, 200)], lines: [Self.line("0live oll", 201, 201), Self.line("Bread", 200, 260)], window: Self.window).elements
         #expect(out.map(\.text) == ["Olive oil", "Bread"])
         #expect(out.map(\.fromPixels) == [nil, true])
     }
@@ -113,5 +113,36 @@ struct ElementMergeTests {
         _ = t.assignIds([inbox, Self.control("Save", 400, 200, 100, 24)], window: "w")
         var archive = inbox; archive.container = "Archive"
         #expect(t.assignIds([archive, Self.control("Save", 390, 200, 130, 24)], window: "w").map(\.id) == ["e03", "e04"])
+    }
+
+    @Test func aLargeDocumentBodyIsNotRead() {
+        let body = Self.control("", role: "textarea", editable: true, 100, 140, 800, 560)
+        let out = Self.merge([body], [Self.line("dear diary", 120, 300), Self.line("Untitled", 400, 110)])
+        #expect(Set(out.map(\.text)) == ["", "Untitled"])
+    }
+
+    @Test func aLineThatRunsIntoAFieldIsLeftOut() {
+        let field = Frame(x: 300, y: 200, width: 60, height: 24)
+        let out = Self.merge([], shields: [field], [Self.line("Password hunter2", 200, 205, 130), Self.line("Account", 200, 183, 130), Self.line("User name", 200, 260, 130)])
+        #expect(out.map(\.text) == ["Account", "User name"], "the line above only touches the field's edge")
+    }
+
+    @Test func labelsReportedByAccessibilityMayTouchAField() {
+        let out = ElementMerge.merge([], shields: [Frame(x: 300, y: 200, width: 200, height: 24)], texts: [Self.line("Name:", 260, 205, 45)], lines: [], window: Self.window).elements
+        #expect(out.map(\.text) == ["Name:"])
+    }
+
+    @Test func aDeniedLabelReadFromPixelsIsWithheld() {
+        let bare = Self.control("", 200, 200), twoLines = Self.control("", 400, 200, 100, 60), long = Self.control("", role: "row", 200, 400, 600)
+        let lines = [Self.line("Resend", 210, 205), Self.line("Empty", 410, 205), Self.line("Trash", 410, 230),
+                     Self.line(String(repeating: "word ", count: 14) + "delete", 210, 405, 400), Self.line("Send", 200, 500), Self.line("Total: 42", 200, 550)]
+        let out = ElementMerge.merge([bare, twoLines, long, Self.control("Save", 600, 500)], shields: [], lines: lines, window: Self.window)
+        #expect(out.elements.map(\.text) == ["Save", "Total: 42"], "a control, a label on two lines, one past the length limit, and bare text")
+        #expect(out.withheld.count == 4 && out.withheld.allSatisfy { $0.fromPixels == true })
+    }
+
+    @Test func textReportedByAccessibilityMayMentionADeniedWord() {
+        let out = ElementMerge.merge([], shields: [], texts: [Self.line("Wallet & Apple Pay", 200, 200)], lines: [], window: Self.window)
+        #expect(out.elements.count == 1 && out.withheld.isEmpty)
     }
 }

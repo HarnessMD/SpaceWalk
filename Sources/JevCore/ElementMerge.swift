@@ -11,42 +11,66 @@ public struct TextLine: Codable, Sendable, Equatable {
 /// Joins controls, the text accessibility reports, and recognised text into one list in reading
 /// order. Accessibility wins: recognised text only fills in what accessibility leaves out.
 public enum ElementMerge {
+    public struct Merged: Sendable, Equatable {
+        public var elements: [Element] = []
+        /// Controls and lines that turned out to be on the deny list ("Send") once their text was read.
+        public var withheld: [Element] = []
+    }
+
     public static let minConfidence = 0.3
     /// A control covering more of the window than this is a background, not a label's owner.
     static let backgroundShare = 0.4
 
-    /// - Parameter withheld: controls the walk left out on purpose; text on them is left out too.
-    public static func merge(_ controls: [Element], withheld: [Element], texts: [TextLine] = [], lines: [TextLine], window: Frame, maxElements: Int = Config.maxElements) -> [Element] {
+    /// Whether a recognised line shares its row with `shield` and reaches into it. A line above or below
+    /// may touch the edge, since recognised frames are a little loose.
+    static func runsInto(_ shield: Frame, _ line: Frame) -> Bool {
+        let across = min(shield.x + shield.width, line.x + line.width) - max(shield.x, line.x)
+        let down = min(shield.y + shield.height, line.y + line.height) - max(shield.y, line.y)
+        return across > 3 && down > 0.3 * min(line.height, shield.height)
+    }
+
+    /// - Parameter shields: where the user's own content and the withheld controls are. Text there is left out.
+    public static func merge(_ controls: [Element], shields: [Frame], texts: [TextLine] = [], lines: [TextLine], window: Frame, maxElements: Int = Config.maxElements) -> Merged {
         var out = controls
         var added: [Element] = []
+        var labels: [Int: String] = [:]      // whole labels read for unlabelled controls, before they are cut to length
+        var denied: [Element] = []
+        let shields = shields + controls.filter { $0.editable || $0.secure }.map(\.frame)
         let background = window.width * window.height * backgroundShare
         for (line, seen) in texts.map({ ($0, false) }) + lines.map({ ($0, true) }) {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.confidence >= minConfidence, text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
             let (x, y) = line.frame.center
             func holds(_ f: Frame) -> Bool { x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height }
-            guard holds(window), !withheld.contains(where: { holds($0.frame) }), !controls.contains(where: { $0.secure && holds($0.frame) }) else { continue }
+            // Accessibility reports a text apart from the field beside it. Recognition may read both as one line.
+            guard holds(window), !shields.contains(where: { holds($0) || (seen && runsInto($0, line.frame)) }) else { continue }
             // Recognised text that accessibility already reported, word for word.
             if seen, added.contains(where: { $0.fromPixels == nil && holds($0.frame) }) { continue }
             let owner = out.indices
                 .filter { holds(out[$0].frame) && out[$0].frame.width * out[$0].frame.height < background }
                 .min { out[$0].frame.width * out[$0].frame.height < out[$1].frame.width * out[$1].frame.height }
             if let owner {
-                // What is typed in a field is the user's content, not its label.
-                guard !out[owner].editable, out[owner].text.isEmpty || out[owner].fromPixels == true else { continue }
-                out[owner].text = String([out[owner].text, text].filter { !$0.isEmpty }.joined(separator: " ").prefix(Config.maxElementTextChars))
+                guard out[owner].text.isEmpty || out[owner].fromPixels == true else { continue }
+                let label = [labels[owner] ?? out[owner].text, text].filter { !$0.isEmpty }.joined(separator: " ")
+                labels[owner] = label
+                out[owner].text = String(label.prefix(Config.maxElementTextChars))
                 if seen { out[owner].fromPixels = true }
             } else {
-                added.append(Element(id: "", role: "text", text: String(text.prefix(Config.maxElementTextChars)), where: ScreenGrid.word(line.frame, in: window),
-                                     editable: false, secure: false, frame: line.frame, fromPixels: seen ? true : nil))
+                let e = Element(id: "", role: "text", text: String(text.prefix(Config.maxElementTextChars)), where: ScreenGrid.word(line.frame, in: window),
+                                editable: false, secure: false, frame: line.frame, fromPixels: seen ? true : nil)
+                // Read from pixels it may be a button nobody reported. Text accessibility reports is only text.
+                if seen, Config.isDenied(text: text) { denied.append(e) } else { added.append(e) }
             }
         }
+        let named = Set(labels.filter { Config.isDenied(text: $0.value) }.keys)
+        denied = named.sorted().map { out[$0] } + denied
+        out = out.indices.filter { !named.contains($0) }.map { out[$0] }
         // Controls first when the cap bites, then reading order: 24 pt bands, left to right.
         let kept = out.prefix(maxElements) + added.prefix(max(0, maxElements - out.count))
-        return kept.sorted { a, b in
+        return Merged(elements: kept.sorted { a, b in
             let ra = Int(a.frame.y / 24), rb = Int(b.frame.y / 24)
             return ra != rb ? ra < rb : a.frame.x < b.frame.x
-        }
+        }, withheld: denied)
     }
 }
 
