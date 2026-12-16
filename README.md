@@ -3,6 +3,8 @@
 **An open-source, local-first Mac agent you can talk to.** You say or type what you want; it reads your screen and does it, or shows you how. It is designed to run on your Mac, fit an 8 GB Mac, and send nothing off your machine unless you choose a cloud model.
 
 > **Status: pre-alpha.** We're building it in the open, live on stream, starting from these docs. Code lands here as it's written. Expect things to be missing, broken and changing.
+>
+> **What is here today:** starter code from jev-cua, not the design below. It has no local model yet: it sends your words, and text describing on-screen controls, to TypeSafe's hosted Jev model using your own key. If you also set an Anthropic key, its multi-step goal mode uses Claude. Its safety checks are weaker than the planned gate.
 
 > ⚠️ **Do not run early builds on your main Mac.** This app is designed to control your mouse and keyboard, and it needs Screen Recording and Accessibility permission. Until the full safety gate is done (phase 6 in the [roadmap](ROADMAP.md)), run it only in a macOS virtual machine or on a spare Mac with nothing important signed in.
 
@@ -36,7 +38,7 @@ Every step:
 More detail: [ARCHITECTURE.md](ARCHITECTURE.md). The plan, phase by phase: [ROADMAP.md](ROADMAP.md). What we decided and why: [BUILD-LOG.md](BUILD-LOG.md).
 
 ## Credits
-The plan (not yet final) is to start from the code of [jev-cua](https://github.com/edgeteamio/jev-cua) (MIT), keeping its licence notice and credits. Code taken from other open-source projects keeps its licence and is credited in NOTICES.md.
+SpaceWalk starts from the code of [jev-cua](https://github.com/edgeteamio/jev-cua) by EdgeTeam LLC (MIT). Its licence notice and credits, and those of any other open-source code we use, are in [NOTICES.md](NOTICES.md).
 
 ## Licence
 MIT. See [LICENSE](LICENSE).
