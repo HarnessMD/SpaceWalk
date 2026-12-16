@@ -22,6 +22,8 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
 /// store it in Keychain and set the cap before committing. Never log the key.
 /// Return false on rejection or failure, preserving the previous selection.
 @MainActor public protocol DecisionSettingsCommands {
+    /// Validate against the selected provider only after consent. Do not persist or activate.
+    func test(_ choice: DecisionChoice, key: String) async -> Bool
     func apply(_ choice: DecisionChoice, key: String?, dailyCapCents: Int?) async -> Bool
 }
 
@@ -45,7 +47,11 @@ public struct DecisionSettings: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Decision model").font(.title.bold())
-            Text("Current choice · \(active.rawValue)").foregroundStyle(.secondary)
+            Label(active == .eos ? "All decisions run on this Mac" : "\(active.rawValue) · Hosted decisions",
+                  systemImage: active == .eos ? "desktopcomputer" : "cloud.fill")
+                .padding(8).background((active == .eos ? Color.green : .orange).opacity(0.2),
+                                       in: RoundedRectangle(cornerRadius: 8))
+            Text("Switches on the next step, no restart.").foregroundStyle(.secondary)
             Picker("Decision model", selection: $selected) {
                 ForEach(DecisionChoice.allCases, id: \.self) { choice in
                     Text(choice.rawValue).tag(choice)
@@ -63,7 +69,20 @@ public struct DecisionSettings: View {
                 Grid(alignment: .leading, verticalSpacing: 10) {
                     GridRow {
                         Text("Your key")
-                        SecureField("Provider key", text: $key)
+                        HStack {
+                            SecureField("Provider key", text: $key)
+                                .onChange(of: key) { message = "" }
+                            Button("Test") {
+                                saving = true
+                                Task {
+                                    let valid = await commands.test(selected, key: key)
+                                    message = valid ? "Key verified." : "Key check failed."
+                                    saving = false
+                                }
+                            }
+                            .disabled(!selected.canApply(key: key, cents: 1))
+                            .accessibilityLabel("Test key with \(selected.rawValue)")
+                        }
                     }
                     GridRow {
                         Text("Daily cap")
@@ -71,12 +90,12 @@ public struct DecisionSettings: View {
                             .accessibilityLabel("Daily cap in US cents")
                     }
                 }
-                Text("On approval, SpaceWalk checks your key and saves it in Keychain.")
+                Text("Test sends only the key to this provider. On approval, SpaceWalk checks your key and saves it in Keychain.")
                     .foregroundStyle(.secondary)
             }
             Divider()
             HStack {
-                Text(message.isEmpty ? "Changes apply on the next step." : message)
+                Text(message.isEmpty ? "Review before switching." : message)
                 Spacer()
                 Button(saving ? "Waiting…" : selected == .eos ? "Use Eos" : "Review hosted use") {
                     save()
@@ -112,6 +131,7 @@ public struct DecisionSettings: View {
 
 #if DEBUG
 struct SampleSettings: DecisionSettingsCommands {
+    func test(_ choice: DecisionChoice, key: String) async -> Bool { false }
     func apply(_ choice: DecisionChoice, key: String?, dailyCapCents: Int?) async -> Bool { false }
 }
 
