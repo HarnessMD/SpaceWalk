@@ -26,15 +26,19 @@ public actor MacPerception: Perceiving, ElementResolving {
     private let walk: Bool
     private var warming: Task<Void, Never>?
     private var screen: ScreenReader?
+    private let blackout: Blackout
     /// How long reading the pixels took; nil when they were not read.
     public private(set) var lastTextMs: Double?
     public private(set) var lastWalk: (nodes: Int, elements: Int, offscreen: Int, collapsed: Int, truncated: Bool, tookMs: Double)?
 
-    /// - Parameter screen: adds text read from the screen to the element list, and applies its blackout
-    ///   rules to the accessibility walk too. Off by default: the decision loop sends elements to a
-    ///   hosted model, so recognised text stays out of it until the local decider is in place.
-    public init(log: RunLog? = nil, walkElements: Bool = true, screen: ScreenReader? = nil) {
+    /// - Parameter blackout: apps and windows nothing is read from, by accessibility or from pixels.
+    ///   A `screen` brings its own.
+    /// - Parameter screen: adds text read from the screen to the element list. Off by default: the
+    ///   decision loop sends elements to a hosted model, so recognised text stays out of it until the
+    ///   local decider is in place.
+    public init(log: RunLog? = nil, walkElements: Bool = true, blackout: Blackout = Blackout(), screen: ScreenReader? = nil) {
         self.screen = screen
+        self.blackout = screen?.blackout ?? blackout
         self.log = log
         self.walk = walkElements && AXIsProcessTrusted()
     }
@@ -48,8 +52,10 @@ public actor MacPerception: Perceiving, ElementResolving {
         let t0 = Mono.now()
         AX.callCount = 0
         let app = Apps.frontmost()
-        let title = screen == nil || app.pid <= 0 ? nil : AX.focusedWindow(AX.app(app.pid)).flatMap { AX.string($0, kAXTitleAttribute) }
-        if let screen, screen.blackout.covers(bundleId: app.bundleId, title: title) {
+        // The window that is checked is the window that is walked, even if the focus moves in between.
+        let window = app.pid > 0 ? AX.focusedWindow(AX.app(app.pid)) : nil
+        let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
+        if blackout.covers(bundleId: app.bundleId, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
             cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil
@@ -59,7 +65,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         var elements: [Element] = [], offscreen: [Element] = [], withheld: [Element] = [], truncated = false
         var newRefs: [String: AXUIElement] = [:]
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
-            let r = AXWalker.walk(pid: app.pid)
+            let r = window.map { AXWalker.walk(pid: app.pid, window: $0) } ?? AXWalker.Result()
             elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; truncated = r.truncated; newRefs = r.refs
             if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")") {
                 elements = merged.elements; newRefs = merged.refs; lastTextMs = merged.ocrMs

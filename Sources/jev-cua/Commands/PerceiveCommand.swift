@@ -8,7 +8,8 @@ enum PerceiveCommand {
     static func run(_ args: Args) async throws {
         if let dir = args.string("fixtures") { return try fixtures(URL(filePath: dir), accurate: args.flag("accurate") ? true : args.flag("fast") ? false : nil, verbose: args.flag("verbose")) }
         guard Permissions.accessibility() == .authorized else { throw UsageError("accessibility permission not granted for this process") }
-        guard Permissions.screenRecording() == .authorized else { throw UsageError("screen recording permission not granted for this process") }
+        let pixels = !args.flag("no-text")      // --no-text: accessibility only, as the decision loop has it
+        guard !pixels || Permissions.screenRecording() == .authorized else { throw UsageError("screen recording permission not granted for this process") }
         var app: NSRunningApplication?
         if let name = args.string("app") {
             app = NSWorkspace.shared.runningApplications.first { ($0.localizedName ?? "").caseInsensitiveCompare(name) == .orderedSame || $0.bundleIdentifier == name }
@@ -22,9 +23,9 @@ enum PerceiveCommand {
             return
         }
         guard app == nil else { throw UsageError("--app goes with --record; the live list is always the front app") }
-        let reader = ScreenReader()
+        let reader = pixels ? ScreenReader() : nil
         let perception = MacPerception(screen: reader)
-        try await reader.capture.start()
+        try await reader?.capture.start()
         for _ in 0..<max(1, args.int("seconds", default: 2)) {
             try await Task.sleep(for: .seconds(1))
             await perception.invalidate()
@@ -38,6 +39,7 @@ enum PerceiveCommand {
                 for e in o.elements { print("\(e.id)  \(e.role) '\(e.text)' (\(e.where))\(e.fromPixels == true ? " [pixels]" : "")") }
             }
         }
+        guard let reader else { return }
         let stats = reader.capture.stats, held = reader.capture.ring.byteCount
         await reader.capture.stop()
         print("# frames kept \(stats.kept), dropped \(stats.dropped), held at the end \(held / 1_048_576) MB")
