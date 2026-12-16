@@ -140,7 +140,11 @@ public struct DecisionSettings: View {
                 Spacer()
                 Button("Replace") { replacing = true }
             } else {
-                SecureField("\(selected.provider) key", text: $key)
+                Text("\(selected.provider) key")
+                SecureField("Enter key", text: $key)
+                    .textFieldStyle(.plain)
+                    .padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("\(selected.provider) key")
                 Button("Test") {
                     saving = true
                     Task {
