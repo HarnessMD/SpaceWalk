@@ -1,3 +1,4 @@
+import Foundation
 import JevCore
 import SwiftUI
 
@@ -13,20 +14,49 @@ extension LocalModelPreparationState {
         case .failed: "Local model unavailable"
         }
     }
+
+    func startupDetail(error: (any Error)? = nil) -> String {
+        switch self {
+        case .notInstalled:
+            // Default Eos snapshot size from Decision2ModelStore.swift.
+            return "Set up downloads the model once (about 1.4 GB). It runs for free on this Mac."
+        case .failed:
+            return Self.failureReason(error) + " Try again, or choose a hosted model in Settings."
+        case .compilingModel, .loading, .warmingUp:
+            return "First setup can take a few minutes. When ready, type a command or hold ⌃Space to talk."
+        case .ready: return ""
+        }
+    }
+
+    // Only fixed, user-facing sentences may leave this function.
+    private static func failureReason(_ error: (any Error)?) -> String {
+        let cocoa = error as? CocoaError
+        let posix = (error as? POSIXError) ?? (cocoa?.underlying as? POSIXError)
+        if cocoa?.code == .fileWriteOutOfSpace || posix?.code == .ENOSPC {
+            return "There isn’t enough disk space."
+        }
+        if posix?.code == .ENOMEM {
+            return "There isn’t enough free memory."
+        }
+        return "SpaceWalk couldn’t load the model."
+    }
 }
 
 /// Wrap the local panel at startup only. The host owns setup, retries and microphone access.
 /// Keep the draft outside this view and never replace Stop during an active task.
 public struct LocalModelStartup<Content: View>: View {
     let state: LocalModelPreparationState
+    let detail: String
     let setup: () -> Void
     let retry: () -> Void
     let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    public init(state: LocalModelPreparationState, setup: @escaping () -> Void,
+    public init(state: LocalModelPreparationState, error: (any Error)? = nil,
+                setup: @escaping () -> Void,
                 retry: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.state = state
+        self.detail = state.startupDetail(error: error)
         self.setup = setup
         self.retry = retry
         self.content = content
@@ -44,6 +74,7 @@ public struct LocalModelStartup<Content: View>: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(state.startupTitle).font(.title3.bold())
                             Text(detail).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(detail.replacingOccurrences(of: "⌃Space", with: "Control Space"))
                         }
                         Spacer(minLength: 0)
                         if state == .notInstalled {
@@ -62,16 +93,6 @@ public struct LocalModelStartup<Content: View>: View {
             if old != new || !state.allowsLocalPushToTalk {
                 AccessibilityNotification.Announcement(new).post()
             }
-        }
-    }
-
-    private var detail: String {
-        switch state {
-        case .notInstalled: "Set up the model to use push-to-talk on this Mac."
-        case .failed: "Try loading the model again to use push-to-talk."
-        case .compilingModel, .loading, .warmingUp:
-            "First setup can take a few minutes. You can hold Control Space to talk once the model is ready."
-        case .ready: ""
         }
     }
 
@@ -96,7 +117,8 @@ struct LocalModelStartupPreviews: PreviewProvider {
         VStack {
             ForEach([LocalModelPreparationState.notInstalled, .warmingUp, .failed, .ready], id: \.rawValue) { state in
                 LocalModelStartup(state: state, setup: {}, retry: {}) {
-                    Label("Ready · Hold Control Space to talk", systemImage: "mic")
+                    Label("Ready · Hold ⌃Space to talk", systemImage: "mic")
+                        .accessibilityLabel("Ready. Hold Control Space to talk")
                 }
             }
         }.padding()
