@@ -135,6 +135,8 @@ public actor ActionRunner {
         case tookOver(dropped: Int)
         case stopped(dropped: Int)
         case resumed
+        /// What went wrong inside, for the log only: the panel gets a plain sentence (Pam).
+        case failed(action: String, detail: String)
     }
 
     /// The UI's motion numbers (Darrell's MOTION.md, Pam's review), which the runner keeps by
@@ -327,7 +329,10 @@ public actor ActionRunner {
         case .holdModifiers(let m): held.formUnion(m); return .done
         case .releaseModifiers(let m): held.subtract(m); return .done
         case .delegate(let c):
-            guard let inner else { return .refused("no executor for \(label)") }
+            guard let inner else {
+                note(.failed(action: label, detail: "no executor"))
+                return .refused(Self.internalFault)
+            }
             // A delegated step aimed at an element (a scroll there) waits for the cursor too.
             if let t = c.targetElementId.flatMap({ fresh.element(id: $0) }) {
                 let to = ScreenPoint(t.frame)
@@ -359,7 +364,10 @@ public actor ActionRunner {
         }
         // The background click was not possible. Only Drive mode may borrow the real pointer.
         guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, usePointer: true),
-              plan.movesPointer else { return .refused("nothing to act on for \(label)") }
+              plan.movesPointer else {
+            note(.failed(action: label, detail: "no plan for the target"))
+            return .refused(Self.notFound)
+        }
         guard allowPointer else {
             // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
             cursor(AgentCursorState(.showing, at: plan.point, label: plain))
@@ -372,7 +380,8 @@ public actor ActionRunner {
         note(.borrowEnded)
         onEvent(.pointerBorrow(nil))
         if case .outcome(let o) = result { return o }
-        return .failed("the click could not be sent")
+        note(.failed(action: label, detail: "the pointer click was not sent"))
+        return .failed(Self.couldNotFinish)
     }
 
     /// Everything the gate needs, from one observation. The default button, the focused control
@@ -464,6 +473,11 @@ public actor ActionRunner {
 
     /// After a Yes, the fresh screen raised something the card did not show.
     public static let changedWhileAnswering = "The screen changed while you were answering, so nothing was done."
+
+    /// Panel sentences for failures inside SpaceWalk (Pam). The details go to the notes only.
+    public static let notFound = "I couldn't find that on screen, so nothing was done."
+    public static let internalFault = "Something went wrong inside SpaceWalk, so nothing was done."
+    public static let couldNotFinish = "I couldn't finish that step, so I stopped."
 
     public static let notYourWords = "the text to type is not in your words, so it was not typed"
 
@@ -572,7 +586,8 @@ public actor ActionRunner {
                     return .needsPointer
                 } catch {
                     note(.posted(action: label, events: posted))
-                    return .outcome(.failed("could not send input: \(error)"))
+                    note(.failed(action: label, detail: "could not send input: \(error)"))
+                    return .outcome(.failed(Self.couldNotFinish))
                 }
             }
         }
