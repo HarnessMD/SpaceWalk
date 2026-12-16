@@ -7,7 +7,7 @@ struct DecisionSettingsTests {
     }
 
     @Test func hostedRequiresKeyAndCap() {
-        for choice in [DecisionChoice.jev, .luna] {
+        for choice in [DecisionChoice.jev, .luna, .gemini] {
             #expect(!choice.canApply(key: "  ", cents: 100))
             #expect(!choice.canApply(key: "example", cents: 0))
             #expect(!choice.canApply(key: "example", cents: -1))
@@ -32,6 +32,7 @@ struct ProviderSelectionTests {
         #expect(DecisionChoice(deciderName: "eos-0.8b") == .eos)
         #expect(DecisionChoice(deciderName: "jev") == .jev)
         #expect(DecisionChoice(deciderName: "gpt-6-luna") == .luna)
+        #expect(DecisionChoice(deciderName: "gemini-decision-2") == .gemini)
         #expect(DecisionChoice(deciderName: "other") == nil)
         for choice in DecisionChoice.allCases {
             #expect(DecisionChoice(deciderName: choice.deciderName) == choice)
@@ -49,6 +50,7 @@ struct ProviderSelectionTests {
     @Test func hostedCostsAreEstimates() {
         #expect(DecisionChoice.jev.cost.contains("Estimated"))
         #expect(DecisionChoice.luna.cost.contains("Estimated"))
+        #expect(DecisionChoice.gemini.cost.contains("Estimated"))
     }
 }
 

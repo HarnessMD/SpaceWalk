@@ -40,6 +40,18 @@ public enum PushToTalkPressOutcome: Sendable, Equatable {
     case blocked(sentence: String)
 }
 
+/// Live push-to-talk hold state forwarded from `VoiceLoop` so `AgentPanel` visibly switches to
+/// `Listening` (waveform + live transcript + "Release to finish") while the shortcut is held.
+public struct ActiveVoiceHoldStatus: Sendable, Equatable {
+    public var transcript: String
+    public var level: Float
+
+    public init(transcript: String, level: Float) {
+        self.transcript = transcript
+        self.level = level
+    }
+}
+
 /// Main-actor coordinator binding local Eos preparation (`backend.prepare`), the configurable
 /// push-to-talk shortcut (`PushToTalkShortcut`), macOS system-shortcut clash detection, Darrell's
 /// `LocalModelStartup(state:model:error:shortcut:setup:retry:content:)`, and the global
@@ -65,6 +77,7 @@ public final class LocalModelStartupHost {
     public private(set) var lastNotice: String?
     public private(set) var shortcut: PushToTalkShortcut
     public private(set) var shortcutClash: PushToTalkShortcutClash?
+    public private(set) var activeVoiceHold: ActiveVoiceHoldStatus?
     /// Ordered history of states delivered on `@MainActor` (for diagnostics and deterministic tests).
     public private(set) var stateHistory: [LocalModelPreparationState] = []
 
@@ -148,6 +161,22 @@ public final class LocalModelStartupHost {
             excluding: shortcut,
             enabledShortcuts: readSystemShortcuts()
         )
+    }
+
+    /// Updates the live hold-to-talk indicator shown on `AgentPanel` while the user holds the shortcut.
+    public func updateVoiceHold(listening: Bool, transcript: String, level: Float) {
+        if listening {
+            activeVoiceHold = ActiveVoiceHoldStatus(transcript: transcript, level: level)
+        } else if activeVoiceHold != nil {
+            activeVoiceHold = nil
+        }
+    }
+
+    /// Surfaces a plain user-facing explanation (e.g. missing permission or Secure Keyboard Entry)
+    /// visibly on both the startup card and any open panel/overlay.
+    public func postNotice(_ sentence: String) {
+        lastNotice = sentence
+        onNotice(sentence)
     }
 
     /// Records whether Carbon hot-key registration reported an existing binding conflict at install.
@@ -255,6 +284,11 @@ public final class LocalModelStartupHost {
             do {
                 try await openMicrophone()
                 isMicrophoneOpen = true
+            } catch let permError as PushToTalkPermissionError {
+                let sentence = permError.sentence
+                lastNotice = sentence
+                onNotice(sentence)
+                return .blocked(sentence: sentence)
             } catch {
                 let sentence = "Turn on Microphone and Speech Recognition for SpaceWalk in System Settings to use push-to-talk."
                 lastNotice = sentence
@@ -399,15 +433,18 @@ public struct ShortcutClashBanner: View {
 public struct LocalModelStartupView<Content: View>: View {
     let host: LocalModelStartupHost
     let isTaskActive: Bool
+    let onOpenDecisionSettings: (() -> Void)?
     let content: () -> Content
 
     public init(
         host: LocalModelStartupHost,
         isTaskActive: Bool = false,
+        onOpenDecisionSettings: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.host = host
         self.isTaskActive = isTaskActive
+        self.onOpenDecisionSettings = onOpenDecisionSettings
         self.content = content
     }
 
@@ -417,6 +454,25 @@ public struct LocalModelStartupView<Content: View>: View {
                 ShortcutClashBanner(clash: clash) { chosen in
                     host.selectShortcut(chosen)
                 }
+            }
+            if !isTaskActive, !host.hostedDeciderReady,
+               let notice = host.lastNotice,
+               !notice.isEmpty,
+               notice != host.shortcutClash?.sentence {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.circle")
+                        .accessibilityHidden(true)
+                    Text(notice)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let onOpenDecisionSettings {
+                        Button("Decision model…", action: onOpenDecisionSettings)
+                    }
+                }
+                .padding(12)
+                .frame(width: 470, alignment: .leading)
+                .background(.background, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.6)))
             }
             if host.hostedDeciderReady || isTaskActive {
                 content()
@@ -430,6 +486,21 @@ public struct LocalModelStartupView<Content: View>: View {
                     retry: { host.retry() },
                     content: content
                 )
+                if !host.state.allowsLocalPushToTalk, let onOpenDecisionSettings {
+                    HStack {
+                        Text("Have an API key for Jev, gpt-6-luna, or Gemini?")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Decision model…", action: onOpenDecisionSettings)
+                            .font(.callout)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(width: 470, alignment: .leading)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.3)))
+                }
             }
         }
     }

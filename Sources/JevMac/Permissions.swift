@@ -7,8 +7,26 @@ public enum PermissionState: String, Sendable {
     case authorized, denied, restricted, notDetermined, unknown
 }
 
-/// The grants the app needs: Microphone, Speech Recognition, Accessibility, and Screen Recording
-/// for screen capture. Screen Recording is only checked here, never requested.
+/// Specific permission or audio-startup failure surfaced in plain language when push-to-talk cannot open.
+public enum PushToTalkPermissionError: Error, Sendable, Equatable {
+    case microphoneDenied
+    case speechRecognitionDenied
+    case audioStartupFailed
+
+    public var sentence: String {
+        switch self {
+        case .microphoneDenied:
+            return "SpaceWalk can't hear you because Microphone access is off. Turn on Microphone for SpaceWalk in System Settings > Privacy & Security > Microphone."
+        case .speechRecognitionDenied:
+            return "SpaceWalk can't transcribe speech because Speech Recognition is off. Turn on Speech Recognition for SpaceWalk in System Settings > Privacy & Security > Speech Recognition."
+        case .audioStartupFailed:
+            return "SpaceWalk couldn't start the microphone. Check Microphone and Speech Recognition for SpaceWalk in System Settings > Privacy & Security."
+        }
+    }
+}
+
+/// The grants the app needs: Microphone, Speech Recognition, Accessibility, Input Monitoring, and
+/// Screen Recording for screen capture. Screen Recording is only checked here, never requested.
 public enum Permissions {
     public static func microphone() -> PermissionState {
         map(AVCaptureDevice.authorizationStatus(for: .audio))
@@ -35,6 +53,19 @@ public enum Permissions {
         return await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { _ in cont.resume(returning: speech()) }
         }
+    }
+
+    /// Listen-only global keyboard monitoring (`NSEvent.addGlobalMonitorForEvents`, `CGEvent.tapCreate`,
+    /// `CGEventSource.keyState`). Satisfied by Input Monitoring or Accessibility trust on macOS.
+    public static func inputMonitoring() -> PermissionState {
+        (CGPreflightListenEventAccess() || AXIsProcessTrusted()) ? .authorized : .denied
+    }
+
+    /// Registers the app under System Settings > Privacy & Security > Input Monitoring and prompts once.
+    @discardableResult
+    public static func requestInputMonitoring() -> PermissionState {
+        if inputMonitoring() == .authorized { return .authorized }
+        return CGRequestListenEventAccess() ? .authorized : inputMonitoring()
     }
 
     /// Accessibility trust for this process (AX reads and synthetic input). With `prompt`,

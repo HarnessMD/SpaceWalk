@@ -23,6 +23,8 @@ enum Run {
         let swappableDecider: SwappableDecider
         let startupHost: LocalModelStartupHost
         let startupWindow: StartupOverlayWindow?
+        let settingsHost: DecisionSettingsHost
+        let settingsWindow: DecisionSettingsWindow
         let perception: MacPerception
         let executor: MacExecutor
         let audio: AudioInput
@@ -35,11 +37,13 @@ enum Run {
         let typed: TypedPanelUI?
         let panelWatcher: PerceptionWatcher?
         init(log: RunLog, decider: any JevDeciding, swappableDecider: SwappableDecider, startupHost: LocalModelStartupHost,
-             startupWindow: StartupOverlayWindow?, perception: MacPerception, executor: MacExecutor, audio: AudioInput,
+             startupWindow: StartupOverlayWindow?, settingsHost: DecisionSettingsHost, settingsWindow: DecisionSettingsWindow,
+             perception: MacPerception, executor: MacExecutor, audio: AudioInput,
              speaker: Speaker, ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper,
              watcher: PerceptionWatcher, typed: TypedPanelUI?, panelWatcher: PerceptionWatcher?) {
             self.log = log; self.decider = decider; self.swappableDecider = swappableDecider; self.startupHost = startupHost
-            self.startupWindow = startupWindow; self.perception = perception; self.executor = executor; self.audio = audio
+            self.startupWindow = startupWindow; self.settingsHost = settingsHost; self.settingsWindow = settingsWindow
+            self.perception = perception; self.executor = executor; self.audio = audio
             self.speaker = speaker; self.ui = ui; self.session = session; self.loop = loop; self.stopper = stopper; self.watcher = watcher
             self.typed = typed; self.panelWatcher = panelWatcher
         }
@@ -60,6 +64,11 @@ enum Run {
     @MainActor
     private final class StopperRef {
         weak var value: Stopper?
+    }
+
+    @MainActor
+    private final class StartupHostRef {
+        weak var value: LocalModelStartupHost?
     }
 
     private static func normalizeModelsRoot(_ rawPath: String) -> URL {
@@ -107,10 +116,12 @@ enum Run {
         )
         let eosDecider = EosDecider(backend: eosBackend, config: eosConfig)
         let credentials = KeychainCredentialStore()
+        let jevEndpoint = (try? JevEndpoint.current()) ?? .typesafe
         let swappableDecider = SwappableDecider.withHostedBackends(
             localDefault: eosDecider,
             credentials: credentials,
-            auditLog: RunLogDeciderAuditLogger(runLog: log)
+            auditLog: RunLogDeciderAuditLogger(runLog: log),
+            jevEndpoint: jevEndpoint
         )
 
         let liveClient = try? JevClient(timeout: Config.liveDecisionTimeoutS, maxRetryDelayMs: Config.liveRetryDelayMs)
@@ -153,26 +164,45 @@ enum Run {
         // With the panel, what is said in one hold is a request for it, like a typed one. A spoken "stop"
         // still goes to the session, which stops the panel's task through the shared lock (#69).
         let typedRef = TypedPanelRef()
+        let startupRef = StartupHostRef()
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
                 if let typed = typedRef.value { typed.submit(words) } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
         }
-        let loop = VoiceLoop(provider: provider, audio: audio, session: session, onStatus: { st in Task { @MainActor in ui.apply(st) } },
-                             onRequest: args.flag("panel") ? toPanel : nil)
+        let loop = VoiceLoop(
+            provider: provider,
+            audio: audio,
+            session: session,
+            onStatus: { st in
+                Task { @MainActor in
+                    ui.apply(st)
+                    startupRef.value?.updateVoiceHold(
+                        listening: st.holdToTalk && st.listening,
+                        transcript: st.text,
+                        level: st.level
+                    )
+                }
+            },
+            onRequest: args.flag("panel") ? toPanel : nil
+        )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
 
         let openMic: @MainActor () async throws -> Void = {
             let mic = await Permissions.requestMicrophone()
             guard mic == .authorized else {
-                throw UsageError("microphone permission is \(mic.rawValue); run scripts/app-run.sh doctor --prompt")
+                throw PushToTalkPermissionError.microphoneDenied
             }
             let speech = await Permissions.requestSpeech()
             guard speech == .authorized else {
-                throw UsageError("speech recognition permission is \(speech.rawValue)")
+                throw PushToTalkPermissionError.speechRecognitionDenied
             }
-            try await loop.start()
+            do {
+                try await loop.start()
+            } catch {
+                throw PushToTalkPermissionError.audioStartupFailed
+            }
             if loop.isHoldToTalk {
                 await loop.setPaused(true)
             }
@@ -204,10 +234,23 @@ enum Run {
                 typedRef.value?.panel.host.handle(.notice(sentence))
             }
         )
+        startupRef.value = startupHost
+        let settingsHost = DecisionSettingsHost(
+            swappableDecider: swappableDecider,
+            credentials: credentials,
+            preferenceStore: UserDefaultsDecisionPreferenceStore(),
+            onSelectionChanged: {
+                await startupHost.refreshDeciderSelection()
+            }
+        )
+        await settingsHost.restoreAtLaunch()
+        let settingsWindow = DecisionSettingsWindow(host: settingsHost)
+        ui.onShowDecisionSettings = { choice in settingsWindow.show(selecting: choice) }
         ui.attach(
             loop: loop,
             session: session,
             startupHost: startupHost,
+            settingsHost: settingsHost,
             experimentalAlwaysListening: experimentalAlwaysListening
         )
 
@@ -221,9 +264,17 @@ enum Run {
         // that perception, in the same mode as voice's (dry run decided once, above).
         let panelPerception = args.flag("panel") ? MacPerception(log: log) : nil
         let typed = panelPerception.flatMap { panelPerception in
-            TypedPanelUI(perception: panelPerception, decider: swappableDecider,
-                         inner: MacExecutor(mode: executor.mode, log: log, resolver: panelPerception),
-                         lock: acting, ui: ui, startup: startupHost, dryRun: dryRun)
+            TypedPanelUI(
+                perception: panelPerception,
+                decider: swappableDecider,
+                inner: MacExecutor(mode: executor.mode, log: log, resolver: panelPerception),
+                lock: acting,
+                ui: ui,
+                startup: startupHost,
+                settings: settingsHost,
+                onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) },
+                dryRun: dryRun
+            )
         }
         typedRef.value = typed
         if let typed { ui.onShowPanel = { typed.show() } }
@@ -246,7 +297,9 @@ enum Run {
             await loop.setHoldToTalk(true)
         }
 
-        let startupWindow = (typed == nil && style != .none) ? StartupOverlayWindow(host: startupHost) : nil
+        let startupWindow = (typed == nil && style != .none)
+            ? StartupOverlayWindow(host: startupHost, onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) })
+            : nil
         startupHost.startAtLaunch()
         if !hold {
             Task { @MainActor in
@@ -268,7 +321,8 @@ enum Run {
         ui.show()
 
         Run.live = Live(log: log, decider: decider, swappableDecider: swappableDecider, startupHost: startupHost,
-                        startupWindow: startupWindow, perception: perception, executor: executor, audio: audio,
+                        startupWindow: startupWindow, settingsHost: settingsHost, settingsWindow: settingsWindow,
+                        perception: perception, executor: executor, audio: audio,
                         speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
                         typed: typed, panelWatcher: panelWatcher)
 
@@ -276,7 +330,13 @@ enum Run {
         ui.onQuit = {
             Task {
                 await loop.stop()
-                await MainActor.run { watcher.stop(); panelWatcher?.stop(); typed?.close(); startupWindow?.close() }
+                await MainActor.run {
+                    watcher.stop()
+                    panelWatcher?.stop()
+                    typed?.close()
+                    startupWindow?.close()
+                    settingsWindow.close()
+                }
                 log.close()
                 if let cache = decider as? JevCache { try? cache.save() }
                 await MainActor.run { NSApp.terminate(nil) }
@@ -359,6 +419,11 @@ final class Stopper: @unchecked Sendable {
 
         let id = EventHotKeyID(signature: OSType(0x4A455643) /* JEVC */, id: 1)
         let registered = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let hasInputMonitoring = Permissions.inputMonitoring() == .authorized
+        let secureInput = IsSecureEventInputEnabled()
+        hold.withLock {
+            $0 = (physicalDown: false, activeHold: false, preparing: false, since: 0.0, pollUsable: hasInputMonitoring, misses: 0)
+        }
         let wantedFlags = shortcut.flags
         let wantedCode = UInt16(shortcut.keyCode)
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
@@ -375,7 +440,18 @@ final class Stopper: @unchecked Sendable {
             "carbon_handler": .number(Double(handlerStatus)),
             "carbon_register": .number(Double(registered)),
             "monitor": .bool(monitor != nil),
+            "input_monitoring": .bool(hasInputMonitoring),
+            "secure_input": .bool(secureInput),
         ])
+        if registered != noErr && !hasInputMonitoring {
+            startupHost?.postNotice(
+                "SpaceWalk can't hear \(shortcut.display) because another app is using that key and Input Monitoring is off. Turn on Input Monitoring for SpaceWalk in System Settings > Privacy & Security, or pick another push-to-talk key."
+            )
+        } else if secureInput {
+            startupHost?.postNotice(
+                "macOS Secure Keyboard Entry is active in another app (such as Terminal or a password field), which blocks \(shortcut.display) while that app is in front."
+            )
+        }
         return registered == OSStatus(eventHotKeyExistsErr)
     }
 
@@ -396,18 +472,22 @@ final class Stopper: @unchecked Sendable {
 
     // MARK: Hold-to-talk (item 3c)
 
-    /// Whether the key is held, and whether the key-state poll can see it. Both delivery paths
-    /// (Carbon and the monitor) report every press and release, so changes go through the lock.
-    private let hold = OSAllocatedUnfairLock(initialState: (held: false, since: 0.0, pollUsable: true, misses: 0))
+    /// Tracks physical key state separately from an active `VoiceLoop` hold so releasing the key
+    /// while macOS is showing a first-time Microphone/Speech permission dialog never leaves the
+    /// microphone stuck open after the dialog closes.
+    private let hold = OSAllocatedUnfairLock(
+        initialState: (physicalDown: false, activeHold: false, preparing: false, since: 0.0, pollUsable: false, misses: 0)
+    )
 
     func keyDown(source: String) async {
         guard loop.isHoldToTalk else { await hotKeyHit(source: source); return }   // toggle mode, as before
-        let began = hold.withLock { h -> Bool in
-            guard !h.held else { return false }
-            h.held = true; h.since = Mono.now(); h.misses = 0
+        let shouldPrepare = hold.withLock { h -> Bool in
+            h.physicalDown = true
+            guard !h.activeHold, !h.preparing else { return false }
+            h.preparing = true
             return true
         }
-        guard began else { return }
+        guard shouldPrepare else { return }
 
         if let startupHost {
             let now = Mono.now()
@@ -415,20 +495,39 @@ final class Stopper: @unchecked Sendable {
                 now - last < 0.25
             }
             if recentlyBlocked {
-                hold.withLock { $0.held = false }
+                hold.withLock { $0.preparing = false; $0.physicalDown = false }
                 return
             }
             let outcome = await startupHost.beginPushToTalkPress()
             if case .blocked(let sentence) = outcome {
                 blockedDebounce.withLock { $0 = Mono.now() }
-                hold.withLock { $0.held = false }
+                hold.withLock { $0.preparing = false; $0.physicalDown = false }
                 log.log("hotkey", ["source": .string(source), "hold": .string("blocked"), "reason": .string(sentence)])
                 return
             }
         }
 
-        // Can the poll read the key? It is down right now, so a "not down" means it cannot.
-        if !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(hotKey.keyCode)) { hold.withLock { $0.pollUsable = false } }
+        let hasInputMonitoring = Permissions.inputMonitoring() == .authorized
+        let activated = hold.withLock { h -> Bool in
+            h.preparing = false
+            guard h.physicalDown else { return false }
+            h.activeHold = true
+            h.since = Mono.now()
+            h.misses = 0
+            h.pollUsable = hasInputMonitoring
+            return true
+        }
+        guard activated else {
+            let readyMsg = "Microphone is ready. Hold \(hotKey.display) while speaking."
+            await MainActor.run { startupHost?.postNotice(readyMsg) }
+            log.log("hotkey", ["source": .string(source), "hold": .string("released_during_setup")])
+            return
+        }
+
+        // Can the poll read the key? Only trust it when Input Monitoring is authorized and it sees the key down now.
+        if !hasInputMonitoring || !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(hotKey.keyCode)) {
+            hold.withLock { $0.pollUsable = false }
+        }
         log.log("hotkey", ["source": .string(source), "hold": .string("down")])
         speaker.chime(.listening)
         await loop.holdBegan()
@@ -437,8 +536,9 @@ final class Stopper: @unchecked Sendable {
     func keyUp(source: String) async {
         guard loop.isHoldToTalk else { return }
         let ended = hold.withLock { h -> Bool in
-            guard h.held else { return false }
-            h.held = false
+            h.physicalDown = false
+            guard h.activeHold else { return false }
+            h.activeHold = false
             return true
         }
         guard ended else { return }
@@ -451,7 +551,7 @@ final class Stopper: @unchecked Sendable {
     /// the mic open: the timer checks that a held key is still down.
     private func pollHeldKey(_ keyCode: UInt32) {
         let released = hold.withLock { h -> Bool in
-            guard h.held, h.pollUsable, Mono.now() - h.since > 0.3 else { return false }
+            guard h.activeHold, h.pollUsable, Mono.now() - h.since > 0.3 else { return false }
             if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) { h.misses = 0; return false }
             h.misses += 1
             return h.misses >= 2
@@ -530,10 +630,13 @@ final class RunUI: NSObject {
     private weak var loop: VoiceLoop?
     private weak var session: CommandSession?
     private weak var startupHost: LocalModelStartupHost?
+    private weak var settingsHost: DecisionSettingsHost?
     private var experimentalAlwaysListening = false
     var onQuit: (() -> Void)?
     /// Set when the agent panel is there to show.
     var onShowPanel: (() -> Void)?
+    /// Opens the "Decision model…" settings window (optionally pre-selecting a provider).
+    var onShowDecisionSettings: ((DecisionChoice?) -> Void)?
     var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
     var trace: ((String, [String: JSONValue]) -> Void)? { didSet { (renderer as? NotchWindow)?.trace = trace } }
     /// A phrase to suggest when the pointer rests on the notch (item 3d).
@@ -569,11 +672,13 @@ final class RunUI: NSObject {
         loop: VoiceLoop,
         session: CommandSession,
         startupHost: LocalModelStartupHost? = nil,
+        settingsHost: DecisionSettingsHost? = nil,
         experimentalAlwaysListening: Bool = false
     ) {
         self.loop = loop
         self.session = session
         self.startupHost = startupHost
+        self.settingsHost = settingsHost
         self.experimentalAlwaysListening = experimentalAlwaysListening
         (renderer as? NotchWindow)?.onClick = { [weak self] in self?.toggleListening() }
     }
@@ -690,6 +795,9 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
+        add("Switch decision model", nil, tag: 12).submenu = NSMenu()
+        menu.addItem(.separator())
         _ = add("Listening (\(hotKeyDisplay))", #selector(toggleListening), tag: 1)
         _ = add("Hold \(hotKeyDisplay) to talk", #selector(toggleHold), tag: 4)
         add("Push-to-talk key", nil, tag: 9).submenu = NSMenu()
@@ -756,6 +864,32 @@ final class RunUI: NSObject {
     }
     @objc private func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "runs")) }
     @objc private func showPanel() { onShowPanel?() }
+    @objc private func showDecisionSettings() { onShowDecisionSettings?(nil) }
+    @objc private func pickDecisionModel(_ sender: NSMenuItem) {
+        guard let deciderName = sender.representedObject as? String,
+              let choice = DecisionChoice(deciderName: deciderName) else { return }
+        guard let settingsHost else {
+            onShowDecisionSettings?(choice)
+            return
+        }
+        if choice != .eos && !settingsHost.savedChoices.contains(choice) {
+            onShowDecisionSettings?(choice)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await settingsHost.apply(
+                choice,
+                key: nil,
+                dailyCapCents: choice == .eos ? nil : settingsHost.dailyCapCents
+            )
+            if ok {
+                self.show(notice: "Using \(choice.rawValue) for the next step.")
+            } else {
+                self.onShowDecisionSettings?(choice)
+            }
+        }
+    }
     @objc private func quit() { onQuit?() }
 
     static func mark(_ s: OverlayModel.Chip.State) -> String {
@@ -776,6 +910,32 @@ final class RunUI: NSObject {
 extension RunUI: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.item(withTag: 10)?.isHidden = onShowPanel == nil
+        menu.item(withTag: 11)?.isEnabled = onShowDecisionSettings != nil
+        if let modelItem = menu.item(withTag: 12), let modelSub = modelItem.submenu {
+            let active = settingsHost?.activeChoice ?? .eos
+            let saved = settingsHost?.savedChoices ?? []
+            modelItem.title = "Model: \(active.rawValue)"
+            modelItem.isEnabled = settingsHost != nil || onShowDecisionSettings != nil
+            modelSub.removeAllItems()
+            for choice in DecisionChoice.allCases {
+                let suffix = if choice == .eos {
+                    " (On this Mac · Free)"
+                } else if saved.contains(choice) {
+                    " (Key saved)"
+                } else {
+                    " (Add key…)"
+                }
+                let item = NSMenuItem(
+                    title: choice.rawValue + suffix,
+                    action: #selector(pickDecisionModel(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = choice.deciderName
+                item.state = (choice == active) ? .on : .off
+                modelSub.addItem(item)
+            }
+        }
         let hold = model.holdToTalk
         if let l = menu.item(withTag: 1) {
             l.title = hold ? "Listening (while \(hotKeyDisplay) is held)" : "Listening (\(hotKeyDisplay))"
@@ -1021,7 +1181,7 @@ final class StartupOverlayWindow {
     private let host: LocalModelStartupHost
     private let panel: NSPanel
 
-    init(host: LocalModelStartupHost) {
+    init(host: LocalModelStartupHost, onOpenDecisionSettings: (() -> Void)? = nil) {
         self.host = host
         let p = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 470, height: 120),
@@ -1038,7 +1198,10 @@ final class StartupOverlayWindow {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentView = NSHostingView(
-            rootView: LocalModelStartupView(host: host) { EmptyView() }
+            rootView: LocalModelStartupView(
+                host: host,
+                onOpenDecisionSettings: onOpenDecisionSettings
+            ) { EmptyView() }
         )
         p.center()
         self.panel = p
