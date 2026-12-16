@@ -201,7 +201,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes))
         await r.enqueue([.init(.click(elementId: "e03"))])
         #expect(await r.run().map(\.1) == [.done])
-        #expect(await sink.events.count == 3)
+        #expect(await sink.events == [.press(elementId: "e03", at: ScreenPoint(x: 140, y: 110))])
     }
 
     @Test func theDefaultConfirmerRefuses() async {
@@ -256,19 +256,33 @@ struct ActionRunnerTests {
 
     // MARK: pointer and agent cursor
 
-    @Test func clicksNeedDriveModeAndAreAnnounced() async {
-        let off = RecordingEventSink()
-        let r1 = Self.runner(off, pointer: false)
-        await r1.enqueue([.init(.click(elementId: "e02"))])
-        if case .refused? = await r1.run().first?.1 {} else { Issue.record("a click must be refused with Drive mode off") }
-        #expect(await off.events.isEmpty)
-
-        let on = RecordingEventSink()
+    @Test func clicksHappenInTheBackgroundWithDriveOff() async {
+        let sink = RecordingEventSink()
         let events = EventLog()
-        let r2 = Self.runner(on, events: events)
-        await r2.enqueue([.init(.click(elementId: "e02"))])
-        _ = await r2.run()
-        #expect(await on.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold), .mouseUp(.left, at: Self.bold)])
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)])
+        #expect(events.borrows.isEmpty, "the user's pointer is never borrowed")
+    }
+
+    @Test func withoutABackgroundClickDriveOffRefusesWithTheGuideText() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        let r = Self.runner(sink, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.needsDrive)])
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func withoutABackgroundClickDriveOnBorrowsThePointerAfterNotice() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold), .mouseUp(.left, at: Self.bold)])
         #expect(events.borrows.count == 2)
         #expect(events.borrows.first??.app == "Notes" && events.borrows.last! == nil)
     }
@@ -306,9 +320,10 @@ struct ActionRunnerTests {
     @Test func theBorrowNoticeComesAtLeastASecondBeforeTheClick() async {
         let waits = Waits()
         let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
         let events = EventLog()
         let r = Self.runner(sink, events: events, sleep: { await waits.add($0) })
-        await sink.onBeforePost { _ in #expect(await waits.ms.reduce(0, +) >= 1000) }
+        await sink.onBeforePost { e in if case .mouseMove = e { #expect(await waits.ms.last ?? 0 >= 1000) } }
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.done])
         let b = events.borrows.first ?? nil
@@ -342,7 +357,9 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let holder = Holder()
         let events = EventLog()
-        let r = Self.runner(sink, events: events, sleep: { _ in await holder.runner?.observe(Self.userMove) })
+        await sink.setBackgroundPress(false)
+        // The mouse moves during the borrowing notice (the only wait of a second or more).
+        let r = Self.runner(sink, events: events, sleep: { ms in if ms >= 1000 { await holder.runner?.observe(Self.userMove) } })
         await holder.set(r)
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
@@ -356,11 +373,19 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let r = Self.runner(sink, events: events)
         await sink.onBeforePost { e in
-            if case .mouseUp = e { #expect(!events.cursor.contains { $0.phase == .clicked }) }
+            if case .press = e { #expect(!events.cursor.contains { $0.phase == .clicked }) }
         }
         await r.enqueue([.init(.click(elementId: "e02"))])
         _ = await r.run()
         #expect(events.cursor.contains(AgentCursorState(.clicked, at: Self.bold)))
+    }
+
+    @Test func backgroundClicksWaitForTheCursorToo() async {
+        let waits = Waits()
+        let r = Self.runner(RecordingEventSink(), pointer: false, sleep: { await waits.add($0) })
+        await r.enqueue([.init(.click(elementId: "e01")), .init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(await waits.ms == [250, Int((600.0 * 100 / 1440).rounded()) + 250])
     }
 
     @Test func travelScalesWithDistance() {
@@ -386,7 +411,7 @@ struct GatedExecutorTests {
         let sink = RecordingEventSink()
         let o = await Self.exec(sink).execute(Self.cand(.clickElement(elementId: "e02"), target: "e02"), observation: ActionRunnerTests.notesScreen)
         #expect(o.result.status == .acknowledged)
-        #expect(await sink.events.count == 3)
+        #expect(await sink.events == [.press(elementId: "e02", at: ActionRunnerTests.bold)])
     }
 
     @Test func typedTextComesFromThePayload() async {

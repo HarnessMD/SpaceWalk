@@ -45,25 +45,32 @@ public enum EventPlanner {
         public var movesPointer: Bool
     }
 
-    /// - Parameter lastPoint: where the agent last acted; keys and focused-field typing show the
-    ///   ring there, and a scroll with no element scrolls there.
-    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers) -> Plan? {
+    /// - Parameters:
+    ///   - lastPoint: where the agent last acted; keys and focused-field typing show the ring
+    ///     there, and a scroll with no element scrolls there.
+    ///   - usePointer: false (the default) clicks in the background with `press`, which never
+    ///     touches the user's pointer. True plans the real-pointer click, Drive mode's fallback.
+    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, usePointer: Bool = false) -> Plan? {
+        func click(_ id: String, _ button: MouseButton, _ p: ScreenPoint) -> [[InputEvent]] {
+            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]]
+                       : [[.press(elementId: id, at: p)]]
+        }
         switch action {
-        case .click(_, let button):
-            guard let t = target else { return nil }
+        case .click(let id, let button):
+            guard let t = target, button == .left || usePointer else { return nil }
             let p = ScreenPoint(t.frame)
-            return Plan(groups: [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]], point: p, movesPointer: true)
+            return Plan(groups: click(id, button, p), point: p, movesPointer: usePointer)
         case .type(let text, let id):
             var groups: [[InputEvent]] = []
             var point = lastPoint
-            if id != nil {
+            if let id {
                 guard let t = target else { return nil }
                 let p = ScreenPoint(t.frame)
                 point = p
-                groups = [[.mouseMove(to: p)], [.mouseDown(.left, at: p), .mouseUp(.left, at: p)]]
+                groups = click(id, .left, p)
             }
             groups += chunks(text, textChunk).map { [.text($0)] }
-            return Plan(groups: groups, point: point, movesPointer: id != nil)
+            return Plan(groups: groups, point: point, movesPointer: usePointer && id != nil)
         case .key(let combo):
             let m = combo.modifiers.union(held)
             return Plan(groups: [[.keyDown(combo.key, modifiers: m), .keyUp(combo.key, modifiers: m)]], point: lastPoint, movesPointer: false)
@@ -254,24 +261,34 @@ public actor ActionRunner {
         }
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
-        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) else {
-            return .refused("nothing to act on for \(label)")
-        }
-        if plan.movesPointer {
-            guard allowPointer else { return .refused("moving your pointer is off; turn on Drive mode to allow clicks") }
-        }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
-        let outcome = await act(plan, label: label, app: observation.app.name, started: started,
-                                waitForCursor: plan.movesPointer || step.action.isScroll, typing: typing)
-        if plan.movesPointer {
-            note(.borrowEnded)
-            onEvent(.pointerBorrow(nil))
+        // Anything aimed at an element waits for the agent cursor to get there first.
+        let aimed = step.action.elementId != nil
+        // First in the background: the user's pointer is never touched.
+        if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
+            switch await act(plan, label: label, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
+            case .outcome(let o): return o
+            case .needsPointer: break
+            }
         }
-        return outcome
+        // The background click was not possible. Only Drive mode may borrow the real pointer.
+        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, usePointer: true),
+              plan.movesPointer else { return .refused("nothing to act on for \(label)") }
+        guard allowPointer else { return .refused(Self.needsDrive) }
+        let result = await act(plan, label: label, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        note(.borrowEnded)
+        onEvent(.pointerBorrow(nil))
+        if case .outcome(let o) = result { return o }
+        return .failed("the click could not be sent")
     }
 
+    /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is off.
+    public static let needsDrive = "I can't click that without using your pointer. I can show you where it is, or you can turn on Drive mode in Settings > Safety."
+
+    private enum ActResult { case outcome(Outcome), needsPointer }
+
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> Outcome {
+    private func act(_ plan: EventPlanner.Plan, label: String, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.
         let to = plan.point ?? lastPoint
@@ -288,7 +305,7 @@ public actor ActionRunner {
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
-            guard epoch == started else { return .cancelled("you took over before it ran") }
+            guard epoch == started else { return .outcome(.cancelled("you took over before it ran")) }
         }
 
         // 3. The events, a whole group at a time, checking for a takeover before each group.
@@ -296,21 +313,25 @@ public actor ActionRunner {
         for group in plan.groups {
             guard epoch == started else {
                 if posted > 0 { note(.posted(action: label, events: posted)) }
-                return .cancelled("you took over during the action")
+                return .outcome(.cancelled("you took over during the action"))
             }
             for event in group {
-                do { try await sink.post(event); posted += 1 } catch {
+                do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
+                    return .needsPointer
+                } catch {
                     note(.posted(action: label, events: posted))
-                    return .failed("could not send input: \(error)")
+                    return .outcome(.failed("could not send input: \(error)"))
                 }
             }
         }
         note(.posted(action: label, events: posted))
         // The click ripple plays only once the click has been posted.
-        if plan.groups.joined().contains(where: { if case .mouseDown = $0 { return true }; return false }) {
+        if plan.groups.joined().contains(where: {
+            switch $0 { case .mouseDown, .press: return true; default: return false }
+        }) {
             cursor(AgentCursorState(.clicked, at: to))
         }
-        return .done
+        return .outcome(.done)
     }
 
     // MARK: interruption
