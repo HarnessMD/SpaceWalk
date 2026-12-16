@@ -33,8 +33,9 @@ Rule in code: `InputObservation.cancels(targetApp:pointerBorrowed:)`. Tests: `Ac
 
 ## Pause, stop and resume (wireframe 04)
 
-- A takeover pauses the runner ("Paused because you took over."), and the kill switch or Stop stops it ("Stopped."). Either way the queue is cancelled, and every later step is refused with "SpaceWalk is paused, so nothing was done." or "SpaceWalk was stopped, so nothing was done."
+- A takeover pauses the runner ("You took over."), and the kill switch or Stop stops it ("Stopped."). Either way the queue is cancelled, and every later step is refused with "SpaceWalk is paused, so nothing was done." or "SpaceWalk was stopped, so nothing was done."
 - `ActionRunner.resume()` is the only way back. It also runs `beginTask()`, so the app pin is cleared.
-- `PanelHost` (JevMac) implements the panel's `PanelCommands` over the runner. Resume calls `resume()`. Stop and `kill()` call `stop()`.
+- `PanelHost` (JevMac) implements the panel's `PanelCommands` over the runner. Resume calls `resume()`, then `Replanning.continueTask()` to plan from a fresh observation. Stop and `kill()` call `stop()`.
+- The runner sends `taskScope(app:visibility:)`: at task start, when the pin moves, from the hit test (front, covered, or unknown when the point can't be read), and again just before a Drive-off covered refusal. The host keeps it, the agent cursor's last state, and the last refusal or failure sentence (`notice`) for the views.
 - A fresh instruction (`submit`) calls `resume()` and `beginTask()`, then hands the text to the `Replanning` hook (phase 3). That starts a fresh task after a takeover or a stop.
 - The host shows `.paused(step:reason:)` with the runner's notice, or `.stopped(count:)`. It reads the runner's state after every takeover or stop event, including the kill switch the runner sees itself.

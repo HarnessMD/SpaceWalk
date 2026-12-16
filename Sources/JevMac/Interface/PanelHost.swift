@@ -13,9 +13,19 @@ public final class PanelHost: PanelCommands {
     public private(set) var activity: PanelActivity = .ready
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
-    /// The takeover notice while the user has taken over ("Paused because you took over.",
-    /// or the app-switch notice). Nil otherwise.
+    /// The takeover notice while the user has taken over ("You took over.", or the app-switch
+    /// notice). Nil otherwise.
     public private(set) var takenOver: String?
+    /// The last refusal or failure sentence ("I can't click Export while Notes is behind another
+    /// window. …"), shown on Ready until the next command. Nil otherwise.
+    public private(set) var notice: String?
+    /// The task's app and whether it is in front (`SessionEvent.taskScope`), for the scope
+    /// outline. Nil app before a task has started.
+    public private(set) var taskApp: String?
+    public private(set) var visibility: WindowVisibility = .unknown
+    /// The agent cursor's last state, so the views map it themselves (acting, showing): the
+    /// host never parses its label.
+    public private(set) var cursor: AgentCursorState?
     public private(set) var dock: PanelDock = .center
     public private(set) var dragOffset: CGFloat = 0
     public private(set) var scope: ViewingScope = .window
@@ -55,12 +65,14 @@ public final class PanelHost: PanelCommands {
     /// The kill switch, from a hotkey handled outside the runner. The same as Stop.
     public func kill() { stopAll() }
 
-    /// The Resume button: the only way back after a takeover. Cancelled steps stay cancelled.
+    /// The Resume button: the only way back after a takeover. Cancelled steps stay cancelled;
+    /// the loop plans the task again from a fresh observation.
     public func resume() {
         pending = Task {
             await runner.resume()
-            reason = nil
+            reason = nil; notice = nil
             await sync()
+            await replanner.continueTask()
         }
     }
 
@@ -71,7 +83,7 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             await runner.resume()
             await runner.beginTask()
-            reason = nil; step = nil; done = 0
+            reason = nil; step = nil; done = 0; notice = nil
             await sync()
             await replanner.replan(text)
         }
@@ -125,8 +137,10 @@ public final class PanelHost: PanelCommands {
         for event in events {
             switch event {
             case .agentCursor(let s):
+                cursor = s
                 switch s.phase {
                 case .acting, .typing:
+                    notice = nil
                     if let label = s.label { step = label }
                     if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
                 case .idle, .hidden:
@@ -134,7 +148,9 @@ public final class PanelHost: PanelCommands {
                 default: break
                 }
             case .executed(_, let outcome):
-                if outcome.result.status != .failed { done += 1 }
+                if outcome.result.status != .failed { done += 1 } else { notice = outcome.result.detail }
+            case .taskScope(let app, let v):
+                taskApp = app; visibility = v
             case .cancelled(let why):
                 reason = why
                 changed = true

@@ -103,6 +103,8 @@ public enum EventSinkError: Error, Equatable {
     case wrongElement(String, detail: String = "")
     /// Another app's window is over the click point: the target app is behind it.
     case covered
+    /// The hit test could not read what is under the point.
+    case unreadable
 }
 
 /// A sink that keeps every event in order. For tests, and for dry runs.

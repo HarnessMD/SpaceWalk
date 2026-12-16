@@ -6,8 +6,11 @@ import Synchronization
 /// Phase 3's loop, faked: it records what it was handed.
 final class RecordingReplanner: Replanning {
     let got = Mutex<[String]>([])
+    let continued = Mutex(0)
     func replan(_ instruction: String) async { got.withLock { $0.append(instruction) } }
+    func continueTask() async { continued.withLock { $0 += 1 } }
     var instructions: [String] { got.withLock { $0 } }
+    var continues: Int { continued.withLock { $0 } }
 }
 
 @MainActor
@@ -25,7 +28,8 @@ struct PanelHostTests {
     }
 
     @Test func aTakeoverShowsPausedAndOnlyResumeBringsItBack() async {
-        let host = Self.host()
+        let replanner = RecordingReplanner()
+        let host = Self.host(replanner: replanner)
         host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
         #expect(host.activity == .acting(step: "Click Bold"))
         await host.runner.takeOver()
@@ -40,7 +44,27 @@ struct PanelHostTests {
         #expect(host.runState == .ready)
         #expect(host.activity == .ready)
         #expect(host.takenOver == nil)
+        #expect(replanner.continues == 1, "the loop plans again from a fresh observation")
         #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]))
+    }
+
+    @Test func theScopeOutlineAndTheLastFailureAreKept() async {
+        let host = Self.host()
+        host.handle(.taskScope(app: "Notes", visibility: .covered))
+        #expect(host.taskApp == "Notes")
+        #expect(host.visibility == .covered)
+        let sentence = "I can't click Export while Notes is behind another window. Bring Notes to the front, then ask again."
+        let failed = ExecutionOutcome(result: ActionResult(dispatchId: "d1", status: .failed, detail: sentence, tookMs: 0),
+                                      verification: Verification(dispatchId: "d1", expected: "", observed: "", outcome: .unknown,
+                                                                 evidence: .none, nextStep: "observe"))
+        let entry = LedgerEntry(dispatchId: "d1", utteranceId: "u1", revision: 0, snapshotId: "s1", candidateId: "c1",
+                                dispatchedAt: 0, status: .failed)
+        host.handle(.executed(entry, failed))
+        #expect(host.notice == sentence)
+        #expect(host.activity == .ready)
+        host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
+        #expect(host.notice == nil, "a new step clears it")
+        #expect(host.cursor == AgentCursorState(.acting, label: "Click Bold"))
     }
 
     @Test func theAppSwitchNoticeIsThePausedReason() async {
