@@ -4,11 +4,12 @@ Several people build SpaceWalk at the same time. Each part talks to the others o
 
 | Seam | Protocol | What crosses it | Phase and owner |
 |---|---|---|---|
-| Element list | `Perceiving` (`Session.swift`) | `Observation`: the front app, focused field, and up to 100 `Element`s from accessibility and OCR, with stable ids per snapshot | 1, perception |
+| Element list | `Perceiving` (`Session.swift`) | `Observation`: the front app, focused field, and up to 100 `Element`s from accessibility and OCR, with stable ids per snapshot. `withheld`: controls left out because they are on the deny list. Deciders never pick them; the gate uses them for its card, and the merge uses them as shields | 1, perception |
 | Transcript | `SpeechProvider` (`JevMac/SpeechProvider.swift`) emits `SpeechEvent` and `TranscriptEvent`; `UtteranceAssembler` turns them into an `Utterance` for the core | `Utterance`: raw text (never normalised), `isFinal`, `intentEpoch` | 4, voice |
 | Decider | `Decider` (`Decider.swift`) | `DecisionBatch` in, `StepDecisions` out. One batched call per step | 3, models |
 | Executor | `Executing` (`Session.swift`) | One `Candidate` in, `ExecutionOutcome` (result plus verification) out | 2, actuation |
-| UI | none: the UI only listens to `SessionEvent` | Events for the panel, the agent cursor and the confirmation card | UI |
+| Confirmation | `Confirmer` (`confirm(ConfirmationRequest) async -> ConfirmationAnswer`) | A request with its own id, category, reason, exact preview, origin (the user's words or screen text) and issue time. The answer is yes, no or timedOut. The runner accepts one answer per id and refuses late ones. The default refuses everything | 2, gate; card in UI |
+| UI | none: the UI only listens to `SessionEvent`, including `agentCursor` and `pointerBorrow` | Events for the panel, the agent cursor, the pointer-borrow banner and the confirmation card | UI |
 
 ## Rules
 
