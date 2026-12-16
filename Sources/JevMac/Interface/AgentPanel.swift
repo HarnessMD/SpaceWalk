@@ -3,6 +3,7 @@ import SwiftUI
 /// The host supplies redacted display text. No screen, audio or input access here.
 @MainActor public protocol PanelCommands {
     func stopAll()
+    func dock(trailing: Bool)
     func resume()
     func submit(_ draft: String)
 }
@@ -26,11 +27,20 @@ public enum PanelActivity: Equatable {
 public struct AgentPanel: View {
     let activity: PanelActivity
     let scope: String
+    let model: String
+    let completed: [String]
+    let fallback: String?
+    @State private var escape: ContinuousClock.Instant?
     let commands: any PanelCommands
     @Binding var draft: String
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    public init(activity: PanelActivity, scope: String, draft: Binding<String>, commands: any PanelCommands) {
+    public init(activity: PanelActivity, scope: String, draft: Binding<String>, commands: any PanelCommands,
+                model: String = "Eos · On this Mac · Free", completed: [String] = [],
+                fallback: String? = nil) {
+        self.model = model
+        self.completed = completed
+        self.fallback = fallback
         self.activity = activity
         self.scope = scope
         self._draft = draft
@@ -46,6 +56,11 @@ public struct AgentPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Label("SpaceWalk", systemImage: "cursorarrow.rays").font(.headline)
+                    .gesture(DragGesture(minimumDistance: 20).onEnded {
+                        commands.dock(trailing: $0.translation.width > 0)
+                    })
+                    .accessibilityAction(named: "Dock top left") { commands.dock(trailing: false) }
+                    .accessibilityAction(named: "Dock top right") { commands.dock(trailing: true) }
                 Text(activity.title).bold()
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(paused ? Color.yellow : Color(red: 0.36, green: 0.24, blue: 0.96), in: Capsule())
@@ -53,12 +68,25 @@ public struct AgentPanel: View {
                 Spacer()
                 Button(action: commands.stopAll) {
                     Label("Stop", systemImage: "stop.fill").fontWeight(.semibold)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 12).padding(.vertical, 3)
                 }
                 .buttonStyle(.borderedProminent).tint(Color(red: 0.70, green: 0.09, blue: 0.09))
                 .accessibilityLabel("Stop all actions")
             }
-            Label("Seeing: \(scope)", systemImage: "eye").foregroundStyle(.secondary)
+            HStack {
+                Label("Seeing: \(scope)", systemImage: "eye")
+                    .padding(6).background(.quaternary, in: Capsule())
+                Spacer()
+                Text(verbatim: model).font(.callout)
+            }
+            if let fallback {
+                Label(fallback, systemImage: "exclamationmark.triangle.fill")
+                    .padding(8).background(.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if !completed.isEmpty {
+                Label(completed.suffix(3).joined(separator: "  ›  "), systemImage: "checkmark.circle")
+                    .font(.callout)
+            }
             content.font(.title3).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
@@ -69,14 +97,23 @@ public struct AgentPanel: View {
                 } else if case .listening = activity {
                     Text("Release to finish")
                 } else {
-                    Label("Hold to talk", systemImage: "mic.slash")
+                    Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
                 }
             }.foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 470, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(paused ? Color.yellow : .secondary.opacity(0.4)))
-        .environment(\.colorScheme, .dark)
+        .onKeyPress(.escape, phases: .down) { _ in
+            let now = ContinuousClock.now
+            if let last = escape, now - last <= .seconds(1) {
+                escape = nil
+                commands.stopAll()
+            } else {
+                escape = now
+            }
+            return .handled
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -113,6 +150,7 @@ public struct AgentPanel: View {
 #if DEBUG
 struct SampleCommands: PanelCommands {
     func stopAll() {}
+    func dock(trailing: Bool) {}
     func resume() {}
     func submit(_ draft: String) {}
 }
