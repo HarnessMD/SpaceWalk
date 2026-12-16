@@ -165,7 +165,7 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the notes", isFinal: false, at: 0))
         try? await Task.sleep(for: .milliseconds(30))
         await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the notes app", isFinal: true, at: 0.03))
-        try? await Task.sleep(for: .milliseconds(500))
+        await settle { !executor.summaries.isEmpty }
         #expect(executor.summaries == ["open_app Notes"])
 
         // Free text: "google search norbert" in flight when the final arrives; the superseded
@@ -173,8 +173,16 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "google search norbert", isFinal: false, at: 1))
         try? await Task.sleep(for: .milliseconds(30))
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "google search norbert wiener", isFinal: true, at: 1.03))
-        try? await Task.sleep(for: .milliseconds(600))
+        await settle { executor.summaries.count >= 2 }
         #expect(executor.summaries == ["open_app Notes", "web_search google 'norbert wiener'"])
+    }
+
+    /// Waits until `ready` holds (at most 5 s), then a further 300 ms so a duplicate or late step
+    /// still shows up. A fixed sleep raced the 120 ms fake decider on slow CI runners (#62).
+    private func settle(_ ready: () -> Bool) async {
+        let end = Date().addingTimeInterval(5)
+        while !ready() && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
+        try? await Task.sleep(for: .milliseconds(300))
     }
 
     @Test func failedDecisionsShowAPlainSentenceNotTheRawError() async {
