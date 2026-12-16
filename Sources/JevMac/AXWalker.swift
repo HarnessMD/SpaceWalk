@@ -8,10 +8,17 @@ import JevCore
 /// `Config.walkTimeCapSeconds`; returns visible actionable elements in reading order, labelled
 /// off-screen pressables, and the live references the executor needs to act on them.
 public enum AXWalker {
-    public struct Result: @unchecked Sendable {
+    public typealias Result = Walk<AXUIElement>
+
+    /// `Ref` is what the source uses to name a node: a live `AXUIElement`, or an index into a
+    /// recorded tree.
+    public struct Walk<Ref>: @unchecked Sendable {
         public var elements: [Element] = []
         public var offscreen: [Element] = []
-        public var refs: [String: AXUIElement] = [:]
+        public var refs: [String: Ref] = [:]
+        /// Controls left out because their label is on the deny list ("Send", "Delete"). Kept apart
+        /// so that text recognition does not offer them again under another name.
+        public var withheld: [Element] = []
         public var truncated = false
         public var nodes = 0
         public var collapsed = 0
@@ -33,39 +40,28 @@ public enum AXWalker {
     static let alwaysPressable: Set<String> = [kAXButtonRole, kAXMenuButtonRole, kAXPopUpButtonRole, "AXLink", kAXCheckBoxRole, kAXRadioButtonRole,
                                                kAXMenuItemRole, kAXDisclosureTriangleRole, kAXIncrementorRole, kAXSliderRole, "AXTab", kAXMenuBarItemRole]
 
-    private struct Node {
-        var el: AXUIElement
-        var role: String
-        var subrole: String?
-        var title: String?
-        var description: String?
-        var value: String?
-        var placeholder: String?
-        var enabled: Bool
-        var frame: Frame?
-        var children: [AXUIElement]
-        var depth: Int
-    }
+    private struct Found<Ref> { var element: Element; var ref: Ref; var key: String; var priority: Int }
 
     public static func walk(pid: pid_t, screen: Frame? = nil) -> Result {
+        guard let root = AX.focusedWindow(AX.app(pid)) else { return Result() }
+        let isBrowser = Browser.isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
+        return walk(LiveAXTree(), root: root, windowFrame: AX.frame(root), display: screen ?? displayFrame(), isBrowser: isBrowser)
+    }
+
+    /// The walk itself, over any source: the live tree, or a recorded one in tests.
+    public static func walk<S: AXTreeSource>(_ source: S, root: S.Ref, windowFrame: Frame?, display: Frame, isBrowser isBrowserWindow: Bool) -> Walk<S.Ref> {
         let t0 = Mono.now()
-        var result = Result()
-        let app = AX.app(pid)
-        guard let root = AX.focusedWindow(app) else { result.tookMs = (Mono.now() - t0) * 1000; return result }
-        let display = screen ?? Self.displayFrame()
-        let isBrowserWindow = Browser.isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
-        let windowFrame = AX.frame(root)
+        var result = Walk<S.Ref>()
         result.windowFrame = windowFrame
         let visible = windowFrame.map { intersect($0, display) } ?? display
         var isRowVisible: (Frame) -> Bool = { f in overlaps(f, visible) }
         if visible.width < 1 || visible.height < 1 { isRowVisible = { _ in true } }
 
-        struct Found { var element: Element; var ref: AXUIElement; var key: String; var priority: Int }
-        var found: [Found] = []
-        var offscreen: [Found] = []
+        var found: [Found<S.Ref>] = []
+        var offscreen: [Found<S.Ref>] = []
         // Breadth first: toolbars and top-level controls are shallow, so they make the cut even
         // when a deep web area or note body exhausts the node or time budget.
-        var queue: [(AXUIElement, Int, String, String?, Bool)] = [(root, 0, "", nil, false)]   // element, depth, parent role, named container, inside web content
+        var queue: [(S.Ref, Int, String, String?, Bool)] = [(root, 0, "", nil, false)]   // element, depth, parent role, named container, inside web content
         var head = 0
         let deadline = t0 + Config.walkTimeCapSeconds
 
@@ -73,7 +69,8 @@ public enum AXWalker {
             let (el, depth, parentRole, container, inWeb) = queue[head]; head += 1
             if result.nodes >= Config.walkNodeCap || Mono.now() > deadline { result.truncated = true; break }
             result.nodes += 1
-            guard let node = read(el, depth: depth) else { continue }
+            guard let (raw, children) = source.read(el) else { continue }
+            let node = raw.usable
             if node.role == kAXMenuBarRole || node.role == kAXMenuRole { continue }
             // A browser's tab strip: every tab is a page title, which is never sent (plan section 5).
             if parentRole == kAXTabGroupRole, node.role == kAXRadioButtonRole { continue }
@@ -90,22 +87,21 @@ public enum AXWalker {
             } else if alwaysPressable.contains(node.role) {
                 pressable = true
             } else {
-                pressable = !Set(AX.actions(el)).isDisjoint(with: pressActions)
+                pressable = !Set(source.actions(el)).isDisjoint(with: pressActions)
             }
             let candidate = node.enabled && (pressable || editable || selectableRow)
             if candidate, let frame = node.frame, !tooSmall {
-                let text = label(for: node, el: el)
-                if !Config.isDenied(text: text) {
-                    let role = AX.normalizeRole(node.role, subrole: node.subrole)
-                    let where_ = gridWord(frame, in: windowFrame ?? display)
-                    let e = Element(id: "", role: role, text: String(text.prefix(Config.maxElementTextChars)), where: where_, editable: editable,
-                                    secure: node.subrole == "AXSecureTextField", frame: frame, container: container)
-                    // Page content outranks browser chrome when the element cap bites.
-                    let f = Found(element: e, ref: el, key: "\(role)|\(e.text)|\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width)),\(Int(frame.height))",
-                                  priority: inWeb || !isBrowserWindow ? 0 : 1)
-                    if onScreen { found.append(f) }
-                    else if pressable, !text.isEmpty { offscreen.append(f) }
-                }
+                let text = label(for: node, children: children, in: source)
+                let role = AX.normalizeRole(node.role, subrole: node.subrole)
+                let where_ = gridWord(frame, in: windowFrame ?? display)
+                let e = Element(id: "", role: role, text: String(text.prefix(Config.maxElementTextChars)), where: where_, editable: editable,
+                                secure: node.subrole == "AXSecureTextField", frame: frame, container: container)
+                // Page content outranks browser chrome when the element cap bites.
+                let f = Found(element: e, ref: el, key: "\(role)|\(e.text)|\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width)),\(Int(frame.height))",
+                              priority: inWeb || !isBrowserWindow ? 0 : 1)
+                if Config.isDenied(text: text) { if onScreen { result.withheld.append(e) } }
+                else if onScreen { found.append(f) }
+                else if pressable, !text.isEmpty { offscreen.append(f) }
             }
             // Children: a container is never a candidate, but what is inside it is. Off-screen
             // subtrees are not walked (their pressables surface through the off-screen list only
@@ -117,7 +113,7 @@ public enum AXWalker {
                    let name = (node.description ?? node.title)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 30 {
                     named = name
                 }
-                for c in node.children { queue.append((c, depth + 1, node.role, named, inWeb || node.role == "AXWebArea")) }
+                for c in children { queue.append((c, depth + 1, node.role, named, inWeb || node.role == "AXWebArea")) }
             }
         }
 
@@ -130,7 +126,7 @@ public enum AXWalker {
         // Dedupe by (role, text, frame), then collapse identical descriptions (role, text, where).
         var seenKeys = Set<String>()
         var seenDesc = Set<String>()
-        var kept: [Found] = []
+        var kept: [Found<S.Ref>] = []
         for f in found {
             guard seenKeys.insert(f.key).inserted else { continue }
             let desc = "\(f.element.role)|\(f.element.text)|\(f.element.where)"
@@ -160,43 +156,11 @@ public enum AXWalker {
         return result
     }
 
-    // MARK: Reading
-
-    private static func read(_ el: AXUIElement, depth: Int) -> Node? {
-        AX.callCount += 1
-        var values: CFArray?
-        let names = attributes as CFArray
-        guard AXUIElementCopyMultipleAttributeValues(el, names, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-              let arr = values as? [AnyObject], arr.count == attributes.count else { return nil }
-        func str(_ i: Int) -> String? {
-            let v = arr[i]
-            if let s = v as? String { return s }
-            if let n = v as? NSNumber { return n.stringValue }
-            if let a = v as? NSAttributedString { return a.string }
-            return nil
-        }
-        func els(_ i: Int) -> [AXUIElement] { (arr[i] as? [AXUIElement]) ?? [] }
-        let role = str(0) ?? ""
-        var frame: Frame?
-        if CFGetTypeID(arr[5]) == AXValueGetTypeID(), CFGetTypeID(arr[6]) == AXValueGetTypeID() {
-            var p = CGPoint.zero, s = CGSize.zero
-            if AXValueGetValue(arr[5] as! AXValue, .cgPoint, &p), AXValueGetValue(arr[6] as! AXValue, .cgSize, &s) {
-                frame = Frame(x: p.x, y: p.y, width: s.width, height: s.height)
-            }
-        }
-        var children = els(7)
-        if listRoles.contains(role), children.count > 24, let visible = AX.attr(el, kAXVisibleChildrenAttribute) as? [AXUIElement], !visible.isEmpty {
-            children = visible
-        }
-        var value: String? = nil
-        if role == kAXStaticTextRole, let v = AX.string(el, kAXValueAttribute) { value = String(v.prefix(120)) }
-        return Node(el: el, role: role, subrole: str(1), title: str(2), description: str(3), value: value, placeholder: str(8),
-                    enabled: (arr[4] as? NSNumber)?.boolValue ?? true, frame: frame, children: children, depth: depth)
-    }
+    // MARK: Labels
 
     /// Title, else description, else placeholder (fields), else adopted static text from shallow
     /// children, capped (plan section 5).
-    private static func label(for node: Node, el: AXUIElement) -> String {
+    private static func label<S: AXTreeSource>(for node: AXNode, children: [S.Ref], in source: S) -> String {
         // Window controls carry no title; their subrole is the label.
         switch node.subrole {
         case "AXCloseButton": return Element.closeWindowLabel
@@ -214,18 +178,18 @@ public enum AXWalker {
         // content is the user's, and a note body would cost dozens of calls.
         if textRoles.contains(node.role) { return "" }
         var parts: [String] = []
-        var queue: [(AXUIElement, Int)] = node.children.prefix(8).map { ($0, 1) }
+        var queue: [(S.Ref, Int)] = children.prefix(8).map { ($0, 1) }
         var visited = 0
         while !queue.isEmpty, visited < 12, parts.joined(separator: " ").count < Config.maxAdoptedLabelChars {
             let (c, d) = queue.removeFirst()
             visited += 1
             // One multi-attribute read per child: a labelled child (a cell with a description, a
             // static text with a value) contributes and is not descended into.
-            guard let child = read(c, depth: d) else { continue }
+            guard let (child, grandchildren) = source.read(c) else { continue }
             let own = [child.title, child.description, child.role == kAXStaticTextRole ? child.value : nil]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
             if let own { parts.append(own) }
-            else if d < 3, child.role != kAXTextAreaRole { for g in child.children.prefix(6) { queue.append((g, d + 1)) } }
+            else if d < 3, child.role != kAXTextAreaRole { for g in grandchildren.prefix(6) { queue.append((g, d + 1)) } }
         }
         return clean(String(parts.joined(separator: " ").prefix(Config.maxAdoptedLabelChars)))
     }
