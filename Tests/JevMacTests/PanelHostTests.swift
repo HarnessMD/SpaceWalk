@@ -129,6 +129,39 @@ struct PanelHostTests {
         #expect(replanner.instructions.isEmpty)
     }
 
+    static func failed(_ detail: String) -> SessionEvent {
+        let o = ExecutionOutcome(result: ActionResult(dispatchId: "d2", status: .failed, detail: detail, tookMs: 0),
+                                 verification: Verification(dispatchId: "d2", expected: "", observed: "", outcome: .unknown,
+                                                            evidence: .none, nextStep: "observe"))
+        return .executed(LedgerEntry(dispatchId: "d2", utteranceId: "u1", revision: 0, snapshotId: "s1", candidateId: "c1",
+                                     dispatchedAt: 0, status: .failed), o)
+    }
+
+    @Test func aCutOffStepIsNoNoticeWhilePausedOrStopped() async {
+        // Pam: Paused must not say it twice, and Stopped must not say "You took over".
+        let host = Self.host()
+        await host.runner.takeOver()
+        host.handle(Self.failed(ActionRunner.tookOverBefore))
+        await host.sync()
+        #expect(host.notice == nil)
+        #expect(host.activity == .paused(step: "", reason: "You took over."))
+
+        host.stopAll()
+        await host.pending?.value
+        host.handle(Self.failed(ActionRunner.stoppedBefore))
+        #expect(host.notice == nil)
+        #expect(host.activity == .stopped(count: 0))
+    }
+
+    @Test func aStepCutOffPartwayKeepsTheHalfDoneWarningAsThePausedReason() async {
+        let host = Self.host()
+        await host.runner.takeOver()
+        host.handle(Self.failed(ActionRunner.tookOverDuring))
+        await host.sync()
+        #expect(host.activity == .paused(step: "", reason: ActionRunner.tookOverDuring))
+        #expect(host.notice == nil)
+    }
+
     @Test func placementAndScopeAreKept() {
         let host = Self.host()
         host.dock(.right)

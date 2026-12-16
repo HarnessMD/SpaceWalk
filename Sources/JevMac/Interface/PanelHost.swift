@@ -44,6 +44,9 @@ public final class PanelHost: PanelCommands {
     @ObservationIgnored private var step: String?
     @ObservationIgnored private var reason: String?
     @ObservationIgnored private var done = 0
+    /// A takeover or a stop was heard and nothing has started since: the Paused reason or the
+    /// Stopped line already says what happened, so the cut-off step's outcome is no notice (Pam).
+    @ObservationIgnored private var interrupted = false
 
     /// `makeRunner` builds the runner with the event sink it is given, so every runner event
     /// reaches the host in order. Other session events go to `handle(_:)`.
@@ -74,7 +77,7 @@ public final class PanelHost: PanelCommands {
     public func resume() {
         pending = Task {
             await runner.resume()
-            reason = nil; notice = nil
+            reason = nil; notice = nil; interrupted = false
             await sync()
             await replanner.continueTask()
         }
@@ -87,7 +90,7 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             await runner.resume()
             await runner.beginTask()
-            reason = nil; step = nil; done = 0; notice = nil
+            reason = nil; step = nil; done = 0; notice = nil; interrupted = false
             await sync()
             await replanner.replan(text)
         }
@@ -144,7 +147,7 @@ public final class PanelHost: PanelCommands {
                 cursor = s
                 switch s.phase {
                 case .acting, .typing:
-                    notice = nil
+                    notice = nil; interrupted = false
                     if let label = s.label { step = label }
                     if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
                 case .idle, .hidden:
@@ -152,11 +155,20 @@ public final class PanelHost: PanelCommands {
                 default: break
                 }
             case .executed(_, let outcome):
-                if outcome.result.status != .failed { done += 1 } else { notice = outcome.result.detail }
+                if outcome.result.status != .failed {
+                    done += 1
+                } else if !interrupted {
+                    notice = outcome.result.detail
+                } else if outcome.result.detail == ActionRunner.tookOverDuring {
+                    // Cut off partway by the user: keep the half-done warning as the Paused reason.
+                    reason = outcome.result.detail
+                    changed = true
+                }
             case .taskScope(let app, let v):
                 taskApp = app; visibility = v
             case .cancelled(let why):
                 reason = why
+                interrupted = true
                 changed = true
             default: break
             }
