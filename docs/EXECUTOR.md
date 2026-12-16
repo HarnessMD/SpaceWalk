@@ -35,6 +35,6 @@ Rule in code: `InputObservation.cancels(targetApp:pointerBorrowed:)`. Tests: `Ac
 
 - A takeover pauses the runner ("Paused because you took over."), and the kill switch or Stop stops it ("Stopped."). Either way the queue is cancelled, and every later step is refused with "SpaceWalk is paused, so nothing was done." or "SpaceWalk was stopped, so nothing was done."
 - `ActionRunner.resume()` is the only way back. It also runs `beginTask()`, so the app pin is cleared.
-- The panel's Resume button calls `resume()`.
-- A new command while the runner is paused or stopped calls `resume()` before its first candidate. That starts a fresh task.
-- Both calls are wired in the integration step that puts the executor into the session.
+- `PanelHost` (JevMac) implements the panel's `PanelCommands` over the runner. Resume calls `resume()`. Stop and `kill()` call `stop()`.
+- A fresh instruction (`submit`) calls `resume()` and `beginTask()`, then hands the text to the `Replanning` hook (phase 3). That starts a fresh task after a takeover or a stop.
+- The host shows `.paused(step:reason:)` with the runner's notice, or `.stopped(count:)`. It reads the runner's state after every takeover or stop event, including the kill switch the runner sees itself.
