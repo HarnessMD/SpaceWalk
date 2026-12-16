@@ -21,7 +21,9 @@ public struct PointerNotice: Equatable {
     func drag(horizontalOffset: CGFloat)
     func setScope(_ scope: ViewingScope)
     func revokeHostedVision()
+    /// Explicit continuation. The host resumes the runner and replans from a fresh observation.
     func resume()
+    /// Starts a fresh task. After pause or Stop, the host must reset the runner before planning.
     func submit(_ draft: String)
 }
 
@@ -32,6 +34,13 @@ public enum PanelActivity: Equatable {
     case acting(step: String)
     case paused(step: String, reason: String = "You took over.")
     case stopped(count: Int)
+
+    var offersNewInstructions: Bool {
+        switch self {
+        case .paused, .stopped: true
+        default: false
+        }
+    }
 
     var active: Bool {
         switch self {
@@ -63,6 +72,8 @@ public struct AgentPanel: View {
     let hostedVision: Bool
     let showHints: Bool
     let dock: PanelDock
+    @State private var editingInstructions = false
+    @FocusState private var instructionsFocused: Bool
     @State private var choosingScope = false
     @State private var escape: ContinuousClock.Instant?
     let commands: any PanelCommands
@@ -117,6 +128,7 @@ public struct AgentPanel: View {
                 }
                 .buttonStyle(.borderedProminent).tint(activity.active ? Color(red: 0.70, green: 0.09, blue: 0.09) : Color.gray)
                 .disabled(!activity.active)
+                .opacity(activity.active ? 1 : 0.65)
                 .accessibilityLabel("Stop all actions")
             }
             context
@@ -138,28 +150,50 @@ public struct AgentPanel: View {
                     .font(.callout)
             }
             content.font(.title3).fixedSize(horizontal: false, vertical: true)
-            if showHints || paused {
+            if showHints || activity.offersNewInstructions {
                 Divider()
-                HStack {
-                    HStack(spacing: 4) {
-                        Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                        Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                        Text("Stop")
-                    }.accessibilityElement(children: .ignore).accessibilityLabel("Escape twice to stop")
-                Spacer()
-                if paused {
-                    Button("Resume", action: commands.resume)
-                } else if case .listening = activity {
-                    Text("Release to finish")
+                if activity.offersNewInstructions && editingInstructions {
+                    TextField("New instructions", text: $draft)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(.primary)
+                        .padding(7)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .accessibilityLabel("New instructions")
+                        .focused($instructionsFocused)
+                        .onAppear { instructionsFocused = true }
+                        .onSubmit(submitNewTask)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { editingInstructions = false }
+                        Button("Start new task", action: submitNewTask)
+                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 } else {
-                    Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
+                    HStack {
+                        if activity.active || !activity.offersNewInstructions {
+                            HStack(spacing: 4) {
+                                Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                                Text("esc").padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                                Text("Stop")
+                            }.accessibilityElement(children: .ignore).accessibilityLabel("Escape twice to stop")
+                        }
+                        Spacer()
+                        if activity.offersNewInstructions {
+                            Button("Give new instructions") { editingInstructions = true }
+                            if paused { Button("Resume", action: commands.resume) }
+                        } else if case .listening = activity {
+                            Text("Release to finish")
+                        } else {
+                            Label("⌃Space · Tap to open · Hold to talk", systemImage: "mic.slash")
+                        }
+                    }.foregroundStyle(.primary)
                 }
-                }.foregroundStyle(.primary)
             }
         }
         .padding(18).frame(width: 470, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(paused ? Color.yellow : .secondary.opacity(0.4)))
+        .onChange(of: activity) { editingInstructions = false }
         .onKeyPress(.escape, phases: .down) { _ in
             let now = ContinuousClock.now
             if let last = escape, now - last <= .seconds(1) {
@@ -170,6 +204,13 @@ public struct AgentPanel: View {
             }
             return .handled
         }
+    }
+
+    private func submitNewTask() {
+        guard activity.offersNewInstructions, editingInstructions,
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        editingInstructions = false
+        commands.submit(draft)
     }
 
     @ViewBuilder private var context: some View {
@@ -240,14 +281,14 @@ public struct AgentPanel: View {
         case .acting(let step):
             Text(verbatim: step)
         case .stopped(let count):
-            Text("Stopped. \(count) steps done. Nothing else will happen.")
+            Text(count == 1 ? "Stopped. 1 step done. Nothing else will happen." : "Stopped. \(count) steps done. Nothing else will happen.")
         case .paused(let step, let reason):
             VStack(alignment: .leading, spacing: 5) {
                 Label { Text(verbatim: step) } icon: {
                     Image(systemName: "pause.fill").foregroundStyle(.black)
                         .padding(4).background(.yellow, in: Circle())
                 }
-                Text("\(reason) Choose Resume to continue.").font(.body)
+                Text(verbatim: reason).font(.body)
             }
         }
     }

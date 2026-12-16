@@ -2,6 +2,14 @@ import Testing
 @testable import JevMac
 
 struct AgentPanelTests {
+    @Test func freshInstructionsAreAvailableAfterTakeoverAndStop() {
+        #expect(PanelActivity.paused(step: "Open").offersNewInstructions)
+        #expect(PanelActivity.stopped(count: 1).offersNewInstructions)
+        #expect(!PanelActivity.stopped(count: 1).active)
+        #expect(!PanelActivity.acting(step: "Open").offersNewInstructions)
+        #expect(!PanelActivity.ready.offersNewInstructions)
+    }
+
     @Test func activityIsExplicitEvenWithoutColorOrSound() {
         #expect(PanelActivity.ready.title == "Ready")
         #expect(PanelActivity.listening(transcript: "", level: 0).title == "Listening")
