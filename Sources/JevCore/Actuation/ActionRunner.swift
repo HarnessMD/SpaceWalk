@@ -270,8 +270,9 @@ public actor ActionRunner {
             if expected(observation.app) { pinnedApp = observation.app }
         }
         if let pin = pinnedApp, pin.pid != observation.app.pid {
-            takeOver(reason: "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name).")
-            return .cancelled("the front app is \(observation.app.name), not \(pin.name)")
+            let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
+            takeOver(reason: notice)
+            return .cancelled(notice)
         }
         targetApp = observation.app.pid
         if let d = step.decided, target?.role != d.role || target?.text != d.text {
@@ -305,7 +306,7 @@ public actor ActionRunner {
                 guard let again = fresh.element(id: id), let t = target,
                       again.role == t.role, again.text == t.text, again.secure == t.secure else {
                     return epoch == started ? .refused(Self.screenChanged(plain))
-                                            : .cancelled("you took over before it ran")
+                                            : .cancelled(Self.tookOverBefore)
                 }
             }
             // The Yes answered one request. Judge again on the fresh screen: anything the
@@ -315,7 +316,7 @@ public actor ActionRunner {
             case .deny(let why): return .refused(why)
             case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
                 return epoch == started ? .refused(Self.changedWhileAnswering)
-                                        : .cancelled("you took over before it ran")
+                                        : .cancelled(Self.tookOverBefore)
             default: break
             }
         case .allow: break
@@ -323,7 +324,7 @@ public actor ActionRunner {
 
         // 2. The interruption check runs after the safety decision (Freefall B2): a takeover
         // while the card was open cancels the step even if the answer was Yes.
-        guard epoch == started, state == .running else { return .cancelled("you took over before it ran") }
+        guard epoch == started, state == .running else { return .cancelled(Self.tookOverBefore) }
 
         switch step.action {
         case .holdModifiers(let m): held.formUnion(m); return .done
@@ -340,7 +341,7 @@ public actor ActionRunner {
                 lastPoint = to
                 cursor(AgentCursorState(.acting, at: to, travelMs: travel, label: plain))
                 await sleep(travel + timing.restMs)
-                guard epoch == started else { return .cancelled("you took over before it ran") }
+                guard epoch == started else { return .cancelled(Self.tookOverBefore) }
             }
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
@@ -479,7 +480,17 @@ public actor ActionRunner {
     public static let internalFault = "Something went wrong inside SpaceWalk, so nothing was done."
     public static let couldNotFinish = "I couldn't finish that step, so I stopped."
 
-    public static let notYourWords = "the text to type is not in your words, so it was not typed"
+    public static let notYourWords = "That text isn't from your request, so nothing was typed."
+
+    /// Panel sentences for cancels, pauses and answers (Pam; wireframe 04-stop-and-pause).
+    public static let tookOverBefore = "You took over, so nothing was done."
+    public static let tookOverDuring = "You took over partway through, so the step wasn't finished."
+    public static let pausedByYou = "Paused because you took over."
+    public static let stoppedNotice = "Stopped."
+    public static let isPaused = "SpaceWalk is paused, so nothing was done."
+    public static let wasStopped = "SpaceWalk was stopped, so nothing was done."
+    public static let saidNo = "You said no, so nothing was done."
+    public static let noAnswer = "You didn't answer in time, so nothing was done."
 
     /// The cursor's label: a verb and the target's visible name ("Click Export", "Type in
     /// Search"). Never an element id, `Action.summary` or the text being typed.
@@ -571,7 +582,7 @@ public actor ActionRunner {
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
-            guard epoch == started else { return .outcome(.cancelled("you took over before it ran")) }
+            guard epoch == started else { return .outcome(.cancelled(Self.tookOverBefore)) }
         }
 
         // 3. The events, a whole group at a time, checking for a takeover before each group.
@@ -579,7 +590,7 @@ public actor ActionRunner {
         for group in plan.groups {
             guard epoch == started else {
                 if posted > 0 { note(.posted(action: label, events: posted)) }
-                return .outcome(.cancelled("you took over during the action"))
+                return .outcome(.cancelled(Self.tookOverDuring))
             }
             for event in group {
                 do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
@@ -625,7 +636,8 @@ public actor ActionRunner {
         state = .paused
         note(.tookOver(dropped: dropped))
         cursor(AgentCursorState(.paused, at: lastPoint))
-        onEvent(.cancelled(reason: reason ?? (dropped > 0 ? "you took over; \(dropped) queued steps cancelled" : "you took over")))
+        // The struck-through steps in the panel show what was dropped (wireframe 04).
+        onEvent(.cancelled(reason: reason ?? Self.pausedByYou))
     }
 
     /// The kill switch or the Stop button: cancel everything and stop the task.
@@ -635,7 +647,7 @@ public actor ActionRunner {
         beginTask()
         note(.stopped(dropped: dropped))
         cursor(.hidden)
-        onEvent(.cancelled(reason: "stopped"))
+        onEvent(.cancelled(reason: Self.stoppedNotice))
     }
 
     /// The only way back after a takeover or a stop. Cancelled steps stay cancelled.
@@ -695,19 +707,22 @@ public struct GatedExecutor: Executing {
         }
         let steps = Self.steps(for: candidate, span: span(candidate),
                                decided: candidate.targetElementId.flatMap { observation.element(id: $0) })
-        guard await runner.enqueue(steps) else { return out(.failed, "paused: you took over or stopped; resume first") }
+        guard await runner.enqueue(steps) else {
+            return out(.failed, await runner.state == .stopped ? ActionRunner.wasStopped : ActionRunner.isPaused)
+        }
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.
         guard let last = results.first(where: { $0.1 != .done })?.1 ?? (results.count == steps.count ? results.last?.1 : nil) else {
-            return out(.failed, "cancelled: you took over")
+            return out(.failed, ActionRunner.tookOverBefore)
         }
         switch last {
-        case .done: return out(.acknowledged, "sent")
+        case .done: return out(.acknowledged, "Done.")
         case .delegated(let o): return o
         // A refusal is one sentence for the panel (Pam): no "refused:" in front of it.
         case .refused(let why): return out(.failed, why)
-        case .declined(let a): return out(.failed, a == .timedOut ? "no answer in time; not done" : "you said no; not done")
-        case .cancelled(let why): return out(.failed, "cancelled: \(why)")
+        case .declined(let a): return out(.failed, a == .timedOut ? ActionRunner.noAnswer : ActionRunner.saidNo)
+        // Every reason is a full sentence; the panel shows it as it is.
+        case .cancelled(let why): return out(.failed, why)
         case .failed(let why): return out(.failed, why)
         }
     }

@@ -97,7 +97,7 @@ struct ActionRunnerTests {
         await confirmer.setWhileOpen { await r.observe(Self.userClick) }
         await r.enqueue([.init(.click(elementId: "e03")), .init(.key(.named(.tab)))])
         let results = await r.run()
-        #expect(results.map(\.1) == [.cancelled("you took over before it ran")])
+        #expect(results.map(\.1) == [.cancelled(ActionRunner.tookOverBefore)])
         #expect(await sink.events.isEmpty)
         #expect(await r.queue.isEmpty)
         #expect(await r.state == .paused)
@@ -115,7 +115,7 @@ struct ActionRunnerTests {
         #expect(await sink.events == [.keyDown(.character("a"), modifiers: []), .keyUp(.character("a"), modifiers: []),
                                       .keyDown(.character("b"), modifiers: []), .keyUp(.character("b"), modifiers: [])])
         #expect(await r.notes.contains(.tookOver(dropped: 2)))
-        #expect(events.all.contains(.cancelled(reason: "you took over; 2 queued steps cancelled")))
+        #expect(events.all.contains(.cancelled(reason: ActionRunner.pausedByYou)))
         #expect(await r.state == .paused)
     }
 
@@ -125,7 +125,7 @@ struct ActionRunnerTests {
         await sink.onBeforePost { _ in await r.observe(InputObservation(.keyDown, key: .character("x"))) }
         await r.enqueue([.init(.type(text: String(repeating: "a", count: 45), elementId: nil))])
         let results = await r.run()
-        #expect(results.map(\.1) == [.cancelled("you took over during the action")])
+        #expect(results.map(\.1) == [.cancelled(ActionRunner.tookOverDuring)])
         #expect(await sink.events.count == 1)
     }
 
@@ -271,7 +271,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, events: events, perception: ScreenSequence([Self.notesScreen, Self.mailScreen]))
         await r.enqueue([.init(.click(elementId: "e02")), .init(.click(elementId: "e02")), .init(.key(.named(.tab)))])
         let results = await r.run()
-        #expect(results.map(\.1) == [.done, .cancelled("the front app is Mail, not Notes")])
+        #expect(results.map(\.1) == [.done, .cancelled("You switched to Mail, so SpaceWalk stopped working in Notes.")])
         #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)], "nothing in Mail")
         #expect(await r.state == .paused)
         #expect(await r.queue.isEmpty)
@@ -295,7 +295,7 @@ struct ActionRunnerTests {
         let open = Candidate(id: "c7", snapshotId: "s1", action: .openApp(bundleId: "com.apple.Notes", name: "Notes"), expectedPostcondition: "")
         await r.enqueue([.init(.delegate(open)), .init(.type(text: "milk", elementId: nil))])
         let results = await r.run()
-        #expect(results.last?.1 == .cancelled("the front app is Mail, not Notes"))
+        #expect(results.last?.1 == .cancelled("You switched to Mail, so SpaceWalk stopped working in Notes."))
         #expect(await sink.events.isEmpty, "nothing typed in Mail")
     }
 
@@ -351,7 +351,7 @@ struct ActionRunnerTests {
         await r.observe(Self.esc)
         #expect(await r.state == .stopped)
         #expect(events.cursor.last == .hidden)
-        #expect(events.all.last == .cancelled(reason: "stopped"))
+        #expect(events.all.last == .cancelled(reason: ActionRunner.stoppedNotice))
         #expect(await r.enqueue([.init(.key(.named(.tab)))]) == false)
     }
 
@@ -598,6 +598,18 @@ struct ActionRunnerTests {
         }
     }
 
+    @Test func panelTextsAreFullSentencesForDonePausedAndStopped() async {
+        let ex = GatedExecutor(runner: Self.runner(RecordingEventSink()))
+        let bold = Candidate(id: "c8", snapshotId: "s1", action: .clickElement(elementId: "e02"), targetElementId: "e02", expectedPostcondition: "")
+        #expect(await ex.execute(bold, observation: Self.notesScreen).result.detail == "Done.")
+        await ex.runner.takeOver()
+        #expect(await ex.execute(bold, observation: Self.notesScreen).result.detail == ActionRunner.isPaused)
+        await ex.runner.stop()
+        #expect(await ex.execute(bold, observation: Self.notesScreen).result.detail == ActionRunner.wasStopped)
+        await ex.runner.resume()
+        #expect(await ex.execute(bold, observation: Self.notesScreen).result.detail == "Done.", "resume() is the way back")
+    }
+
     @Test func aCandidateStopsAtItsFirstNo() async {
         // Pam: "press Enter 3 times" must not ask three times after a No.
         let confirmer = ScriptedConfirmer(.no)
@@ -605,7 +617,7 @@ struct ActionRunnerTests {
         let ex = GatedExecutor(runner: Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages))
         let c = Candidate(id: "c3", snapshotId: "s1", action: .pressEnter, expectedPostcondition: "", repeats: 3)
         let o = await ex.execute(c, observation: Self.notesScreen)
-        #expect(o.result.detail == "you said no; not done")
+        #expect(o.result.detail == ActionRunner.saidNo)
         #expect(await confirmer.asked.count == 1)
         #expect(await ex.runner.queue.isEmpty)
     }
@@ -708,7 +720,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, events: events, sleep: { ms in if ms >= 1000 { await holder.runner?.observe(InputObservation(.mouseMove)) } })
         await holder.set(r)
         await r.enqueue([.init(.click(elementId: "e02"))])
-        #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
+        #expect(await r.run().map(\.1) == [.cancelled(ActionRunner.tookOverBefore)])
         #expect(await sink.events.isEmpty)
         #expect(events.borrows.last! == nil, "the borrowing ends")
         #expect(await r.state == .paused)
@@ -770,7 +782,7 @@ struct GatedExecutorTests {
         let inner = FakeInner()
         let o = await Self.exec(RecordingEventSink(), inner: inner).execute(Self.cand(.menuItem(id: "m1", path: "Edit › Delete")),
                                                                            observation: ActionRunnerTests.notesScreen)
-        #expect(o.result.status == .failed && o.result.detail == "you said no; not done")
+        #expect(o.result.status == .failed && o.result.detail == ActionRunner.saidNo)
         #expect(await inner.ran.isEmpty)
     }
 
