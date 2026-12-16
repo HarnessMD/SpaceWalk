@@ -27,10 +27,12 @@ enum Run {
         let loop: VoiceLoop
         let stopper: Stopper
         let watcher: PerceptionWatcher
+        let typed: TypedPanelUI?
         init(log: RunLog, decider: any JevDeciding, perception: MacPerception, executor: MacExecutor, audio: AudioInput, speaker: Speaker,
-             ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper, watcher: PerceptionWatcher) {
+             ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper, watcher: PerceptionWatcher, typed: TypedPanelUI?) {
             self.log = log; self.decider = decider; self.perception = perception; self.executor = executor; self.audio = audio
             self.speaker = speaker; self.ui = ui; self.session = session; self.loop = loop; self.stopper = stopper; self.watcher = watcher
+            self.typed = typed
         }
     }
     @MainActor static var live: Live?
@@ -85,7 +87,12 @@ enum Run {
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
 
-        let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log)
+        // The agent panel over the typed loop and the real runner (wiring card, item 2). Off unless
+        // --panel: see TypedPanelUI for what stays refused until the VM checks.
+        let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: JevDeciderAdapter(client: decider),
+                                                      inner: executor, ui: ui) : nil
+
+        let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed)
         stopper.install(hotKeySpec: args.string("hotkey"))
         ui.hotKeyDisplay = stopper.hotKey.display
         let watcher = PerceptionWatcher(perception: perception)
@@ -100,13 +107,13 @@ enum Run {
         ui.show()
 
         Run.live = Live(log: log, decider: decider, perception: perception, executor: executor, audio: audio, speaker: speaker,
-                        ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher)
+                        ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher, typed: typed)
 
         // Quit from the status menu: tear down in order, then leave the run loop.
         ui.onQuit = {
             Task {
                 await loop.stop()
-                await MainActor.run { watcher.stop() }
+                await MainActor.run { watcher.stop(); typed?.close() }
                 log.close()
                 if let cache = decider as? JevCache { try? cache.save() }
                 await MainActor.run { NSApp.terminate(nil) }
@@ -122,13 +129,17 @@ final class Stopper: @unchecked Sendable {
     let session: CommandSession
     let speaker: Speaker
     let log: RunLog
+    /// The agent panel's runner, when `--panel` is on: the corner panic stops its task too.
+    let typed: TypedPanelUI?
     private var hotKeyRef: EventHotKeyRef?
     private var monitor: Any?
     private var cornerSince: TimeInterval?
     private var timer: Timer?
     private var lastToggle: TimeInterval = 0
 
-    init(loop: VoiceLoop, session: CommandSession, speaker: Speaker, log: RunLog) { self.loop = loop; self.session = session; self.speaker = speaker; self.log = log }
+    init(loop: VoiceLoop, session: CommandSession, speaker: Speaker, log: RunLog, typed: TypedPanelUI? = nil) {
+        self.loop = loop; self.session = session; self.speaker = speaker; self.log = log; self.typed = typed
+    }
 
     /// A shortcut like "ctrl+alt+j" or "cmd+shift+space": Carbon modifiers, virtual key code,
     /// and the NSEvent flags for the monitor. Letters, digits, space, return, escape, F-keys.
@@ -279,6 +290,7 @@ final class Stopper: @unchecked Sendable {
         guard !loop.isPaused else { return }
         speaker.stop()
         await session.cancelAll(.mouseCorner)
+        await typed?.stop()
         await loop.setPaused(true)
         speaker.say("Stopped")
     }
