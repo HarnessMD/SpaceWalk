@@ -45,7 +45,10 @@ public enum AXWalker {
     private struct Found<Ref> { var element: Element; var ref: Ref; var key: String; var priority: Int }
 
     public static func walk(pid: pid_t, screen: Frame? = nil) -> Result {
-        guard let root = AX.focusedWindow(AX.app(pid)) else { return Result() }
+        AX.focusedWindow(AX.app(pid)).map { walk(pid: pid, window: $0, screen: screen) } ?? Result()
+    }
+
+    public static func walk(pid: pid_t, window root: AXUIElement, screen: Frame? = nil) -> Result {
         let isBrowser = Browser.isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
         return walk(LiveAXTree(), root: root, windowFrame: AX.frame(root), display: screen ?? displayFrame(), isBrowser: isBrowser)
     }
