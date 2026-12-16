@@ -283,7 +283,7 @@ public enum LockedListGate {
         let bundle = r.app?.bundleId.lowercased() ?? ""
 
         // An action that names an element must find it on the fresh screen.
-        if let id = r.action.elementId, r.target == nil {
+        if r.action.elementId != nil, r.target == nil {
             return .deny("What this step needed isn't on screen any more, so nothing was done.")
         }
 
