@@ -8,13 +8,45 @@ on:
 permissions:
   contents: read
 
+# A new push cancels its own superseded runs, so a busy PR holds at most one macOS runner.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # macOS runners are scarce. A change that touches only docs skips the macOS job. A skipped
+  # job counts as passing for the required "Build and test" check, so docs PRs can still merge.
+  # When in doubt (the diff can't be computed), run the tests.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base="$PUSH_BEFORE"; [ "$EVENT" = pull_request ] && base="$PR_BASE"
+          if files=$(git diff --name-only "$base" HEAD 2>/dev/null) && [ -n "$files" ]; then
+            if printf '%s\n' "$files" | grep -qvE '(\.md$|^docs/|^LICENSE$|^NOTICES)'; then code=true; else code=false; fi
+          else
+            code=true
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Code changed: $code"
+
   test:
     name: Build and test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     timeout-minutes: 20
     steps:

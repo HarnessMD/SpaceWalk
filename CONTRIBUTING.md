@@ -23,6 +23,7 @@ The tests are safe on any Mac. Running the app itself is not: use a VM or a spar
 ## Pull requests
 - Keep them small and about one thing. Link the issue.
 - Add or update tests. CI must pass.
+- **Merging:** a maintainer merges once CI is green and a maintainer has written an LGTM on the PR. No approving review is required. Authors don't merge their own PRs. PRs are squash-merged in dependency order, and a stacked PR is retargeted to `main` when its base merges.
 - **Safety-critical code** (the safety gate, the executor that clicks and types, take-over and stop, anything that sends data off the Mac) needs a maintainer's review and a test that shows the safe behaviour.
 - **Licences:** only bring in code or model weights under permissive licences (MIT, Apache-2.0, BSD). No GPL or AGPL, and nothing without a licence. Check model weights too: some models are AGPL even when the repo around them is MIT. Keep the original notice, and add a line to NOTICES.md.
 - **Privacy:** don't add telemetry. Nothing may leave the Mac by default.
