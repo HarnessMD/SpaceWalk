@@ -99,13 +99,26 @@ public final class Decision2Manager: Sendable {
         var compiled = directory.appendingPathComponent(
             (package as NSString).deletingPathExtension + ".mlmodelc")
         if !FileManager.default.fileExists(atPath: compiled.path) {
-            compiled = try await KevManager.compiled(directory.appendingPathComponent(package))
+            compiled = try await Self.compiled(directory.appendingPathComponent(package))
         }
         return Decision2Manager(
             modelName: modelName, backbone: backbone, compiled: compiled, computeUnits: computeUnits,
             tokenizer: try QwenBPETokenizer(tokenizerJsonURL: directory.appendingPathComponent("tokenizer.json")),
             padID: pad, rotaryDim: rotary, ropeTheta: theta, scoreBias: bias,
             functions: functions.sorted { ($0.s, $0.l) < ($1.s, $1.l) })
+    }
+
+    private static func compiled(_ package: URL) async throws -> URL {
+        let destination = package.deletingPathExtension().appendingPathExtension("mlmodelc")
+        let manager = FileManager.default
+        if manager.fileExists(atPath: destination.path) { return destination }
+        let temporary = try await MLModel.compileModel(at: package)
+        do {
+            try manager.moveItem(at: temporary, to: destination)
+            return destination
+        } catch {
+            return temporary
+        }
     }
 
     init(
