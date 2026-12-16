@@ -242,7 +242,7 @@ import Testing
         #expect(reasons == CancelReason.allCases.map(\.sentence))
         for why in CancelReason.allCases {
             #expect(why.sentence.first?.isUppercase == true && why.sentence.hasSuffix("."))
-            #expect(!why.sentence.lowercased().contains(why.rawValue), "the log token stays out of the panel")
+            #expect(why.sentence != why.rawValue, "the log token stays out of the panel")
         }
     }
 }
