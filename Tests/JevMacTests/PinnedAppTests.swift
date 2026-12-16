@@ -31,6 +31,12 @@ struct PinnedAppTests {
         #expect(await Self.perception(running: [other]).observe(app: Self.notes).unavailable)
     }
 
+    @Test func withoutABundleIdTheNameMustMatch() async {
+        let tool = AppIdentity(name: "Tool", bundleId: "", pid: 900_003), other = AppIdentity(name: "Other", bundleId: "", pid: 900_003)
+        #expect(await !Self.perception(running: [tool]).observe(app: tool).unavailable)
+        #expect(await Self.perception(running: [other]).observe(app: tool).unavailable)
+    }
+
     @Test func blackoutHoldsForThePinnedApp() async {
         let o = await Self.perception(running: [Self.notes], blackout: Blackout(apps: ["com.apple.Notes"])).observe(app: Self.notes)
         #expect(o.app == Self.notes && !o.unavailable && o.elements.isEmpty && o.menus.isEmpty && o.focusedField == nil)

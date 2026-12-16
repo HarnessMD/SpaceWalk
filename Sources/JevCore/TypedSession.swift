@@ -24,7 +24,7 @@ public actor TypedSession: Replanning {
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent
-        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, mark: { await runner.mark }) { pick in
+        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, since: pick.mark)
@@ -63,6 +63,7 @@ public actor TypedSession: Replanning {
         case .notForMe: "I didn't take that as a request, so nothing was done."
         case .needsVision: "I couldn't find what I need on screen, so I stopped."
         case .stuck: "I couldn't see what to do next, so I stopped."
+        case .unreadable(let app): "I can't read \(app) right now, so I stopped."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
         }

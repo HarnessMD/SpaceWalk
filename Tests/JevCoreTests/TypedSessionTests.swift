@@ -93,4 +93,51 @@ struct TypedSessionTests {
         #expect(await sink.events.isEmpty, "the first request's decision came too late")
         #expect(Self.notices(box) == ["I couldn't find what I need on screen, so I stopped."], "only the second request reports")
     }
+
+    /// On a screen where the user can move to Mail while a step is being decided.
+    static func background(_ script: [ScriptedDecider.Choice], drive: Bool = false, onDecide: @escaping @Sendable (TypedScreen, Int) async -> Void) async -> (TypedSession, ActionRunner, RecordingEventSink, TypedScreen, Box) {
+        let screen = TypedScreen([TypedLoopTests.button]), sink = RecordingEventSink(), box = Box(), asked = Mutex(0)
+        let runner = ActionRunner(sink: sink, perception: screen, confirmer: ScriptedConfirmer(.yes), allowPointer: drive, sleep: { _ in })
+        var limits = TypedLoop.Limits(); limits.settleMs = 0; limits.waitMs = 0
+        let decider = ScriptedDecider(script) { await onDecide(screen, asked.withLock { $0 += 1; return $0 }) }
+        let session = TypedSession(perception: screen, decider: decider, limits: limits) { e in box.events.withLock { $0.append(e) } }
+        session.attach(runner)
+        return (session, runner, sink, screen, box)
+    }
+
+    @Test func theTaskStaysInItsAppWhileTheUserIsInAnother() async {
+        let (session, runner, _, _, box) = await Self.background([.pick("click_element"), .pick("click_element")]) { screen, n in
+            if n == 2 { screen.state.withLock { $0.front = TypedScreen.mail } }
+        }
+        await session.replan("new note")
+        #expect(await runner.taskApp == TypedScreen.notes)
+        #expect(Self.results(box).allSatisfy { $0.status == .acknowledged })
+    }
+
+    @Test func anAppThatQuitsEndsTheRequestWithASentence() async {
+        let (session, _, _, _, box) = await Self.background([.pick("click_element"), .wait]) { screen, n in
+            if n == 2 { screen.state.withLock { $0.quit = true } }
+        }
+        await session.replan("new note")
+        #expect(Self.notices(box) == ["I can't read Notes right now, so I stopped."])
+    }
+
+    @Test func aStepDecidedInOneAppNeverRunsInAnother() async {
+        // The user clicks over to Mail while the first step, Return, is being decided for Notes.
+        let (session, runner, _, _, box) = await Self.background([.pick("press_enter"), .vision]) { screen, n in
+            if n == 1 { screen.state.withLock { $0.front = TypedScreen.mail } }
+        }
+        await session.replan("press enter")
+        #expect(Self.results(box).map(\.status) == [.acknowledged], "it ran in Notes, behind Mail")
+        #expect(await runner.pinnedApp == TypedScreen.notes)
+    }
+
+    @Test func inDriveModeAStepDecidedInTheAppBeforeIsStopped() async {
+        let (session, _, sink, _, box) = await Self.background([.pick("press_enter"), .vision], drive: true) { screen, n in
+            if n == 1 { screen.state.withLock { $0.front = TypedScreen.mail } }
+        }
+        await session.replan("press enter")
+        #expect(await sink.events.isEmpty)
+        #expect(Self.results(box).map(\.status) == [.failed])
+    }
 }
