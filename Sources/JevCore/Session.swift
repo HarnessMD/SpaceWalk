@@ -35,6 +35,18 @@ public struct TranscriptRevision: Sendable, Equatable, Codable {
 }
 
 /// What the session tells the outside world (overlay, spoken feedback, tests).
+extension CommandSession {
+    /// What the panel shows when a decision fails before anything was done. Plain words only:
+    /// the raw error can quote the model's answer or screen text, so the detail goes to the log
+    /// (`jev_error`), never to the panel.
+    static func plainMessage(for error: any Error) -> String {
+        switch error as? JevError {
+        case .malformed?, .decoding?: "I didn't understand the model's answer, so nothing was done. Try again."
+        default: "Something went wrong inside SpaceWalk, so nothing was done."
+        }
+    }
+}
+
 public enum SessionEvent: Sendable, Equatable {
     case transcript(utteranceId: String, text: String, consumed: String, isFinal: Bool)
     case deciding(utteranceId: String, revision: Int, text: String)
@@ -438,11 +450,12 @@ public actor CommandSession {
                 stallsInARow += 1
                 if !e.isTransient || stallsInARow >= 2 { noteOutage(e.outageSummary) }
             } else {
-                onEvent(.error(e.description))
+                onEvent(.error(Self.plainMessage(for: e)))
             }
             return
         } catch {
-            onEvent(.error("\(error)")); log.log("jev_error", ["error": .string("\(error)")]); return
+            log.log("jev_error", ["error": .string("\(error)")])
+            onEvent(.error(Self.plainMessage(for: error))); return
         }
         if Task.isCancelled { log.recordJevCancelled(); return }
         log.recordJev(resp)
