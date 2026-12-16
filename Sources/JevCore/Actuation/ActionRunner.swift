@@ -613,7 +613,7 @@ public actor ActionRunner {
         // The target app behind another window: no cursor over the front app, only a label
         // that names the app (Kevin, Pam), and nothing posted.
         func coveredRefusal() -> ActResult {
-            cursor(AgentCursorState(.acting, at: nil, label: "\(plain ?? label) in \(app)"))
+            cursor(AgentCursorState(.acting, at: nil, label: plain.map { "\($0) in \(app)" } ?? "Working in \(app)"))
             return .outcome(.refused(Self.covered(target, app: app)))
         }
         func pointRefusal(_ c: PointCheck) -> ActResult? {
@@ -621,7 +621,9 @@ public actor ActionRunner {
             case .clear: return nil
             case .covered: return coveredRefusal()
             case .wrong(let why): return .outcome(.refused(Self.wrongPoint(why)))
-            case .failed(let why): return .outcome(.failed(why))
+            case .failed(let why):
+                note(.failed(action: label, detail: why))
+                return .outcome(.failed(Self.couldNotFinish))
             }
         }
         // Checked before the cursor flies and the borrowing notice shows.
@@ -646,7 +648,7 @@ public actor ActionRunner {
             pointerBorrowed = true
         }
         if let to { lastPoint = to }
-        cursor(hidden ? AgentCursorState(.acting, at: nil, label: "\(plain ?? label) in \(app)")
+        cursor(hidden ? AgentCursorState(.acting, at: nil, label: plain.map { "\($0) in \(app)" } ?? "Working in \(app)")
                       : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)

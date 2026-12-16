@@ -644,6 +644,16 @@ struct ActionRunnerTests {
         #expect(events.cursor.contains(AgentCursorState(.acting, at: nil, label: "Click Bold in Notes")))
     }
 
+    @Test func anInternalFailureReachesThePanelAsAPlainSentence() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.backgroundUnavailable("an internal error"))
+        let r = Self.runner(sink, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.failed(ActionRunner.couldNotFinish)], "no Swift error in the panel text")
+        #expect(await sink.events.isEmpty)
+    }
+
     @Test func aCoveredTargetWithDriveOffSaysSoAndShowsNothing() async {
         let sink = RecordingEventSink()
         await sink.setBackgroundPress(false)
