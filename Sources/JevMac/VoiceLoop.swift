@@ -22,6 +22,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let provider: any SpeechProvider
     private let audio: AudioInput
     private let session: CommandSession
+    private let onRequest: (@Sendable (String) -> Void)?
     private let onStatus: @Sendable (Status) -> Void
     public let loudThreshold: Float
     public let tickMs: Int
@@ -46,11 +47,15 @@ public final class VoiceLoop: @unchecked Sendable {
     }
     private let state: OSAllocatedUnfairLock<State>
 
+    /// - Parameter onRequest: takes what was said in one hold, once, when the key comes up (the agent panel's
+    ///   `submit`). The session then decides nothing in hold-to-talk: it only gets the stop words, at once,
+    ///   so "stop" still works while the key is held. Always-on listening goes to the session as before.
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
-                utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in }) {
+                utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
+                onRequest: (@Sendable (String) -> Void)? = nil) {
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
-        self.onStatus = onStatus
+        self.onRequest = onRequest; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
     }
 
@@ -139,10 +144,17 @@ public final class VoiceLoop: @unchecked Sendable {
             return s.assembler.releaseFinal(at: Mono.now())
         }
         publish()
-        if let final { await session.handleTranscript(final) }
+        if let final { await forward(final) }
     }
 
     // MARK: Events
+
+    private var sendsRequests: Bool { onRequest != nil && isHoldToTalk }
+
+    private func forward(_ rev: TranscriptRevision) async {
+        guard let onRequest, isHoldToTalk, !Spans.isKillPhrase(rev.text) else { return await session.handleTranscript(rev) }
+        if rev.isFinal { onRequest(rev.text) }
+    }
 
     private func handle(_ ev: SpeechEvent) async {
         guard case .transcript(let t) = ev else { return }
@@ -159,7 +171,7 @@ public final class VoiceLoop: @unchecked Sendable {
             return r
         }
         publish()
-        if let rev { await session.handleTranscript(rev) }
+        if let rev { await forward(rev) }
     }
 
     private func handle(level: AudioLevel) async {
@@ -190,6 +202,8 @@ public final class VoiceLoop: @unchecked Sendable {
             }
             return
         }
+        // A request ends when the key comes up, never at a pause: the words before it would be lost.
+        if sendsRequests { return }
         // A finalized, briefly quiet utterance becomes a final revision (see UtteranceAssembler).
         let final: TranscriptRevision? = state.withLockUnchecked { s in
             guard !s.paused, let f = s.assembler.pendingFinal(now: now) else { return nil }
