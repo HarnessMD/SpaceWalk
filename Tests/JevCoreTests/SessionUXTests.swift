@@ -245,4 +245,41 @@ import Testing
             #expect(why.sentence != why.rawValue, "the log token stays out of the panel")
         }
     }
+
+    /// Issue #66: a second command arrives while the model is still deciding an earlier one.
+    /// Every final command is either acted on or reported in a plain sentence, never dropped
+    /// without a word.
+    @Test func aFinalCommandReplacedWhileDecidingIsActedOnOrReported() async {
+        let clock = ManualClock()
+        let perception = FakePerception()
+        let executor = FakeExecutor(perception: perception)
+        let events = Collector()
+        let session = CommandSession(decider: FakeJev(delayMs: 300), perception: perception, executor: executor, log: RunLog.discarding(),
+                                     clock: clock, onEvent: { events.add($0) })
+        // A slow decision is in flight; two final commands follow it at once.
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u0", text: "open the notes", isFinal: false, at: 0))
+        try? await Task.sleep(for: .milliseconds(30))
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the finder app", isFinal: true, at: 0.03))
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "google search norbert wiener", isFinal: true, at: 0.04))
+        for _ in 0..<5 { await drain(session) }
+        let notices = events.all.compactMap { if case .notice(let s) = $0 { return s } else { return nil } }
+        let acted = executor.summaries.contains { $0.lowercased().contains("finder") }
+        #expect(acted || notices.contains("I didn't do \"open the finder app\" because you said something else."),
+                "ran: \(executor.summaries), said: \(notices)")
+        #expect(executor.summaries.contains("web_search google 'norbert wiener'"), "the last command still runs")
+    }
+
+    @Test func aCommandCancelledByStopIsNotReportedAsDropped() async {
+        let clock = ManualClock()
+        let perception = FakePerception()
+        let executor = FakeExecutor(perception: perception)
+        let events = Collector()
+        let session = CommandSession(decider: FakeJev(delayMs: 300), perception: perception, executor: executor, log: RunLog.discarding(),
+                                     clock: clock, onEvent: { events.add($0) })
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the finder app", isFinal: true, at: 0))
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "stop", isFinal: true, at: 0.01))
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u3", text: "google search norbert wiener", isFinal: true, at: 0.02))
+        for _ in 0..<5 { await drain(session) }
+        #expect(!events.all.contains { if case .notice(let s) = $0 { return s.hasPrefix("I didn't do") }; return false })
+    }
 }

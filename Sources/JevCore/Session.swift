@@ -200,6 +200,13 @@ public actor CommandSession {
     private var inFlight: Task<Void, Never>?
     private var inFlightRevision: Int?
     private var rerunRequested = false
+    /// Issue #66: whether the current utterance's final words were decided (a final, current
+    /// decision) or acted on. A final utterance replaced before either is reported, never dropped
+    /// without a word.
+    private var finalSettled = false
+    /// Final utterances replaced while a decision was in flight: that decision may still act on
+    /// them, so they are checked when it returns.
+    private var replacedFinals: [(id: String, words: String, settled: Bool)] = []
     private var lastRequestAt: TimeInterval = 0
     private var scheduled: Task<Void, Never>?
     private var executing = false
@@ -228,6 +235,8 @@ public actor CommandSession {
             return
         }
         if utterance?.physicalId != rev.utteranceId {
+            if let old = utterance { noteReplaced(old) }
+            finalSettled = false
             utterance = Utterance(id: rev.utteranceId, physicalId: rev.utteranceId, revision: 0, rawText: rev.text, isFinal: rev.isFinal,
                                   startedAt: now, updatedAt: now)
             consumedPrefix = ""; consumedGen = 0; previousIntent = nil
@@ -297,9 +306,33 @@ public actor CommandSession {
         }
     }
 
+    /// A final utterance that a new one replaces before it was decided or acted on (issue #66).
+    private func noteReplaced(_ old: Utterance) {
+        guard old.isFinal, !finalSettled, !isConsumedEntirely(old),
+              let words = Transcript.stripConsumed(raw: old.rawText, consumedPrefix: consumedPrefix) else { return }
+        if inFlight == nil { reportDropped(words) } else { replacedFinals.append((old.id, words, false)) }
+    }
+
+    /// After a decision returns: the finals it replaced and did not act on are reported.
+    private func reportReplacedFinals() {
+        for r in replacedFinals where !r.settled { reportDropped(r.words) }
+        replacedFinals = []
+    }
+
+    private func reportDropped(_ words: String) {
+        log.log("dropped_final", ["text": log.text(words)])
+        onEvent(.notice(Self.droppedSentence(words)))
+    }
+
+    /// The user's own words, quoted: never screen text.
+    static func droppedSentence(_ words: String) -> String {
+        "I didn't do \"\(words.trimmingCharacters(in: .whitespacesAndNewlines))\" because you said something else."
+    }
+
     public func cancelAll(_ why: CancelReason) async {
         inFlight?.cancel(); inFlight = nil; inFlightRevision = nil
         scheduled?.cancel(); scheduled = nil
+        replacedFinals = []; finalSettled = true   // the user cancelled: nothing to report
         pending = nil
         disarm()
         if choices != nil { choices = nil; onEvent(.disambiguation(nil)) }
@@ -442,6 +475,7 @@ public actor CommandSession {
         inFlight = task
         await task.value
         inFlight = nil; inFlightRevision = nil
+        reportReplacedFinals()
         if rerunRequested {
             rerunRequested = false
             // Re-decide when anything relevant moved while we were busy: a new utterance, a new
@@ -521,6 +555,7 @@ public actor CommandSession {
     /// answer, and for an armed decision whose commit window just passed.
     private func conclude(utteranceId: String, revision: Int, unconsumed: String, isFinal: Bool, silent: Double, stable: Double, trigger: String,
                           observation: Observation, spans: SpanSet, ctx: DecisionContext, resp: JevResponse, superseded: Bool, decidedAt t0: TimeInterval) async {
+        if isFinal, !superseded, utterance?.id == utteranceId { finalSettled = true }
         let intent = resp.answers["intent"]?.choice?.choice ?? "none"
         let input = PolicyInput(answers: resp.answers, spans: spans, context: superseded ? { var c = ctx; c.isFinal = false; return c }() : ctx,
                                 silentMs: superseded ? 0 : silent, intentStable: previousIntent == intent,
@@ -666,6 +701,8 @@ public actor CommandSession {
     private func dispatch(_ candidate: Candidate, observation: Observation, utteranceId: String, revision: Int, decidedAt: TimeInterval, spoken: Bool = true) async {
         executing = true
         defer { executing = false }
+        if utterance?.id == utteranceId { finalSettled = true }
+        for i in replacedFinals.indices where replacedFinals[i].id == utteranceId { replacedFinals[i].settled = true }
         var entry = LedgerEntry(dispatchId: Ident.make("d"), utteranceId: utteranceId, revision: revision, snapshotId: observation.snapshotId,
                                 candidateId: candidate.id, dispatchedAt: clock.now(), status: .unknown)
         ledger.append(entry)
