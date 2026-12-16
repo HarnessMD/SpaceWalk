@@ -1,0 +1,192 @@
+import Foundation
+
+/// The locked confirmation list (build plan section 4). None of it can be turned off: the gate
+/// has no allow list and no switch. The full gate (phase 6) adds the policy layers on top.
+public enum LockedCategory: String, Codable, Sendable, CaseIterable {
+    case send, delete, pay, post, sharing
+    /// System Settings, the keychain, installers, and log out, lock or force quit.
+    case system
+    /// Anything in a terminal or script app.
+    case shell
+    /// The decision model rated the step high or critical. The model can raise a step to
+    /// confirmation; it can never lower a locked one.
+    case highRisk
+}
+
+public struct GateFinding: Codable, Sendable, Equatable {
+    public var category: LockedCategory
+    public var why: String
+    public init(_ category: LockedCategory, _ why: String) { self.category = category; self.why = why }
+}
+
+/// Strictest wins: one deny beats any number of confirms, one confirm beats any number of allows.
+public enum GateVerdict: Codable, Sendable, Equatable {
+    case allow
+    case confirm([GateFinding])
+    case deny(String)
+
+    public var needsConfirmation: Bool { if case .confirm = self { return true }; return false }
+    public var isDenied: Bool { if case .deny = self { return true }; return false }
+    public var categories: [LockedCategory] { if case .confirm(let f) = self { return f.map(\.category) }; return [] }
+}
+
+/// Everything the gate looks at for one action. It is built just before the action runs, from
+/// the freshest element list, never from what the model saw.
+public struct GateRequest: Sendable, Equatable {
+    public var action: AgentAction
+    /// The modifiers the agent is holding from earlier `holdModifiers` actions.
+    public var heldModifiers: Modifiers
+    /// The element the action targets, looked up fresh. Nil when the action names none or it is gone.
+    public var target: Element?
+    public var focused: Element?
+    public var app: FrontApp?
+    /// True when the decision model rated this step high or critical risk.
+    public var modelRiskHigh: Bool
+
+    public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: Element? = nil,
+                app: FrontApp? = nil, modelRiskHigh: Bool = false) {
+        self.action = action; self.heldModifiers = heldModifiers; self.target = target
+        self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh
+    }
+}
+
+public enum LockedListGate {
+    // MARK: app lists. Bundle ids are matched exactly, case ignored.
+
+    public static let messagingApps: Set<String> = [
+        "com.apple.mobilesms", "com.apple.mail", "com.tinyspeck.slackmacgap", "ru.keepcoder.telegram",
+        "net.whatsapp.whatsapp", "com.hnc.discord", "com.microsoft.teams2", "com.microsoft.outlook",
+        "com.facebook.archon", "org.whispersystems.signal-desktop",
+    ]
+    public static let shellApps: Set<String> = [
+        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty",
+        "org.alacritty", "com.mitchellh.ghostty", "com.github.wez.wezterm", "com.apple.scripteditor2",
+        "com.apple.automator", "com.apple.shortcuts",
+    ]
+    public static let systemApps: Set<String> = [
+        "com.apple.systempreferences", "com.apple.settings", "com.apple.keychainaccess", "com.apple.passwords",
+        "com.apple.installer", "com.apple.diskutility",
+    ]
+
+    // MARK: labels. Matched as whole words or whole phrases in the element's text, case ignored.
+
+    static let labelWords: [(LockedCategory, [String])] = [
+        (.send, ["send", "submit", "send now", "reply all"]),
+        (.delete, ["delete", "remove", "trash", "erase", "discard", "uninstall", "move to trash", "move to bin",
+                   "empty trash", "empty bin", "clear history", "clear all", "deactivate", "close account"]),
+        (.pay, ["pay", "buy", "purchase", "checkout", "check out", "place order", "confirm order", "subscribe",
+                "donate", "transfer", "add card", "upgrade", "pay now", "buy now"]),
+        (.post, ["post", "publish", "tweet", "repost", "go live", "comment", "reply"]),
+        (.sharing, ["share", "invite", "permissions", "permission", "grant access", "give access", "allow",
+                    "make public", "change access", "add people", "collaborate", "unlock", "approve"]),
+    ]
+
+    /// The words of a label, lowercased, split on anything that is not a letter or digit.
+    static func words(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    /// The locked categories an element's label falls under.
+    public static func labelCategories(_ text: String) -> [GateFinding] {
+        let w = words(text)
+        guard !w.isEmpty else { return [] }
+        var out: [GateFinding] = []
+        for (cat, phrases) in labelWords {
+            if let hit = phrases.first(where: { contains(w, words($0)) }) {
+                out.append(GateFinding(cat, "the control is labelled \"\(text)\" (\(hit))"))
+            }
+        }
+        return out
+    }
+
+    private static func contains(_ haystack: [String], _ needle: [String]) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else { return false }
+        for i in 0...(haystack.count - needle.count) where Array(haystack[i..<(i + needle.count)]) == needle { return true }
+        return false
+    }
+
+    // MARK: key combinations
+
+    /// The locked categories one key press falls under, judged on every modifier in force.
+    public static func comboFindings(_ combo: KeyCombo, focused: Element?, app: FrontApp?) -> [GateFinding] {
+        let m = combo.modifiers
+        let bundle = app?.bundleId.lowercased() ?? ""
+        let editingText = focused.map { $0.editable && !$0.secure } ?? false
+        var out: [GateFinding] = []
+        switch combo.key {
+        case .named(.delete), .named(.forwardDelete):
+            if m.contains(.command) {
+                out.append(GateFinding(.delete, "\(combo.label) deletes or moves to the trash"))
+            } else if !editingText {
+                out.append(GateFinding(.delete, "\(combo.label) outside a text field can delete the selection"))
+            }
+        case .named(.return), .named(.enter):
+            if m.contains(.command) {
+                out.append(GateFinding(.send, "\(combo.label) sends or submits in many apps"))
+            } else if messagingApps.contains(bundle) {
+                out.append(GateFinding(.send, "\(combo.label) sends in \(app?.name ?? bundle)"))
+            }
+        case .named(.escape) where m.contains(.command) && m.contains(.option):
+            out.append(GateFinding(.system, "\(combo.label) opens Force Quit"))
+        case .character(let c):
+            let c = c.lowercased()
+            if c == "q", m.contains(.command), m.contains(.shift) || m.contains(.control) {
+                out.append(GateFinding(.system, "\(combo.label) logs out or locks the Mac"))
+            }
+            if c == "d", m == [.command, .shift], bundle == "com.apple.mail" {
+                out.append(GateFinding(.send, "\(combo.label) sends in Mail"))
+            }
+        default:
+            break
+        }
+        return out
+    }
+
+    // MARK: the gate
+
+    public static func judge(_ r: GateRequest) -> GateVerdict {
+        var findings: [GateFinding] = []
+        let bundle = r.app?.bundleId.lowercased() ?? ""
+
+        // An action that names an element must find it on the fresh screen.
+        if let id = r.action.elementId, r.target == nil {
+            return .deny("element \(id) is not on the screen any more")
+        }
+
+        if shellApps.contains(bundle) {
+            findings.append(GateFinding(.shell, "\(r.app?.name ?? bundle) runs commands"))
+        }
+        if systemApps.contains(bundle) {
+            findings.append(GateFinding(.system, "\(r.app?.name ?? bundle) changes system settings or secrets"))
+        }
+
+        switch r.action {
+        case .click:
+            if let t = r.target { findings += labelCategories(t.text) }
+        case .key(let combo):
+            let full = KeyCombo(combo.key, combo.modifiers.union(r.heldModifiers))
+            findings += comboFindings(full, focused: r.focused, app: r.app)
+        case .type(let text, _):
+            let field = r.target ?? r.focused
+            if field?.secure == true {
+                return .deny("credentials are never typed: the field is handed back to you")
+            }
+            if !r.heldModifiers.isEmpty {
+                // Held modifiers would turn the letters into shortcuts that no one judged.
+                return .deny("typing while holding \(r.heldModifiers.label): release the keys first")
+            }
+            if text.contains(where: { $0 == "\n" || $0 == "\r" }), messagingApps.contains(bundle) {
+                findings.append(GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)"))
+            }
+        case .scroll, .holdModifiers, .releaseModifiers:
+            break
+        }
+
+        if r.modelRiskHigh { findings.append(GateFinding(.highRisk, "the decision model rated this step high risk")) }
+
+        // One finding per category, first reason kept.
+        var seen = Set<LockedCategory>()
+        let unique = findings.filter { seen.insert($0.category).inserted }
+        return unique.isEmpty ? .allow : .confirm(unique)
+    }
+}
