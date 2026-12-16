@@ -12,8 +12,12 @@ public struct InputObservation: Sendable, Equatable {
     /// The process the input goes to: the app under a click or scroll, the frontmost app for a
     /// key. Nil when the monitor could not tell.
     public var targetPid: Int32?
-    public init(_ kind: Kind, key: Key? = nil, modifiers: Modifiers = [], isOurs: Bool = false, targetPid: Int32? = nil) {
+    /// Where a mouse event happened, global top-left points.
+    public var location: ScreenPoint?
+    public init(_ kind: Kind, key: Key? = nil, modifiers: Modifiers = [], isOurs: Bool = false, targetPid: Int32? = nil,
+                location: ScreenPoint? = nil) {
         self.kind = kind; self.key = key; self.modifiers = modifiers; self.isOurs = isOurs; self.targetPid = targetPid
+        self.location = location
     }
 
     /// The takeover rule (god, 2026-12-16, adopting Pam's design rule):

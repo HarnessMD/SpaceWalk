@@ -482,6 +482,19 @@ struct ActionRunnerTests {
         #expect(events.borrows.isEmpty)
     }
 
+    @Test func clickingWhatTheMarkShowsClearsIt() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        _ = await r.run()
+        await r.observe(InputObservation(.mouseDown, targetPid: 1, location: ScreenPoint(x: 400, y: 400)))
+        #expect(events.cursor.last?.phase == .showing, "a click elsewhere leaves the mark")
+        await r.observe(InputObservation(.mouseDown, targetPid: 1, location: Self.bold))
+        #expect(events.cursor.last == AgentCursorState(.idle, at: Self.bold))
+    }
+
     @Test func cursorLabelsArePlainWordsNeverIdsOrTypedText() {
         let bold = Self.el("e02", "Bold")
         let search = FocusedField(role: "searchfield", label: "Search")
@@ -489,6 +502,9 @@ struct ActionRunnerTests {
         #expect(ActionRunner.plainLabel(.click(elementId: "e07"), target: Self.el("e07", ""), focused: nil) == "Click the button")
         #expect(ActionRunner.plainLabel(.type(text: "my secret plan", elementId: nil), target: nil, focused: search) == "Type in Search")
         #expect(ActionRunner.plainLabel(.key(.named(.return)), target: nil, focused: nil) == "Press Return")
+        #expect(ActionRunner.plainLabel(.key(.named(.delete, .command)), target: nil, focused: nil) == "Press Command-Delete")
+        #expect(ActionRunner.macKeyName(.char("z", [.shift, .command])) == "Shift-Command-Z")
+        #expect(ActionRunner.macKeyName(.named(.f5)) == "F5")
         for label in [ActionRunner.plainLabel(.click(elementId: "e02"), target: bold, focused: nil),
                       ActionRunner.plainLabel(.type(text: "my secret plan", elementId: "e01"), target: Self.el("e01", "Body", role: "textarea"), focused: nil)] {
             #expect(label?.contains("e0") == false && label?.contains("secret") == false)
@@ -511,7 +527,7 @@ struct ActionRunnerTests {
         let waits = Waits()
         let events = EventLog()
         let r = Self.runner(RecordingEventSink(), events: events, inner: FakeInner(), sleep: { await waits.add($0) })
-        let c = Candidate(id: "c4", snapshotId: "s1", action: .scroll(.down, .page), targetElementId: "e02", expectedPostcondition: "")
+        let c = Candidate(id: "c4", snapshotId: "s1", action: .scroll(direction: .down, amount: .page), targetElementId: "e02", expectedPostcondition: "")
         await r.enqueue([.init(.delegate(c))])
         _ = await r.run()
         #expect(await waits.ms == [250])

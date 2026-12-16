@@ -175,6 +175,8 @@ public actor ActionRunner {
     private var lastPoint: ScreenPoint?
     /// The last step left the cursor `.showing` a target (the Drive-off offer).
     private var showing = false
+    /// The frame the showing mark points at: a click there by the user clears the mark.
+    private var showingFrame: Frame?
     /// The app the agent is acting in, from the latest observation: background-mode takeovers
     /// count only for input that goes to it.
     private var targetApp: Int32?
@@ -330,6 +332,7 @@ public actor ActionRunner {
             // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
             cursor(AgentCursorState(.showing, at: plan.point, label: plain))
             showing = true
+            showingFrame = target2?.frame
             return .refused(Self.needsDrive)
         }
         let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
@@ -420,7 +423,7 @@ public actor ActionRunner {
         switch action {
         case .click: return "Click " + (name(target) ?? "the \(target?.role ?? "control")")
         case .type: return field().map { "Type in \($0)" } ?? "Type"
-        case .key(let combo): return "Press \(combo.label)"
+        case .key(let combo): return "Press \(macKeyName(combo))"
         case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
         case .delegate(let c):
             switch c.action {
@@ -434,6 +437,42 @@ public actor ActionRunner {
             }
         case .holdModifiers, .releaseModifiers: return nil
         }
+    }
+
+    /// A key combination as a Mac user reads it: "Command-Delete", "Shift-Command-Z", "Return".
+    static func macKeyName(_ combo: KeyCombo) -> String {
+        let m = combo.modifiers
+        var parts: [String] = []
+        if m.contains(.function) { parts.append("Fn") }
+        if m.contains(.control) { parts.append("Control") }
+        if m.contains(.option) { parts.append("Option") }
+        if m.contains(.shift) { parts.append("Shift") }
+        if m.contains(.command) { parts.append("Command") }
+        let key: String
+        switch combo.key {
+        case .character(" "): key = "Space"
+        case .character(let c): key = c.uppercased()
+        case .named(let n):
+            switch n {
+            case .return: key = "Return"
+            case .enter: key = "Enter"
+            case .tab: key = "Tab"
+            case .space: key = "Space"
+            case .escape: key = "Escape"
+            case .delete: key = "Delete"
+            case .forwardDelete: key = "Forward Delete"
+            case .left: key = "Left Arrow"
+            case .right: key = "Right Arrow"
+            case .up: key = "Up Arrow"
+            case .down: key = "Down Arrow"
+            case .home: key = "Home"
+            case .end: key = "End"
+            case .pageUp: key = "Page Up"
+            case .pageDown: key = "Page Down"
+            default: key = n.rawValue.uppercased()      // f1...f12 -> F1...F12
+            }
+        }
+        return (parts + [key]).joined(separator: "-")
     }
 
     /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is
@@ -496,6 +535,12 @@ public actor ActionRunner {
     public func observe(_ o: InputObservation) {
         guard !o.isOurs else { return }
         if killSwitch.trips(o, at: now()) { stop(); return }
+        // The user clicked what the showing mark pointed at: they did what we asked.
+        if showing, o.kind == .mouseDown, let p = o.location, let f = showingFrame,
+           p.x >= f.x, p.x <= f.x + f.width, p.y >= f.y, p.y <= f.y + f.height {
+            showing = false; showingFrame = nil
+            cursor(AgentCursorState(.idle, at: lastPoint))
+        }
         guard state == .running || !queue.isEmpty else { return }
         if o.kind == .appActivated, now() < ownActivationUntil { return }
         if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) { takeOver() }
