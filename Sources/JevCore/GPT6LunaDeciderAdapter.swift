@@ -217,8 +217,9 @@ public struct GPT6LunaKeyValidator: HostedKeyValidating, Sendable {
 }
 
 extension SwappableDecider {
-    /// Standard SpaceWalk Phase 3 wiring: local Eos default + opt-in hosted TypeSafe Jev and
-    /// OpenAI `gpt-6-luna` behind Keychain credentials, daily cost cap, and local audit log.
+    /// Standard SpaceWalk Phase 3 wiring: local Eos default + opt-in hosted TypeSafe Jev,
+    /// OpenAI `gpt-6-luna`, and Google `gemini-decision-2` behind Keychain credentials, daily
+    /// cost cap, and local audit log.
     public static func withHostedBackends(
         localDefault: any Decider,
         credentials: any CredentialStoring,
@@ -228,7 +229,9 @@ extension SwappableDecider {
         jevEndpoint: JevEndpoint = .typesafe,
         jevTransport: (any HTTPTransport)? = nil,
         openAIBaseURL: URL = GPT6LunaClient.defaultBaseURL,
-        openAITransport: (any HTTPTransport)? = nil
+        openAITransport: (any HTTPTransport)? = nil,
+        geminiBaseURL: URL = GeminiDecision2Client.defaultBaseURL,
+        geminiTransport: (any HTTPTransport)? = nil
     ) -> SwappableDecider {
         let timeoutSec = Double(max(50, hostedTimeoutMs)) / 1000.0
         return SwappableDecider(
@@ -252,10 +255,20 @@ extension SwappableDecider {
                         transport: openAITransport
                     )
                 },
+                .geminiDecision2: { key, cost in
+                    try GeminiDecision2DeciderAdapter(
+                        apiKey: key,
+                        baseURL: geminiBaseURL,
+                        timeout: timeoutSec,
+                        costTracker: cost,
+                        transport: geminiTransport
+                    )
+                },
             ],
             keyValidators: [
                 .jev: JevKeyValidator(endpoint: jevEndpoint, timeout: timeoutSec, transport: jevTransport),
                 .gpt6Luna: GPT6LunaKeyValidator(baseURL: openAIBaseURL, timeout: timeoutSec, transport: openAITransport),
+                .geminiDecision2: GeminiDecision2KeyValidator(baseURL: geminiBaseURL, timeout: timeoutSec, transport: geminiTransport),
             ],
             credentials: credentials,
             costTracker: costTracker,
