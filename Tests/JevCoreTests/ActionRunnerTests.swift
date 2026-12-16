@@ -240,6 +240,42 @@ struct ActionRunnerTests {
         #expect(await r.taskApp == Self.mail)
     }
 
+    /// The user clicks over to Mail while the first step is being decided for Notes. A key has no
+    /// element to check, so only the app tells the runner that this is the wrong place.
+    @Test func aFirstStepDecidedInAnotherAppNeverRunsInTheFrontOne() async {
+        let step = ActionRunner.Step(.key(.named(.return)), app: Self.notes)
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, perception: TwoApps(front: Self.mailScreen, behind: [Self.notesScreen]), pointer: false)
+        await r.enqueue([step])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await r.taskApp == Self.notes, "it runs in Notes, behind Mail")
+
+        let unseen = RecordingEventSink()
+        let cannotSee = Self.runner(unseen, perception: TwoApps(front: Self.mailScreen), pointer: false)
+        await cannotSee.enqueue([step])
+        #expect(await cannotSee.run().map(\.1) == [.refused("I can't read Notes right now, so nothing was done.")])
+        #expect(await unseen.events.isEmpty)
+
+        let drive = RecordingEventSink()
+        let driving = Self.runner(drive, perception: TwoApps(front: Self.mailScreen, behind: [Self.notesScreen]), pointer: true)
+        await driving.enqueue([step])
+        #expect(await driving.run().map(\.1) == [.cancelled("You switched to Mail, so SpaceWalk stopped working in Notes.")])
+        #expect(await drive.events.isEmpty)
+    }
+
+    @Test func aStepDecidedBeforeTheOpenedAppCameForwardIsRefused() async {
+        let sink = RecordingEventSink(), screens = TwoApps(front: Self.notesScreen, behind: [Self.notesScreen])
+        let r = Self.runner(sink, perception: screens, inner: FakeInner(), pointer: false)
+        let open = Candidate(id: "c10", snapshotId: "s1", action: .openApp(bundleId: "com.apple.mail", name: "Mail"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open), app: Self.notes)])
+        _ = await r.run()
+        await screens.setFront(Self.mailScreen)
+        await r.enqueue([ActionRunner.Step(.key(.named(.return)), app: Self.notes)])
+        guard case .refused = await r.run().first?.1 else { Issue.record("a step for Notes ran in Mail"); return }
+        #expect(await sink.events.isEmpty)
+        #expect(await r.taskApp == Self.mail, "the next look is at Mail")
+    }
+
     @Test func aMenuCommandThatBringsTheTaskAppForwardIsOurOwn() async {
         let holder = Holder()
         actor MenuPresser: Executing {
@@ -947,10 +983,10 @@ struct ActionRunnerTests {
     @Test func aCandidateStopsAtItsFirstNo() async {
         // Pam: "press Enter 3 times" must not ask three times after a No.
         let confirmer = ScriptedConfirmer(.no)
-        let messages = ScreenFake(Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
-        let ex = GatedExecutor(runner: Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages))
+        let messages = Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3))
+        let ex = GatedExecutor(runner: Self.runner(RecordingEventSink(), confirmer: confirmer, perception: ScreenFake(messages)))
         let c = Candidate(id: "c3", snapshotId: "s1", action: .pressEnter, expectedPostcondition: "", repeats: 3)
-        let o = await ex.execute(c, observation: Self.notesScreen)
+        let o = await ex.execute(c, observation: messages)
         #expect(o.result.detail == ActionRunner.saidNo)
         #expect(await confirmer.asked.count == 1)
         #expect(await ex.runner.queue.isEmpty)

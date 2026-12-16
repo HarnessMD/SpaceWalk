@@ -104,10 +104,12 @@ public actor ActionRunner {
         /// The target element as it was when the step was decided. Element ids are per-walk
         /// indices, so the fresh element must still have the same role and text.
         public var decided: Element?
+        /// The app the step was decided in. It never runs in another one: a key has no element to check.
+        public var app: AppIdentity?
         public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
-                    decided: Element? = nil) {
+                    decided: Element? = nil, app: AppIdentity? = nil) {
             self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
-            self.decided = decided
+            self.decided = decided; self.app = app
         }
     }
 
@@ -318,7 +320,8 @@ public actor ActionRunner {
         let started = epoch
         showing = false
         let label = step.action.label
-        var observation = await look(taskApp)
+        // Nothing pinned yet: the app the step was decided in. While a repin waits: the app in front.
+        var observation = await look(repinTo == nil ? pinnedApp ?? step.app : nil)
         // 0. The step must act in the task's app, on the element it was decided for.
         if let expected = repinTo {
             repinTo = nil
@@ -328,7 +331,8 @@ public actor ActionRunner {
                 observation = await perception.observe(app: pin)   // not the app SpaceWalk opened: stay in the task's
             }
         }
-        if pinnedApp == nil, !observation.unavailable { pinnedApp = observation.app; scope(.front) }
+        // The user may have moved to another app while the first step was being decided.
+        if pinnedApp == nil, !observation.unavailable { pinnedApp = step.app ?? observation.app; scope(.front) }
         // Background mode: the task's app could not be read (quit, or this perception sees only
         // the app in front). Refused, never acted on in another app.
         if !allowPointer, observation.unavailable || (pinnedApp.map { $0.pid != observation.app.pid } ?? false) {
@@ -343,6 +347,7 @@ public actor ActionRunner {
             takeOver(reason: notice, taskAppInFront: false)
             return .cancelled(notice)
         }
+        if let decidedIn = step.app, !observation.app.isSame(as: decidedIn) { return .refused(Self.screenChanged(plain)) }
         targetApp = observation.app.pid
         if let d = step.decided, target?.role != d.role || target?.text != d.text {
             return .refused(Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField)))
@@ -881,8 +886,8 @@ public struct GatedExecutor: Executing {
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
     /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided) }
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided, app: app) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -906,7 +911,7 @@ public struct GatedExecutor: Executing {
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
         let steps = Self.steps(for: candidate, span: span(candidate),
-                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh)
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh, app: observation.app)
         guard await runner.enqueue(steps, since: mark) else {
             return out(.failed, await runner.refusal)
         }
