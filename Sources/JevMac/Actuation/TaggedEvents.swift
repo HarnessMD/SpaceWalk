@@ -197,6 +197,15 @@ public struct CGEventSink: EventSink {
         }
     }
 
+    /// The live sink, wired to the perception layer's element references: AXPress first, and
+    /// the hit test for every positional click. Use this, not the bare init, in the app.
+    public static func live(targetPid: @escaping @Sendable () -> pid_t?,
+                            resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink {
+        CGEventSink(targetPid: targetPid,
+                    presser: { id in resolve(id).map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false },
+                    hitTester: AXHitTester.make(resolve: resolve))
+    }
+
     public static let systemPost: Poster = { ev, pid in
         if let pid { ev.postToPid(pid) } else { ev.post(tap: .cghidEventTap) }
     }

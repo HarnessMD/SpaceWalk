@@ -14,7 +14,19 @@ public final class AgentCursorOverlay {
         public var target: ScreenPoint
         public var started: Date
         public var travelMs: Int
+
+        /// Where the tip is at a moment, moving in a straight line at an even speed. The overlay
+        /// uses it to freeze the tip on pause; a view that eases should sample the same way.
+        public func position(at t: Date) -> ScreenPoint {
+            guard travelMs > 0 else { return target }
+            let k = min(1, max(0, t.timeIntervalSince(started) * 1000 / Double(travelMs)))
+            return ScreenPoint(x: from.x + (target.x - from.x) * k, y: from.y + (target.y - from.y) * k)
+        }
     }
+
+    /// Where a flight starts when no cursor is drawn: beside the user's pointer (design 02,
+    /// "Following": 35 pt right, 25 pt below).
+    public nonisolated static let followOffset = ScreenPoint(x: 35, y: 25)
 
     /// What one display's view draws. Points are global top-left; `local` turns one into this
     /// display's own top-left coordinates.
@@ -55,24 +67,32 @@ public final class AgentCursorOverlay {
         if case .agentCursor(let state) = event { apply(state) }
     }
 
-    public func apply(_ state: AgentCursorState) {
+    public func apply(_ state: AgentCursorState, pointer: ScreenPoint? = AgentCursorOverlay.userPointer()) {
         phase = state.phase
         if state.phase != .paused { clearPanel?.orderOut(nil) }
-        guard state.phase != .hidden else {
+        // Hidden and idle draw nothing (idle hides, Darrell's ui/showing). The next flight starts
+        // beside the user's pointer, not at a stale target.
+        guard state.phase != .hidden, state.phase != .idle else {
             panels.values.forEach { $0.panel.orderOut(nil) }
             flight = nil
+            tip = nil
             return
         }
         var pausedAt: Date? = nil
         switch state.phase {
-        case .acting, .typing:
+        case .acting, .typing, .showing:
             if let target = state.position {
-                flight = state.travelMs > 0 && tip != nil
-                    ? Flight(from: tip!, target: target, started: Date(), travelMs: state.travelMs)
+                let start = Self.flightStart(tip: tip, pointer: pointer) ?? target
+                flight = state.travelMs > 0
+                    ? Flight(from: start, target: target, started: Date(), travelMs: state.travelMs)
                     : Flight(from: target, target: target, started: Date(), travelMs: 0)
                 tip = target
             }
-        case .paused: pausedAt = Date()
+        case .paused:
+            // Freeze where the tip is drawn now; the next flight starts there.
+            let now = Date()
+            pausedAt = now
+            if let f = flight { tip = f.position(at: now) }
         default: if let p = state.position { tip = p }
         }
         let screens = NSScreen.screens.compactMap { s -> (CGDirectDisplayID, NSScreen)? in
@@ -121,7 +141,7 @@ public final class AgentCursorOverlay {
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.level = NSWindow.Level(rawValue: Self.levelRawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let onClear = self.onClear
         panel.contentView = ClearHitView { onClear() }
@@ -134,12 +154,27 @@ public final class AgentCursorOverlay {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
-        panel.level = .screenSaver
+        panel.level = Self.level
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let host = NSHostingView(rootView: AnyView(EmptyView()))
         panel.contentView = host
         return (panel, host)
     }
+
+    /// The drawn tip if there is one, else beside the user's pointer.
+    public nonisolated static func flightStart(tip: ScreenPoint?, pointer: ScreenPoint?) -> ScreenPoint? {
+        tip ?? pointer.map { ScreenPoint(x: $0.x + followOffset.x, y: $0.y + followOffset.y) }
+    }
+
+    /// The user's pointer in global top-left coordinates.
+    public static func userPointer() -> ScreenPoint? {
+        CGEvent(source: nil).map { ScreenPoint(x: $0.location.x, y: $0.location.y) }
+    }
+
+    /// Below the status-bar level, so the pill and the number badges stay on top; the
+    /// confirmation card must sit at that level or above. The Clear square is one above.
+    public nonisolated static let levelRawValue = Int(CGWindowLevelForKey(.statusWindow)) - 2
+    static var level: NSWindow.Level { NSWindow.Level(rawValue: levelRawValue) }
 
     /// Global top-left coordinates (CGEvent) to a display's own top-left coordinates.
     public nonisolated static func local(_ p: ScreenPoint, displayOrigin: ScreenPoint) -> CGPoint {

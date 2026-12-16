@@ -112,6 +112,14 @@ struct TaggedEventTests {
         // A second display to the right of a 1440 pt main display.
         #expect(AgentCursorOverlay.local(ScreenPoint(x: 1500, y: 50), displayOrigin: ScreenPoint(x: 1440, y: 0)) == CGPoint(x: 60, y: 50))
         #expect(AgentCursorOverlay.local(ScreenPoint(x: 100, y: 50), displayOrigin: ScreenPoint(x: 0, y: 0)) == CGPoint(x: 100, y: 50))
+        // Pam: a flight starts at the drawn tip, else beside the user's pointer.
+        #expect(AgentCursorOverlay.flightStart(tip: ScreenPoint(x: 5, y: 5), pointer: ScreenPoint(x: 400, y: 300)) == ScreenPoint(x: 5, y: 5))
+        #expect(AgentCursorOverlay.flightStart(tip: nil, pointer: ScreenPoint(x: 400, y: 300)) == ScreenPoint(x: 435, y: 325))
+        let f = AgentCursorOverlay.Flight(from: ScreenPoint(x: 0, y: 0), target: ScreenPoint(x: 100, y: 50),
+                                          started: Date(timeIntervalSince1970: 0), travelMs: 1000)
+        #expect(f.position(at: Date(timeIntervalSince1970: 0.5)) == ScreenPoint(x: 50, y: 25), "a pause mid-flight freezes here")
+        #expect(f.position(at: Date(timeIntervalSince1970: 9)) == ScreenPoint(x: 100, y: 50))
+        #expect(AgentCursorOverlay.levelRawValue < Int(CGWindowLevelForKey(.statusWindow)))
         // Darrell's measured Clear x: 24 pt square centred on it, in AppKit's bottom-left space.
         let r = AgentCursorOverlay.clearPanelFrame(CGRect(x: 100, y: 40, width: 16, height: 16),
                                                    displayOrigin: ScreenPoint(x: 1440, y: 0), primaryHeight: 900)
