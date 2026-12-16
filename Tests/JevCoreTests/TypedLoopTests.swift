@@ -146,7 +146,7 @@ struct TypedLoopTests {
 
     @Test func resumeRunsTheSameWordsAgain() async {
         let screen = TypedScreen([Self.button]), loop = Self.loop(screen, ScriptedDecider([.pick("click_element"), .done, .pick("click_element"), .done]))
-        #expect(await loop.resume() == .stuck, "nothing to resume")
+        #expect(await loop.resume() == .cancelled, "nothing to resume")
         #expect(await loop.start("new note") == .done)
         #expect(await loop.resume() == .done)
         #expect(screen.state.withLock { $0.ran.count } == 2)

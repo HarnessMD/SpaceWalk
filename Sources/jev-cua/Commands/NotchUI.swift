@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import JevCore
+import JevMac
 
 /// Notch-style overlay: a black shape that continues the MacBook notch below the menu bar. When
 /// idle it is the notch plus a small listening dot beside the cutout; while you speak it widens
@@ -46,7 +47,7 @@ final class NotchWindow: OverlayRenderer {
             let width = (left > 0 && right > 0) ? s.frame.width - left - right : 200
             return Geometry(screen: s, notchWidth: max(120, width), height: s.safeAreaInsets.top, real: true)
         }
-        guard let s = NSScreen.main ?? screens.first else { return nil }
+        guard let s = UserScreen.current else { return nil }
         return Geometry(screen: s, notchWidth: 190, height: max(24, NSStatusBar.system.thickness), real: false)
     }
 
@@ -99,6 +100,9 @@ final class NotchWindow: OverlayRenderer {
         chipRow.addArrangedSubview(statusField)
         layoutSubviews()
         applyFrame(animated: false)
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.screensChanged() }
+        }
         // Hover: the panel is click-through, so poll the pointer. Resting on the notch for 150 ms
         // opens it (showing the last transcript and chips, or a hint); leaving it lets it fold.
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -127,7 +131,17 @@ final class NotchWindow: OverlayRenderer {
         set { shape.onClick = newValue }
     }
 
-    private var geo: Geometry? { Self.geometry() }
+    /// Chosen when the notch opens and kept until it opens again, so it stays on one display while in use.
+    private var placed: Geometry?
+    private var geo: Geometry? {
+        if placed == nil { placed = Self.geometry() }
+        return placed
+    }
+
+    private func screensChanged() {
+        placed = nil
+        applyFrame(animated: false)
+    }
 
     private func layoutSubviews() {
         guard let g = geo else { return }
@@ -215,6 +229,10 @@ final class NotchWindow: OverlayRenderer {
     }
 
     private func setExpanded(_ on: Bool) {
+        if on, let now = Self.geometry(), now.screen.frame != placed?.screen.frame {
+            placed = now
+            applyFrame(animated: false)   // moves folded, then opens there
+        }
         expanded = on
         applyFrame(animated: true)
         for v in [meter, transcriptField, chipRow] { v.isHidden = !on }
