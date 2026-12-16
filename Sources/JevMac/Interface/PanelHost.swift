@@ -1,7 +1,11 @@
 import Foundation
 import Observation
 import Synchronization
-import JevCore
+import class JevCore.ActionRunner
+import struct JevCore.AgentCursorState
+import protocol JevCore.Replanning
+import enum JevCore.SessionEvent
+import enum JevCore.WindowVisibility
 
 /// The host behind the panel: `PanelCommands` over a real `ActionRunner` (god, phase 2).
 /// Resume, Stop and the kill switch go to the runner; a fresh instruction resumes the runner,
