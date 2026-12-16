@@ -49,6 +49,7 @@ public actor TypedLoop {
     private let perception: any Perceiving
     private let decider: any Decider
     private let limits: Limits
+    private let apps: [Config.AppEntry]
     private let customInstructions: String
     private let mark: @Sendable () async -> Int
     private let app: @Sendable () async -> AppIdentity?
@@ -61,11 +62,12 @@ public actor TypedLoop {
 
     /// - Parameters:
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
+    ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
     ///   - dryRun: `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), dryRun: Bool = false,
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: Bool = false,
                 mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
@@ -108,7 +110,7 @@ public actor TypedLoop {
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
 
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
-                                      candidates: StepCandidates.build(from: seen, words: raw, spans: spans), spans: spans,
+                                      candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
                                       lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
             let answer: StepDecisions
             do { answer = try await decider.decide(batch) } catch {

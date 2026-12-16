@@ -11,8 +11,10 @@ public enum StepCandidates {
     public static let cap = 40
     static let maxMenus = 8
     static let maxQueries = 3
+    static let maxOtherApps = 5
+    static let openingWords: Set<String> = ["open", "launch", "start", "switch", "go", "show", "bring"]
 
-    public static func build(from o: Observation, words raw: String, spans: SpanSet, cap: Int = cap) -> [Candidate] {
+    public static func build(from o: Observation, words raw: String, spans: SpanSet, apps: [Config.AppEntry] = [], cap: Int = cap) -> [Candidate] {
         let said = Set(tokens(raw)), phrase = " " + tokens(raw).joined(separator: " ") + " "
         var actions: [(action: Action, target: Element?, payload: String?, post: String)] = []
         func add(_ action: Action, target: Element? = nil, payload: String? = nil, post: String) { actions.append((action, target, payload, post)) }
@@ -20,6 +22,11 @@ public enum StepCandidates {
         for app in Config.apps where app.bundleId != o.app.bundleId && app.bundleId != "com.apple.systempreferences" {
             let names = app.spoken.components(separatedBy: ", ") + [app.name]
             if names.contains(where: { phrase.contains(" " + tokens($0).joined(separator: " ") + " ") }) {
+                add(.openApp(bundleId: app.bundleId, name: app.name), post: "frontmost app is \(app.bundleId)")
+            }
+        }
+        if !said.isDisjoint(with: openingWords) {
+            for app in otherApps(apps, in: phrase) where app.bundleId != o.app.bundleId {
                 add(.openApp(bundleId: app.bundleId, name: app.name), post: "frontmost app is \(app.bundleId)")
             }
         }
@@ -69,6 +76,21 @@ public enum StepCandidates {
             Candidate(id: String(format: "c%02d", i + 1), snapshotId: o.snapshotId, action: a.action, targetElementId: a.target?.id, payload: a.payload,
                       expectedPostcondition: a.post, label: a.target.map(\.text))
         }
+    }
+
+    /// Installed apps the user named that are not in `Config.apps`, the longest name first. Never one on
+    /// the deny list, or one that runs commands or changes system settings or secrets.
+    static func otherApps(_ apps: [Config.AppEntry], in phrase: String) -> [Config.AppEntry] {
+        let blocked = Set(Config.denyApps.map { $0.lowercased() }).union(LockedListGate.shellApps).union(LockedListGate.systemApps)
+        let known = Set(Config.apps.map { $0.bundleId.lowercased() })
+        let named = apps.compactMap { app -> (app: Config.AppEntry, length: Int)? in
+            let id = app.bundleId.lowercased(), name = tokens(app.name)
+            guard !id.isEmpty, !name.isEmpty, !blocked.contains(id), !known.contains(id) else { return nil }
+            // "Microsoft Word" is also asked for as "Word".
+            let short = name.count > 1 && ["microsoft", "adobe"].contains(name[0]) ? Array(name.dropFirst()) : name
+            return [name, short].contains { phrase.contains(" " + $0.joined(separator: " ") + " ") } ? (app, name.count) : nil
+        }
+        return named.sorted { ($1.length, $0.app.name) < ($0.length, $1.app.name) }.prefix(maxOtherApps).map(\.app)
     }
 
     static func tokens(_ s: String) -> [String] {

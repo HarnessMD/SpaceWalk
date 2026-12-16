@@ -13,25 +13,27 @@ public actor TypedSession: Replanning {
     private let dryRun: Bool
     private let log: RunLog?
     private let onEvent: @Sendable (SessionEvent) -> Void
+    private let apps: [Config.AppEntry]
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
     private var requests = 0
 
     /// - Parameters:
+    ///   - apps: the apps installed on this Mac (see `TypedLoop`).
     ///   - dryRun: only how the request is told: it ends with the steps it showed. It stops nothing from being
     ///     sent by itself. The runner must have `DryRunSink` and `DryRunExecutor`, as `TypedPanel(dryRun:)` gives it.
     ///   - log: gets each request, each decision and how the request ended. Never the user's words.
     ///   - onEvent: gets `.executed` for every step and a `.notice` when a request ends without
     ///     being done. The runner sends its own events.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), dryRun: Bool = false, log: RunLog? = nil,
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: Bool = false, log: RunLog? = nil,
                 onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         self.log = log
-        self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.dryRun = dryRun; self.onEvent = onEvent
+        self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, dryRun = dryRun
-        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, dryRun: dryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, apps: apps, dryRun: dryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
             if dryRun, pick.candidate.targetElementId == nil {

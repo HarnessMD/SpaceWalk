@@ -19,7 +19,7 @@ enum Ask {
         try await model.prepare()
         print(String(format: "model ready in %.1f s", Mono.now() - began))
 
-        let panel = TypedPanel(perception: MacPerception(log: log), decider: EosDecider(backend: model), inner: nil, dryRun: true, log: log)
+        let panel = TypedPanel(perception: MacPerception(log: log), decider: EosDecider(backend: model), inner: nil, apps: InstalledApps.entries(), dryRun: true, log: log)
         let asked = Mono.now()
         panel.host.submit(words)
         await panel.host.pending?.value
