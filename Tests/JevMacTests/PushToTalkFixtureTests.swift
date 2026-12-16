@@ -58,7 +58,9 @@ import os
 
     @Test func pushToTalkSessionProducesTranscriptFromRecordedFixtureViaProvider() async throws {
         let burstURL = Self.audioFixturesDir.appending(path: "speech-burst-cadence.wav")
-        let audio = RecordedAudioSource(fileURL: burstURL, chunkFrameCount: 2048, trailingSilenceSeconds: 0.2)
+        // The words come with the second chunk and the first loud one is the fourth: with a gap between
+        // chunks they are always handled before anything loud was heard.
+        let audio = RecordedAudioSource(fileURL: burstURL, chunkFrameCount: 2048, trailingSilenceSeconds: 0.2, chunkDelayMs: 5)
         let provider = ScriptedFixtureSpeechProvider(
             audio: audio,
             emissions: [
@@ -79,7 +81,13 @@ import os
         #expect(final?.isFinal == true)
         #expect(final?.mode == .pushToTalk)
         #expect(final?.addressee?.forMe == true)
-        #expect(await recorder.finalRevisions == [final!.asTranscriptRevision])
+        #expect(await recorder.finalRevisions == [try #require(final).asTranscriptRevision])
+    }
+
+    @Test func wordsHeardInASilentRecordingAreDropped() async throws {
+        let audio = RecordedAudioSource(fileURL: Self.audioFixturesDir.appending(path: "silence-1s.wav"), chunkFrameCount: 2048, trailingSilenceSeconds: 0)
+        let session = PushToTalkSession(provider: ScriptedFixtureSpeechProvider(audio: audio, emissions: [("Thank you", true)]))
+        #expect(try await session.runRecordedHold(audio: audio)?.rawText.isEmpty ?? true)
     }
 
     @Test func speechAnalyzerPushToTalkTranscribesRecordedFixturesOrRefusesSilentDownload() async throws {
