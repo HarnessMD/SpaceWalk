@@ -13,10 +13,28 @@ struct AgentPanelTests {
 import Foundation
 
 struct CursorFlightTests {
+    @Test func runnerDurationOverridesDistance() {
+        let start = Date.now
+        let target = CGPoint(x: 4600, y: 500)
+        for ms in [0, 21, 1200] {
+            let flight = CursorFlight(from: .zero, target: target, started: start, travelMs: ms)
+            #expect(flight.duration == Double(ms) / 1000)
+            #expect(flight.position(at: start.addingTimeInterval(flight.duration)) == target)
+            if ms == 0 { #expect(flight.position(at: start) == target) }
+        }
+    }
+
+    @MainActor @Test func onlyGuidesAndPausedCursorsCanBeCleared() {
+        for phase in [AgentCursor.Phase.acting, .borrowing, .waiting, .paused, .showMe, .idle] {
+            let cursor = AgentCursor(point: .zero, phase: phase, clear: {})
+            #expect((cursor.clear != nil) == (phase == .paused || phase == .showMe))
+        }
+    }
+
     @Test func takeoverSamplesTheRenderedArc() {
         let date = Date(timeIntervalSince1970: 0)
         let flight = CursorFlight(from: CGPoint(x: 0, y: 100), target: CGPoint(x: 1000, y: 100),
-                                  started: date, screenWidth: 1000)
+                                  started: date, travelMs: 600)
         #expect(flight.duration == 0.6)
         let halfway = flight.position(at: date.addingTimeInterval(0.3))
         #expect(abs(halfway.x - 500) < 0.01)

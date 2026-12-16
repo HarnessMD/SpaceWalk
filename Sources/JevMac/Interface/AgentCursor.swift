@@ -7,11 +7,12 @@ public struct CursorFlight: Equatable, Sendable {
     public let started: Date
     public let duration: TimeInterval
 
-    public init(from: CGPoint, target: CGPoint, started: Date, screenWidth: CGFloat) {
+    /// Use the runner's travelMs unchanged, including short hops and skipped travel.
+    public init(from: CGPoint, target: CGPoint, started: Date, travelMs: Int) {
         self.from = from
         self.target = target
         self.started = started
-        duration = max(0.1, 0.6 * hypot(target.x - from.x, target.y - from.y) / max(screenWidth, 1))
+        duration = Double(max(0, travelMs)) / 1000
     }
 
     var control: CGPoint {
@@ -20,7 +21,7 @@ public struct CursorFlight: Equatable, Sendable {
     }
 
     public func position(at date: Date, reduceMotion: Bool = false) -> CGPoint {
-        if reduceMotion { return target }
+        if reduceMotion || duration == 0 || date >= started.addingTimeInterval(duration) { return target }
         return position(progress: date.timeIntervalSince(started) / duration)
     }
 
@@ -36,13 +37,15 @@ public struct CursorFlight: Equatable, Sendable {
 /// Local, top-left coordinates. The shell never moves the system pointer through this view.
 public struct AgentCursor: View {
     public enum Phase: Equatable {
-        case acting, paused, typing, waiting
+        case acting, paused, typing, waiting, showMe, idle
         case travel(CursorFlight)
         case click(started: Date)
         case borrowing
 
         var title: String {
             switch self {
+            case .showMe: "Look here"
+            case .idle: "SpaceWalk ready"
             case .paused: "SpaceWalk paused"
             case .waiting: "Waiting for you"
             case .typing: "SpaceWalk typing"
@@ -63,7 +66,7 @@ public struct AgentCursor: View {
         else { self.point = point }
         self.step = step
         self.phase = phase
-        self.clear = clear
+        self.clear = phase == .paused || phase == .showMe ? clear : nil
     }
 
     public init(point: CGPoint, paused: Bool) {
@@ -72,7 +75,7 @@ public struct AgentCursor: View {
 
     var duration: TimeInterval {
         switch phase {
-        case .travel(let flight): reduced ? 0.10 : flight.duration
+        case .travel(let flight): reduced ? min(0.10, flight.duration) : flight.duration
         case .click: reduced ? 0 : 0.30
         default: 0
         }
@@ -89,9 +92,9 @@ public struct AgentCursor: View {
     public var body: some View {
         if let start, duration > 0 {
             // A bounded schedule stops drawing after arrival, including in previews.
-            let frames = Int(ceil(duration * 60))
-            TimelineView(.explicit((0...frames).map { start.addingTimeInterval(Double($0) / 60) })) { tick in
-                frame(progress: min(1, max(0, tick.date.timeIntervalSince(start) / duration)))
+            let frames = Int(min(120, ceil(duration * 60)))
+            TimelineView(.explicit((0...frames).map { start.addingTimeInterval(duration * Double($0) / Double(frames)) })) { tick in
+                frame(progress: tick.date >= start.addingTimeInterval(duration) ? 1 : max(0, tick.date.timeIntervalSince(start) / duration))
             }
         } else {
             frame(progress: 1)
@@ -151,6 +154,8 @@ public struct AgentCursor: View {
 
     private var symbol: String {
         switch phase {
+        case .showMe: "eye.fill"
+        case .idle: "cursorarrow"
         case .paused: "pause.fill"
         case .typing: "text.cursor"
         case .waiting: "hand.raised.fill"
@@ -177,7 +182,7 @@ public struct AgentCursor: View {
 struct AgentCursorPreviews: PreviewProvider {
     static var previews: some View {
         HStack {
-            AgentCursor(point: CGPoint(x: 30, y: 30), phase: .acting, clear: {})
+            AgentCursor(point: CGPoint(x: 30, y: 30), phase: .showMe, clear: {})
             AgentCursor(point: CGPoint(x: 30, y: 30), paused: true)
         }.frame(width: 500, height: 120)
     }
