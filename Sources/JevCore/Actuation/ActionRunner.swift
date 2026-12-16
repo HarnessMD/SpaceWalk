@@ -185,6 +185,8 @@ public actor ActionRunner {
     private var cutDuring: String { state == .stopped ? Self.stoppedDuring : Self.tookOverDuring }
     /// False after a cursor state with no position, until one with a position.
     private var cursorShown = true
+    /// The last `taskScope` sent, so it is sent on changes only.
+    private var scopeSent: (app: String, visibility: WindowVisibility)?
     /// The last step left the cursor `.showing` a target (the Drive-off offer).
     private var showing = false
     /// The frame the showing mark points at: a click there by the user clears the mark.
@@ -207,7 +209,7 @@ public actor ActionRunner {
     private var repinTo: (@Sendable (AppIdentity) -> Bool)?
 
     /// A new user request starts: the next step pins whatever app it finds in front.
-    public func beginTask() { pinnedApp = nil; repinTo = nil }
+    public func beginTask() { pinnedApp = nil; repinTo = nil; scopeSent = nil }
     public static let ownActivationGrace = 1.0
 
     /// - Parameters:
@@ -273,12 +275,13 @@ public actor ActionRunner {
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
 
         // 0. The step must act in the task's app, on the element it was decided for.
-        if pinnedApp == nil { pinnedApp = observation.app }
+        if pinnedApp == nil { pinnedApp = observation.app; scope(.front) }
         if let expected = repinTo {
             repinTo = nil
-            if expected(observation.app) { pinnedApp = observation.app }
+            if expected(observation.app) { pinnedApp = observation.app; scope(.front) }
         }
         if let pin = pinnedApp, pin.pid != observation.app.pid {
+            scope(.covered)   // another app is in front of the task's app
             let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
             takeOver(reason: notice, taskAppInFront: false)
             return .cancelled(notice)
@@ -382,6 +385,7 @@ public actor ActionRunner {
             // The target app is behind another window: pointing at it would point at the
             // front app. Say so instead, and show nothing (Pam, Kevin).
             if case .covered = await checkPoints(plan) {
+                scope(.covered, force: true)   // the outline changes before the sentence shows (Kevin)
                 return .refused(Self.covered(target2, app: observation.app.name))
             }
             // Design 01 C, "Look here": the cursor stays on the target and nothing is posted.
@@ -616,13 +620,29 @@ public actor ActionRunner {
 
     /// What is under each click point, read before anything is posted. Posts nothing.
     private func checkPoints(_ plan: EventPlanner.Plan) async -> PointCheck {
+        var checked = false
         for case .mouseDown(_, let p, let id?) in plan.groups.joined() {
+            checked = true
             do { try await sink.check(p, isOn: id) }
             catch EventSinkError.covered { return .covered }
+            catch EventSinkError.unreadable {
+                scope(.unknown)
+                return .wrong("I can't tell what's under that spot", detail: "the hit test could not read the point")
+            }
             catch EventSinkError.wrongElement(let why, let detail) { return .wrong(why, detail: detail) }
             catch { return .failed("could not check the click point: \(error)") }
         }
+        if checked { scope(.front) }
         return .clear
+    }
+
+    /// The task's app and whether it is in front, for the panel's scope outline (Kevin's seam).
+    /// Sent when it changes; `force` sends it again (just before a covered refusal).
+    private func scope(_ visibility: WindowVisibility, force: Bool = false) {
+        guard let app = pinnedApp?.name else { return }
+        if !force, let s = scopeSent, s.app == app, s.visibility == visibility { return }
+        scopeSent = (app, visibility)
+        onEvent(.taskScope(app: app, visibility: visibility))
     }
 
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
@@ -630,6 +650,7 @@ public actor ActionRunner {
         // The target app behind another window: no cursor over the front app, only a label
         // that names the app (Kevin, Pam), and nothing posted.
         func coveredRefusal() -> ActResult {
+            scope(.covered)
             cursor(AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app)))
             return .outcome(.refused(Self.covered(target, app: app)))
         }
@@ -652,7 +673,9 @@ public actor ActionRunner {
         // (Kevin). A point the hit test can't read counts as covered, for display only.
         var hidden = false
         for case .press(let id, let p) in plan.groups.joined() {
-            do { try await sink.check(p, isOn: id) } catch { hidden = true }
+            do { try await sink.check(p, isOn: id); scope(.front) }
+            catch EventSinkError.covered { hidden = true; scope(.covered) }
+            catch { hidden = true; scope(.unknown) }
         }
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.

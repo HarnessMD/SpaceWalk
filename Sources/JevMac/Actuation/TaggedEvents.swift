@@ -199,7 +199,7 @@ public struct CGEventSink: EventSink {
         case .elsewhere(let label):
             throw EventSinkError.wrongElement("the click would land on something else", detail: "lands on \"\(label)\"")
         case .unknown:
-            throw EventSinkError.wrongElement("I can't tell what's under that spot", detail: "the hit test could not read the point")
+            throw EventSinkError.unreadable
         }
     }
 

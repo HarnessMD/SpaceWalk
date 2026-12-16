@@ -1,0 +1,190 @@
+import Foundation
+import Observation
+import Synchronization
+import class JevCore.ActionRunner
+import struct JevCore.AgentCursorState
+import protocol JevCore.Replanning
+import enum JevCore.SessionEvent
+import enum JevCore.WindowVisibility
+
+/// The host behind the panel: `PanelCommands` over a real `ActionRunner` (god, phase 2).
+/// Resume, Stop and the kill switch go to the runner; a fresh instruction resumes the runner,
+/// starts a new task and goes to the `Replanning` hook. Darrell's views read `activity`,
+/// `runState` and `takenOver`. It reads no screen and posts no input itself.
+@Observable @MainActor
+public final class PanelHost: PanelCommands {
+    /// What the panel shows: ready, acting, paused (with the reason) or stopped.
+    public private(set) var activity: PanelActivity = .ready
+    /// The runner's own state, as of the last sync.
+    public private(set) var runState: ActionRunner.State = .ready
+    /// The takeover notice while the user has taken over ("You took over.", or the app-switch
+    /// notice). Nil otherwise.
+    public private(set) var takenOver: String?
+    /// The last refusal or failure sentence ("I can't click Export while Notes is behind another
+    /// window. …"), shown on Ready until the next command. Nil otherwise.
+    public private(set) var notice: String?
+    /// The task's app and whether it is in front (`SessionEvent.taskScope`), for the scope
+    /// outline. Nil app before a task has started.
+    public private(set) var taskApp: String?
+    public private(set) var visibility: WindowVisibility = .unknown
+    /// The agent cursor's last state, so the views map it themselves (acting, showing): the
+    /// host never parses its label.
+    public private(set) var cursor: AgentCursorState?
+    public private(set) var dock: PanelDock = .center
+    public private(set) var dragOffset: CGFloat = 0
+    public private(set) var scope: ViewingScope = .window
+
+    public let runner: ActionRunner
+    /// The work the last command started. Tests await it.
+    @ObservationIgnored public private(set) var pending: Task<Void, Never>?
+
+    private let replanner: any Replanning
+    private let revoke: @MainActor () -> Void
+    private let inbox: EventInbox
+    @ObservationIgnored private var step: String?
+    @ObservationIgnored private var reason: String?
+    @ObservationIgnored private var done = 0
+    /// A takeover or a stop was heard and nothing has started since: the Paused reason or the
+    /// Stopped line already says what happened, so the cut-off step's outcome is no notice (Pam).
+    @ObservationIgnored private var interrupted = false
+
+    /// `makeRunner` builds the runner with the event sink it is given, so every runner event
+    /// reaches the host in order. Other session events go to `handle(_:)`.
+    public init(replanner: any Replanning, revokeHostedVision: @escaping @MainActor () -> Void = {},
+                makeRunner: (@escaping @Sendable (SessionEvent) -> Void) -> ActionRunner) {
+        let inbox = EventInbox()
+        let ref = HostRef()
+        self.inbox = inbox
+        self.replanner = replanner
+        self.revoke = revokeHostedVision
+        self.runner = makeRunner { event in
+            inbox.put(event)
+            Task { @MainActor in ref.host?.drain() }
+        }
+        ref.host = self
+    }
+
+    // MARK: PanelCommands
+
+    /// The Stop button: cancel everything and stop the task.
+    public func stopAll() { pending = Task { await runner.stop(); await sync() } }
+
+    /// The kill switch, from a hotkey handled outside the runner. The same as Stop.
+    public func kill() { stopAll() }
+
+    /// The Resume button: the only way back after a takeover. Cancelled steps stay cancelled;
+    /// the loop plans the task again from a fresh observation.
+    public func resume() {
+        pending = Task {
+            await runner.resume()
+            reason = nil; notice = nil; interrupted = false
+            await sync()
+            await replanner.continueTask()
+        }
+    }
+
+    /// A fresh instruction: resume (after a takeover or a stop), start a new task, then replan.
+    public func submit(_ draft: String) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        pending = Task {
+            await runner.resume()
+            await runner.beginTask()
+            reason = nil; step = nil; done = 0; notice = nil; interrupted = false
+            await sync()
+            await replanner.replan(text)
+        }
+    }
+
+    public func dock(_ position: PanelDock) { dock = position }
+    public func drag(horizontalOffset: CGFloat) { dragOffset = horizontalOffset }
+    public func setScope(_ scope: ViewingScope) { self.scope = scope }
+    public func revokeHostedVision() { revoke() }
+
+    // MARK: state
+
+    /// A session event for the panel (the runner's arrive by themselves).
+    public func handle(_ event: SessionEvent) {
+        inbox.put(event)
+        drain()
+    }
+
+    /// Reads the runner's state and sets what the panel shows.
+    public func sync() async {
+        let state = await runner.state
+        apply(inbox.take())
+        runState = state
+        switch state {
+        case .paused:
+            let why = reason ?? ActionRunner.pausedByYou
+            takenOver = why
+            activity = .paused(step: step ?? "", reason: why)
+        case .stopped:
+            takenOver = nil
+            activity = .stopped(count: done)
+        case .ready, .running:
+            takenOver = nil
+            switch activity {
+            case .paused, .stopped: activity = .ready
+            default: break
+            }
+        }
+    }
+
+    /// A takeover or a stop from the runner itself (input, the kill switch): read its state.
+    /// Not stored in `pending`, which belongs to the last command.
+    func drain() {
+        if apply(inbox.take()) { Task { await sync() } }
+    }
+
+    /// Returns true when the runner's state may have changed (a takeover, a stop).
+    @discardableResult
+    private func apply(_ events: [SessionEvent]) -> Bool {
+        var changed = false
+        for event in events {
+            switch event {
+            case .agentCursor(let s):
+                cursor = s
+                switch s.phase {
+                case .acting, .typing:
+                    notice = nil; interrupted = false
+                    if let label = s.label { step = label }
+                    if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
+                case .idle, .hidden:
+                    if case .acting = activity { activity = .ready }
+                default: break
+                }
+            case .executed(_, let outcome):
+                if outcome.result.status != .failed {
+                    done += 1
+                } else if !interrupted {
+                    notice = outcome.result.detail
+                } else if outcome.result.detail == ActionRunner.tookOverDuring {
+                    // Cut off partway by the user: keep the half-done warning as the Paused reason.
+                    reason = outcome.result.detail
+                    changed = true
+                }
+            case .taskScope(let app, let v):
+                taskApp = app; visibility = v
+            case .cancelled(let why):
+                reason = why
+                interrupted = true
+                changed = true
+            default: break
+            }
+        }
+        return changed
+    }
+}
+
+/// The runner's events, in the order it sent them. The runner calls in synchronously.
+private final class EventInbox: Sendable {
+    private let items = Mutex<[SessionEvent]>([])
+    func put(_ e: SessionEvent) { items.withLock { $0.append(e) } }
+    func take() -> [SessionEvent] { items.withLock { let all = $0; $0 = []; return all } }
+}
+
+/// Lets the runner's event sink reach the host built after it.
+private final class HostRef: @unchecked Sendable {
+    @MainActor weak var host: PanelHost?
+}

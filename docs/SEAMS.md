@@ -10,6 +10,8 @@ Several people build SpaceWalk at the same time. Each part talks to the others o
 | Executor | `Executing` (`Session.swift`) | One `Candidate` in, `ExecutionOutcome` (result plus verification) out | 2, actuation |
 | Confirmation | `Confirmer` (`confirm(ConfirmationRequest) async -> ConfirmationAnswer`) | A request with its own id, category, reason, exact preview, origin (the user's words or screen text) and issue time. The answer is yes, no or timedOut. The runner accepts one answer per id and refuses late ones. The default refuses everything | 2, gate; card in UI |
 | Task scope | `SessionEvent.taskScope(app:visibility:)` | The pinned app's name and `WindowVisibility` (front, covered, unknown) from the pinned observation and the executor's hit test. Sent at task start, on a pin or visibility change, and before a covered refusal. Never spoken | 2, actuation; outline in UI |
+| Panel host | `PanelCommands` (`JevMac/Interface/AgentPanel.swift`), implemented by `PanelHost` (`JevMac/Interface/PanelHost.swift`) over a real `ActionRunner` | Commands in: Stop, the kill switch, Resume, a fresh instruction, dock, scope. State out for the views: `activity`, `runState` and `takenOver`. Resume awaits `runner.resume()`. A fresh instruction resumes, starts a new task (the app pin clears) and goes to `Replanning` | 2, actuation; views in UI |
+| Replan | `Replanning` (`Replanning.swift`): `replan(_ instruction: String) async` | The user's fresh instruction, after the host has resumed the runner. Never screen text | 3, models (Jim's loop fills it) |
 | UI | none: the UI only listens to `SessionEvent`, including `agentCursor` and `pointerBorrow` | Events for the panel, the agent cursor, the pointer-borrow banner and the confirmation card | UI |
 
 ## Rules

@@ -1,0 +1,174 @@
+import Testing
+import Synchronization
+@testable import JevCore
+@testable import JevMac
+
+/// Phase 3's loop, faked: it records what it was handed.
+final class RecordingReplanner: Replanning {
+    let got = Mutex<[String]>([])
+    let continued = Mutex(0)
+    func replan(_ instruction: String) async { got.withLock { $0.append(instruction) } }
+    func continueTask() async { continued.withLock { $0 += 1 } }
+    var instructions: [String] { got.withLock { $0 } }
+    var continues: Int { continued.withLock { $0 } }
+}
+
+@MainActor
+struct PanelHostTests {
+    static let bold = Element(id: "e02", role: "button", text: "Bold", where: "top", editable: false, secure: false,
+                              frame: Frame(x: 100, y: 100, width: 40, height: 20))
+    static let notes = Observation(snapshotId: "s1", takenAt: 0, app: AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1),
+                                   focusedField: nil, elements: [bold], truncated: false, tookMs: 0)
+
+    /// A host over a real runner with the recording (fake) event sink. Nothing is posted anywhere.
+    static func host(_ sink: RecordingEventSink = RecordingEventSink(), replanner: RecordingReplanner = RecordingReplanner()) -> PanelHost {
+        PanelHost(replanner: replanner) { events in
+            ActionRunner(sink: sink, perception: StillScreen(notes), onEvent: events, sleep: { _ in })
+        }
+    }
+
+    @Test func aTakeoverShowsPausedAndOnlyResumeBringsItBack() async {
+        let replanner = RecordingReplanner()
+        let host = Self.host(replanner: replanner)
+        host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
+        #expect(host.activity == .acting(step: "Click Bold"))
+        await host.runner.takeOver()
+        await host.sync()
+        #expect(host.runState == .paused)
+        #expect(host.activity == .paused(step: "Click Bold", reason: ActionRunner.pausedByYou))
+        #expect(host.takenOver == ActionRunner.pausedByYou)
+        #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]) == false, "steps are refused while paused")
+
+        host.resume()
+        await host.pending?.value
+        #expect(host.runState == .ready)
+        #expect(host.activity == .ready)
+        #expect(host.takenOver == nil)
+        #expect(replanner.continues == 1, "the loop plans again from a fresh observation")
+        #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]))
+    }
+
+    @Test func theScopeOutlineAndTheLastFailureAreKept() async {
+        let host = Self.host()
+        host.handle(.taskScope(app: "Notes", visibility: .covered))
+        #expect(host.taskApp == "Notes")
+        #expect(host.visibility == .covered)
+        let sentence = "I can't click Export while Notes is behind another window. Bring Notes to the front, then ask again."
+        let failed = ExecutionOutcome(result: ActionResult(dispatchId: "d1", status: .failed, detail: sentence, tookMs: 0),
+                                      verification: Verification(dispatchId: "d1", expected: "", observed: "", outcome: .unknown,
+                                                                 evidence: .none, nextStep: "observe"))
+        let entry = LedgerEntry(dispatchId: "d1", utteranceId: "u1", revision: 0, snapshotId: "s1", candidateId: "c1",
+                                dispatchedAt: 0, status: .failed)
+        host.handle(.executed(entry, failed))
+        #expect(host.notice == sentence)
+        #expect(host.activity == .ready)
+        host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
+        #expect(host.notice == nil, "a new step clears it")
+        #expect(host.cursor == AgentCursorState(.acting, label: "Click Bold"))
+    }
+
+    @Test func theAppSwitchNoticeIsThePausedReason() async {
+        let host = Self.host()
+        let notice = "You switched to Mail, so SpaceWalk stopped working in Notes."
+        await host.runner.takeOver(reason: notice)
+        await host.sync()
+        #expect(host.activity == .paused(step: "", reason: notice))
+        #expect(host.takenOver == notice)
+    }
+
+    @Test func stopStopsTheRunnerAndShowsStopped() async {
+        let sink = RecordingEventSink()
+        let host = Self.host(sink)
+        host.stopAll()
+        await host.pending?.value
+        #expect(host.runState == .stopped)
+        #expect(host.activity == .stopped(count: 0))
+        #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]) == false)
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func theKillSwitchSeenByTheRunnerShowsStopped() async {
+        let host = Self.host()
+        await host.runner.observe(InputObservation(.keyDown, key: .character("."), modifiers: [.control, .option, .command]))
+        await host.sync()
+        #expect(host.runState == .stopped)
+        #expect(host.activity == .stopped(count: 0))
+    }
+
+    @Test func aFreshInstructionResumesStartsANewTaskAndGoesToReplan() async {
+        let replanner = RecordingReplanner()
+        let host = Self.host(replanner: replanner)
+        await host.runner.takeOver()
+        await host.sync()
+        host.submit("  make the title bold ")
+        await host.pending?.value
+        #expect(replanner.instructions == ["make the title bold"])
+        #expect(host.runState == .ready)
+        #expect(host.activity == .ready)
+        #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]))
+    }
+
+    @Test func aFreshInstructionAfterStopAlsoStartsOver() async {
+        let replanner = RecordingReplanner()
+        let host = Self.host(replanner: replanner)
+        host.stopAll()
+        await host.pending?.value
+        host.submit("open Notes")
+        await host.pending?.value
+        #expect(replanner.instructions == ["open Notes"])
+        #expect(host.runState == .ready)
+    }
+
+    @Test func anEmptyDraftDoesNothing() async {
+        let replanner = RecordingReplanner()
+        let host = Self.host(replanner: replanner)
+        await host.runner.takeOver()
+        host.submit("   ")
+        #expect(host.pending == nil)
+        #expect(await host.runner.state == .paused, "only Resume or a real instruction resumes")
+        #expect(replanner.instructions.isEmpty)
+    }
+
+    static func failed(_ detail: String) -> SessionEvent {
+        let o = ExecutionOutcome(result: ActionResult(dispatchId: "d2", status: .failed, detail: detail, tookMs: 0),
+                                 verification: Verification(dispatchId: "d2", expected: "", observed: "", outcome: .unknown,
+                                                            evidence: .none, nextStep: "observe"))
+        return .executed(LedgerEntry(dispatchId: "d2", utteranceId: "u1", revision: 0, snapshotId: "s1", candidateId: "c1",
+                                     dispatchedAt: 0, status: .failed), o)
+    }
+
+    @Test func aCutOffStepIsNoNoticeWhilePausedOrStopped() async {
+        // Pam: Paused must not say it twice, and Stopped must not say "You took over".
+        let host = Self.host()
+        await host.runner.takeOver()
+        host.handle(Self.failed(ActionRunner.tookOverBefore))
+        await host.sync()
+        #expect(host.notice == nil)
+        #expect(host.activity == .paused(step: "", reason: "You took over."))
+
+        host.stopAll()
+        await host.pending?.value
+        host.handle(Self.failed(ActionRunner.stoppedBefore))
+        #expect(host.notice == nil)
+        #expect(host.activity == .stopped(count: 0))
+    }
+
+    @Test func aStepCutOffPartwayKeepsTheHalfDoneWarningAsThePausedReason() async {
+        let host = Self.host()
+        await host.runner.takeOver()
+        host.handle(Self.failed(ActionRunner.tookOverDuring))
+        await host.sync()
+        #expect(host.activity == .paused(step: "", reason: ActionRunner.tookOverDuring))
+        #expect(host.notice == nil)
+    }
+
+    @Test func placementAndScopeAreKept() {
+        let host = Self.host()
+        host.dock(.right)
+        host.drag(horizontalOffset: 40)
+        host.setScope(.screen)
+        #expect(host.dock == .right)
+        #expect(host.dragOffset == 40)
+        #expect(host.scope == .screen)
+    }
+}

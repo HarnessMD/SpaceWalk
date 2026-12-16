@@ -635,7 +635,7 @@ struct ActionRunnerTests {
 
     @Test func anUnreadablePointCountsAsCoveredForDisplayOnly() async {
         let sink = RecordingEventSink()
-        await sink.setCheckError(.wrongElement("I can't tell what's under that spot"))
+        await sink.setCheckError(.unreadable)
         let events = EventLog()
         let r = Self.runner(sink, events: events, pointer: false)
         await r.enqueue([.init(.click(elementId: "e02"))])
@@ -720,6 +720,55 @@ struct ActionRunnerTests {
         await r.takeOver()
         #expect(events.cursor.last == AgentCursorState(.paused, at: Self.bold))
         #expect(events.all.contains(.cancelled(reason: "You took over.")))
+    }
+
+    // Kevin's taskScope seam: the scope outline hears the pinned app and whether it is covered.
+    static func scopes(_ e: EventLog) -> [SessionEvent] {
+        e.all.filter { if case .taskScope = $0 { return true }; return false }
+    }
+
+    @Test func theTaskScopeIsSentAtTaskStartAndWhenThePinMoves() async {
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events, perception: ScreenSequence([Self.notesScreen, Self.mailScreen]),
+                            inner: FakeInner())
+        let open = Candidate(id: "c9", snapshotId: "s1", action: .openApp(bundleId: "com.apple.mail", name: "Mail"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open)), .init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(Self.scopes(events) == [.taskScope(app: "Notes", visibility: .front), .taskScope(app: "Mail", visibility: .front)])
+    }
+
+    @Test func theTaskScopeTurnsCoveredWhenTheHitTestSaysSo() async {
+        let sink = RecordingEventSink()
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done], "the AXPress still runs")
+        #expect(Self.scopes(events) == [.taskScope(app: "Notes", visibility: .front), .taskScope(app: "Notes", visibility: .covered)])
+    }
+
+    @Test func theTaskScopeIsSentAgainJustBeforeACoveredRefusal() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.covered(Self.el("e02", "Bold"), app: "Notes"))])
+        #expect(Self.scopes(events) == [.taskScope(app: "Notes", visibility: .front), .taskScope(app: "Notes", visibility: .covered),
+                                        .taskScope(app: "Notes", visibility: .covered)])
+    }
+
+    @Test func aPointThatCannotBeReadMakesTheScopeUnknown() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.unreadable)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused("I can't tell what's under that spot, so nothing was clicked.")])
+        #expect(Self.scopes(events) == [.taskScope(app: "Notes", visibility: .front), .taskScope(app: "Notes", visibility: .unknown)])
+        #expect(await sink.events.isEmpty)
     }
 
     @Test func panelTextsAreFullSentencesForDonePausedAndStopped() async {
