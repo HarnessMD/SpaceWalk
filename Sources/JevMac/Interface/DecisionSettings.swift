@@ -86,12 +86,24 @@ public struct DecisionSettings: View {
             if let fallback, active != .eos {
                 Label(fallback, systemImage: "exclamationmark.triangle")
             }
-            Picker("Decision model", selection: $selected) {
+            HStack(spacing: 6) {
                 ForEach(DecisionChoice.allCases, id: \.self) { choice in
-                    Text(choice == .eos ? choice.rawValue : "\(choice.rawValue) (\(choice.provider))").tag(choice)
+                    Button { selected = choice } label: {
+                        VStack(spacing: 3) {
+                            Text(choice.rawValue).bold()
+                            Text(choice.provider).font(.callout)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 8)
+                            .background(selected == choice ? Color.indigo.opacity(0.16) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9)
+                                .strokeBorder(selected == choice ? Color.indigo : Color.secondary.opacity(0.4),
+                                              lineWidth: selected == choice ? 2 : 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected == choice ? .isSelected : [])
                 }
             }
-            .pickerStyle(.segmented).labelsHidden()
             .onChange(of: selected) { key = ""; replacing = false; message = "" }
             if selected != active { Text("Not switched yet. \(active.rawValue) still decides.") }
             Label(selected.cost, systemImage: selected == .eos ? "desktopcomputer" : "cloud")
@@ -143,7 +155,8 @@ public struct DecisionSettings: View {
         }
         HStack {
             Text("Daily cap · US $")
-            TextField("0.50", text: $dollars).frame(width: 88)
+            TextField("0.50", text: $dollars).textFieldStyle(.plain)
+                .padding(6).frame(width: 88).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("Daily cap in US dollars")
             ForEach(["0.50", "1.00", "3.00"], id: \.self) { preset in
                 Button("$" + preset) { dollars = preset }
