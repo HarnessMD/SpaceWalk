@@ -1,0 +1,122 @@
+import Foundation
+
+/// Runs one typed request: look at the screen, build the actions, let the decider pick one, run it,
+/// look again, until it is done or cannot go on. It acts through `run` only, which must be the gated
+/// runner: this loop asks nothing and allows nothing by itself.
+public actor TypedLoop {
+    /// Runs one picked action. `span` is where its text stands in the user's words; `riskHigh` is the
+    /// model's view, which can only make the gate stricter.
+    public typealias Run = @Sendable (_ candidate: Candidate, _ span: Range<Int>?, _ riskHigh: Bool, _ observation: Observation) async -> ExecutionOutcome
+
+    public enum End: Sendable, Equatable {
+        case done
+        /// The decider calls it done, but nothing on the screen changed.
+        case unchanged
+        case notForMe
+        /// The target is not in the element list; needs the vision fallback.
+        case needsVision
+        /// The same action again on the same screen, or nothing to do after several looks.
+        case stuck
+        /// A step was refused, declined or failed. One sentence for the panel.
+        case failed(String)
+        case tooManySteps
+        /// A newer request or `stop` took over.
+        case cancelled
+    }
+
+    public struct Limits: Sendable {
+        public var steps = 12, waits = 3
+        /// Time for the screen to react after an action, and between looks while waiting.
+        public var settleMs = 300, waitMs = 500
+        public init() {}
+    }
+
+    private let perception: any Perceiving
+    private let decider: any Decider
+    private let limits: Limits
+    private let customInstructions: String
+    private let run: Run
+    private var epoch = 0
+    /// The user's words of the latest request, for `resume`.
+    private var words: String?
+
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), run: @escaping Run) {
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.run = run
+    }
+
+    /// Ends the request that is running. Its step in flight is the runner's to stop.
+    public func stop() { epoch += 1 }
+
+    /// The same request again, from a fresh look at the screen.
+    public func resume() async -> End {
+        guard let words else { return .stuck }
+        return await start(words)
+    }
+
+    /// `raw` is the user's own words, never screen text. Replaces a request that is still running.
+    public func start(_ raw: String) async -> End {
+        epoch += 1
+        words = raw
+        let mine = epoch, spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
+        let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
+        var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
+        var changed = false, steps = 0, waits = 0
+
+        while true {
+            await perception.invalidate()
+            let seen = await perception.observe()
+            guard mine == epoch else { return .cancelled }
+            if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
+
+            let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
+                                      candidates: StepCandidates.build(from: seen, words: raw, spans: spans), spans: spans,
+                                      lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
+            let answer: StepDecisions
+            do { answer = try await decider.decide(batch) } catch {
+                return mine == epoch ? .failed("I couldn't decide what to do next.") : .cancelled
+            }
+            guard mine == epoch else { return .cancelled }
+            guard answer.isConsistent(with: batch) else { return .failed("I couldn't decide what to do next.") }
+            guard answer.forMe.value else { return .notForMe }
+            if answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
+
+            switch answer.action {
+            case .done: return .unchanged
+            case .askVision: return .needsVision
+            case .wait:
+                waits += 1
+                guard waits <= limits.waits else { return .stuck }
+                try? await Task.sleep(for: .milliseconds(limits.waitMs))
+            case .candidate(let id):
+                guard var pick = batch.candidates.first(where: { $0.id == id }) else { return .stuck }
+                let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
+                if case .typeText(_, let placement) = pick.action {
+                    guard let span else { return .stuck }
+                    pick.action = .typeText(text: span.text, placement: placement)
+                    pick.payload = span.text
+                }
+                if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
+                guard steps < limits.steps else { return .tooManySteps }
+                steps += 1; waits = 0
+                let outcome = await run(pick, span?.range, answer.risk.level >= .high, seen)
+                guard mine == epoch else { return .cancelled }
+                // A No from the user, a refusal and a failure all end the request: none is retried.
+                if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                last = (pick.action, outcome, seen)
+                try? await Task.sleep(for: .milliseconds(limits.settleMs))
+            }
+            guard mine == epoch else { return .cancelled }
+        }
+    }
+}
+
+extension Observation {
+    /// Whether two looks show the same thing, whenever they were taken.
+    func sameScreen(as other: Observation) -> Bool {
+        var a = self, b = other
+        a.snapshotId = ""; b.snapshotId = ""
+        a.takenAt = 0; b.takenAt = 0
+        a.tookMs = 0; b.tookMs = 0
+        return a == b
+    }
+}
