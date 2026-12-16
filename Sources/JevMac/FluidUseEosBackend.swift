@@ -184,6 +184,8 @@ public actor FluidUseDecision2Backend: Decision2Serving {
             result = try await manager.answer(state: orderedState, questions: d2Questions, warmedOnly: true)
         } catch is CancellationError {
             throw DeciderError.cancelled
+        } catch Decision2Error.tooLong {
+            throw DeciderError.unavailable("too much on screen, be more specific")
         } catch {
             throw DeciderError.unavailable("FluidUse Decision 2.0 inference failed: \(error.localizedDescription)")
         }

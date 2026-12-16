@@ -155,11 +155,10 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
     public var calibrationTemperature: Double
     /// Maximum untrusted screen elements serialized into the compact Call B state (keeps `S <= 128` for `S128_C256_N32`).
     public var maxElementsInState: Int
-    /// Maximum candidates sent in the final Call B `action` question (keeps `C <= 256` and `N <= 32` for `S128_C256_N32`).
-    /// Batches with more candidates are screened in compact elimination rounds first.
+    /// Maximum ranked candidates passed to Call B's `action` question (keeps `C <= 256` and `N <= 32`
+    /// inside the warmed `S128_C256_N32` bucket, leaving room for `Wait`, `Vision`, `Done`, `risk`,
+    /// and optional `text_span` in one fast call).
     public var maxCandidatesPerCall: Int
-    /// Candidates per elimination chunk (`chunkSize` candidates + `"__none__"` option, sized strictly for `S128_C256_N32`).
-    public var tournamentChunkSize: Int
 
     /// Fail-closed capture mode resolution:
     /// - `.pushToTalk` -> `.pushToTalk`
@@ -189,8 +188,7 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
         spanConfidenceFloor: Double = 0.50,
         calibrationTemperature: Double = 1.0,
         maxElementsInState: Int = 6,
-        maxCandidatesPerCall: Int = 6,
-        tournamentChunkSize: Int = 6
+        maxCandidatesPerCall: Int = 4
     ) {
         self.backendName = backendName
         self.captureMode = captureMode
@@ -205,14 +203,13 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
         self.calibrationTemperature = max(0.05, calibrationTemperature)
         self.maxElementsInState = max(1, maxElementsInState)
         self.maxCandidatesPerCall = max(2, maxCandidatesPerCall)
-        self.tournamentChunkSize = max(2, tournamentChunkSize)
     }
 
     enum CodingKeys: String, CodingKey {
         case backendName, captureMode, experimentalAlwaysListeningEnabled, timeoutMs
         case actionConfidenceFloor, forMeThreshold, requestCompleteThreshold, taskDoneThreshold
         case spanShortOverrideFloor, spanConfidenceFloor, calibrationTemperature
-        case maxElementsInState, maxCandidatesPerCall, tournamentChunkSize
+        case maxElementsInState, maxCandidatesPerCall
     }
 
     public init(from decoder: any Decoder) throws {
@@ -230,8 +227,7 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
             spanConfidenceFloor: try c.decodeIfPresent(Double.self, forKey: .spanConfidenceFloor) ?? 0.50,
             calibrationTemperature: try c.decodeIfPresent(Double.self, forKey: .calibrationTemperature) ?? 1.0,
             maxElementsInState: try c.decodeIfPresent(Int.self, forKey: .maxElementsInState) ?? 6,
-            maxCandidatesPerCall: try c.decodeIfPresent(Int.self, forKey: .maxCandidatesPerCall) ?? 6,
-            tournamentChunkSize: try c.decodeIfPresent(Int.self, forKey: .tournamentChunkSize) ?? 6
+            maxCandidatesPerCall: try c.decodeIfPresent(Int.self, forKey: .maxCandidatesPerCall) ?? 4
         )
     }
 }
@@ -269,16 +265,7 @@ public final class EosDecider: Decider, Sendable {
         try Task.checkCancellation()
         let startedAt = now()
 
-        let estimatedRounds = Self.estimatedObservationRounds(
-            candidateCount: batch.candidates.count,
-            maxPerCall: config.maxCandidatesPerCall,
-            chunkSize: config.tournamentChunkSize
-        )
-        let effectiveTimeoutMs = estimatedRounds > 1
-            ? max(config.timeoutMs, estimatedRounds * 1_500)
-            : config.timeoutMs
-
-        return try await withTimeout(ms: effectiveTimeoutMs) {
+        return try await withTimeout(ms: config.timeoutMs) {
             try Task.checkCancellation()
 
             // Fail closed: if `.alwaysListening` was requested without explicit experimental opt-in,
@@ -385,12 +372,12 @@ public final class EosDecider: Decider, Sendable {
                 }
             }
 
-            // When a real screen offers more candidates than fit in one `S128_C256_N32` call
-            // (e.g. `StepCandidates.cap == 40`), narrow them via compact `S128_C256_N32` tournament
-            // screening rounds first so we never spill into an unwarmed Core ML bucket.
-            let finalBatch = try await self.screenCandidatesInRounds(for: batch)
+            // Rank candidates before Call B by match to the request (AX label + OCR text + action
+            // intent + focused-window/role priors) and keep only the top N that fit `S128_C256_N32`,
+            // leaving room for `Wait`, `Vision`, `Done`, `risk`, and optional `text_span` in one call.
+            let finalBatch = Self.selectCandidatesForSingleCall(for: batch, maxCount: self.config.maxCandidatesPerCall)
 
-            // Call B: Compact observation batch sized for `S128_C256_N32`.
+            // Call B: Compact observation batch sized for `S128_C256_N32` (1 Core ML call).
             // Never includes `for_me` or `request_complete`.
             let obsState = Self.buildObservationState(for: finalBatch, maxElements: self.config.maxElementsInState)
             let obsQuestions = Self.buildObservationQuestions(for: finalBatch)
@@ -502,17 +489,17 @@ public final class EosDecider: Decider, Sendable {
     /// Compact trusted-only state for live-listening Call A (zero untrusted screen elements).
     public static func buildTrustedState(for batch: DecisionBatch) -> JSONValue {
         var root: [String: JSONValue] = [
-            "cmd": .string(batch.utterance.rawText),
-            "app": .string(batch.observation.app.name),
+            "cmd": .string(truncate(batch.utterance.rawText, maxChars: 100)),
+            "app": .string(truncate(batch.observation.app.name, maxChars: 24)),
         ]
         if !batch.utterance.isFinal {
             root["final"] = .bool(false)
         }
         if !batch.utterance.consumedPrefix.isEmpty {
-            root["prefix"] = .string(batch.utterance.consumedPrefix)
+            root["prefix"] = .string(truncate(batch.utterance.consumedPrefix, maxChars: 48))
         }
         if !batch.customInstructions.isEmpty {
-            root["note"] = .string(truncate(batch.customInstructions, maxChars: 80))
+            root["note"] = .string(truncate(batch.customInstructions, maxChars: 48))
         }
         return .object(root)
     }
@@ -603,131 +590,169 @@ public final class EosDecider: Decider, Sendable {
         return .object(root)
     }
 
-    // MARK: - Multi-round tournament screening for real screens (> maxCandidatesPerCall)
+    // MARK: - Pre-call candidate ranking for `S128_C256_N32` fit (real screens with up to 40 candidates)
 
-    static func estimatedObservationRounds(candidateCount: Int, maxPerCall: Int, chunkSize: Int) -> Int {
-        guard candidateCount > maxPerCall else { return 1 }
-        let safeChunk = max(2, chunkSize)
-        let chunks = (candidateCount + safeChunk - 1) / safeChunk
-        return chunks + 1
+    private static let rankingStopWords: Set<String> = [
+        "a", "an", "the", "to", "of", "in", "on", "at", "my", "this", "that",
+        "please", "for", "me", "it", "is", "be", "and", "or", "with", "from",
+    ]
+
+    private static let interactiveRoles: Set<String> = [
+        "button", "menuitem", "tab", "link", "checkbox", "radio", "toolbarbutton",
+    ]
+
+    private static let editableRoles: Set<String> = [
+        "textbox", "textfield", "searchfield", "textarea", "combobox",
+    ]
+
+    private static func rankTokens(_ s: String) -> [String] {
+        s.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
     }
 
-    /// Minimal trusted+UI state for one elimination chunk (`<= chunkSize` candidates), sized well inside
-    /// `S <= 128` shared prefix tokens on `S128_C256_N32`.
-    public static func buildScreeningState(
+    /// Ranks all candidates deterministically against the user's request (AX label & OCR text overlap,
+    /// action-verb intent match, focused-window and role priors) and returns a batch keeping only the
+    /// top `maxCount` candidates that fit inside `S128_C256_N32` alongside `Wait`/`Vision`/`Done`.
+    public static func selectCandidatesForSingleCall(
         for batch: DecisionBatch,
-        candidates: [Candidate],
-        maxElements: Int
-    ) -> JSONValue {
-        let referencedIds = Set(candidates.compactMap(\.targetElementId))
-        let referenced = batch.observation.elements.filter { referencedIds.contains($0.id) }
-        let compactUI: [JSONValue] = referenced.prefix(maxElements).map { el in
-            let text = el.secure ? "[secure]" : truncate(el.text, maxChars: 18)
-            return .string("\(el.id) \(el.role) \(text)")
-        }
-        var root: [String: JSONValue] = [
-            "cmd": .string(truncate(batch.utterance.rawText, maxChars: 100)),
-            "app": .string(truncate(batch.observation.app.name, maxChars: 24)),
-            "ui": .array(compactUI),
-        ]
-        if !batch.utterance.isFinal {
-            root["final"] = .bool(false)
-        }
-        return .object(root)
-    }
+        maxCount: Int
+    ) -> DecisionBatch {
+        let limit = max(2, maxCount)
+        guard batch.candidates.count > limit else { return batch }
 
-    /// Single-question `action` batch for one elimination chunk (`<= chunkSize` candidates + `"__none__"`),
-    /// sized strictly within `C <= 256` and `N <= 32` for `S128_C256_N32`.
-    public static func buildScreeningQuestions(
-        for batch: DecisionBatch,
-        candidates: [Candidate]
-    ) -> [Decision2BatchQuestion] {
+        let rawWords = rankTokens(batch.utterance.rawText)
+        let allWords = Set(rawWords)
+        let contentWords = Set(rawWords.filter { !rankingStopWords.contains($0) })
+        let requestPhrase = " " + rawWords.joined(separator: " ") + " "
+
         let elementsById = Dictionary(
             batch.observation.elements.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        var options = candidates.map { c in
-            Decision2ChoiceOption(key: c.id, description: describeCandidate(c, elementsById: elementsById))
-        }
-        options.append(Decision2ChoiceOption(key: noneOptionKey, description: "None"))
-        return [
-            Decision2BatchQuestion(
-                id: "action",
-                spec: .choice(instructions: "Action?", options: options)
-            ),
-        ]
-    }
+        let appTokens = Set(rankTokens(batch.observation.app.name))
+        let namesFrontApp = !appTokens.isEmpty && !appTokens.isDisjoint(with: allWords)
+        let wantsClose = !allWords.isDisjoint(with: ["close", "quit", "exit", "dismiss"])
+        let wantsType = !allWords.isDisjoint(with: ["type", "write", "enter", "fill", "jot", "title", "call", "name", "say"])
+        let wantsSearch = !allWords.isDisjoint(with: ["search", "google", "youtube", "wikipedia", "look", "find"])
+        let wantsScroll = !allWords.isDisjoint(with: ["scroll", "page", "top", "bottom"])
+        let wantsOpen = !allWords.isDisjoint(with: ["open", "switch", "launch", "go", "visit"])
+        let hasFocusedField = batch.observation.focusedField != nil
 
-    private func screenCandidatesInRounds(for batch: DecisionBatch) async throws -> DecisionBatch {
-        let maxFinalists = max(2, config.maxCandidatesPerCall)
-        guard batch.candidates.count > maxFinalists else { return batch }
-
-        let chunkSize = max(2, config.tournamentChunkSize)
-        var pool = batch.candidates
-
-        while pool.count > maxFinalists {
-            var selectedWinners: [(Candidate, Double)] = []
-            var fallbackBest: [(Candidate, Double)] = []
-
-            var start = 0
-            while start < pool.count {
-                try Task.checkCancellation()
-                let end = min(pool.count, start + chunkSize)
-                let chunk = Array(pool[start..<end])
-                start = end
-
-                let chunkState = Self.buildScreeningState(
-                    for: batch,
-                    candidates: chunk,
-                    maxElements: min(config.maxElementsInState, chunkSize)
-                )
-                let chunkQuestions = Self.buildScreeningQuestions(for: batch, candidates: chunk)
-                let chunkResult = try await backend.answer(state: chunkState, questions: chunkQuestions)
-                try Task.checkCancellation()
-
-                let ans = try requireAnswer("action", in: chunkResult)
-                let calibrated = ConfidenceCalibrator.calibrateDistribution(
-                    ans.probabilities,
-                    temperature: config.calibrationTemperature
-                )
-
-                var bestInChunk: (Candidate, Double)?
-                for cand in chunk {
-                    let idx = ans.optionKeys.firstIndex(of: cand.id)
-                    let prob = idx.flatMap { $0 < calibrated.count ? calibrated[$0] : nil } ?? 0.0
-                    if bestInChunk == nil || prob > bestInChunk!.1 {
-                        bestInChunk = (cand, prob)
+        func matchScore(against text: String) -> Int {
+            let toks = rankTokens(text)
+            guard !toks.isEmpty else { return 0 }
+            var s = 0
+            let phrase = " " + toks.joined(separator: " ") + " "
+            if toks.count >= 2 && requestPhrase.contains(phrase) {
+                s += 80
+            } else if toks.count == 1 && contentWords.contains(toks[0]) {
+                s += 60
+            }
+            let tokSet = Set(toks.filter { !rankingStopWords.contains($0) })
+            let exactHits = tokSet.intersection(contentWords)
+            s += exactHits.count * 30
+            if exactHits.isEmpty {
+                // Lightweight prefix/stem match (e.g. "closing" <-> "close", "tabs" <-> "tab").
+                for t in tokSet where t.count >= 3 {
+                    if contentWords.contains(where: { $0.count >= 3 && ($0.hasPrefix(t) || t.hasPrefix($0)) }) {
+                        s += 14
                     }
                 }
-                if let bestInChunk {
-                    fallbackBest.append(bestInChunk)
-                }
-
-                if ans.selectedKey != Self.noneOptionKey,
-                   let picked = chunk.first(where: { $0.id == ans.selectedKey }) {
-                    let idx = ans.optionKeys.firstIndex(of: ans.selectedKey)
-                    let prob = idx.flatMap { $0 < calibrated.count ? calibrated[$0] : nil } ?? ans.topProbability
-                    selectedWinners.append((picked, prob))
-                }
             }
-
-            if selectedWinners.isEmpty {
-                pool = Array(fallbackBest.sorted { $0.1 > $1.1 }.prefix(2).map(\.0))
-                break
-            }
-
-            let orderedWinners = selectedWinners.sorted { $0.1 > $1.1 }.map(\.0)
-            if orderedWinners.count < pool.count && orderedWinners.count > maxFinalists * 2 {
-                pool = orderedWinners
-            } else {
-                pool = Array(orderedWinners.prefix(maxFinalists))
-            }
+            return s
         }
 
-        // Preserve original candidate ordering among finalists for deterministic behavior.
-        let finalistIds = Set(pool.map(\.id))
+        let scored: [(index: Int, score: Int, candidate: Candidate)] = batch.candidates.enumerated().map { idx, cand in
+            var score = 0
+            let el = cand.targetElementId.flatMap { elementsById[$0] }
+            let axOrOcrLabel: String = {
+                if let el {
+                    return el.secure ? "" : el.text
+                }
+                return cand.label ?? ""
+            }()
+
+            // 1. AX label and OCR text match against request words.
+            let labelScore = matchScore(against: axOrOcrLabel)
+            score += labelScore
+            if labelScore > 0, el?.fromPixels == true {
+                score += 4
+            }
+
+            // 2. Action-type & verb-intent match.
+            switch cand.action {
+            case .clickElement:
+                let labelLower = axOrOcrLabel.lowercased()
+                if wantsClose && (labelLower == Element.closeWindowLabel || labelLower.contains("close") || labelLower.contains("quit")) {
+                    score += namesFrontApp ? 95 : 75
+                }
+            case .menuItem(_, let path):
+                score += matchScore(against: path)
+                let leaf = (path.components(separatedBy: " › ").last ?? path).lowercased()
+                if wantsClose && (leaf.contains("close") || leaf.contains("quit")) {
+                    score += namesFrontApp ? 90 : 70
+                }
+            case .openApp(_, let appName):
+                let nameScore = matchScore(against: appName)
+                score += nameScore + (nameScore > 0 && wantsOpen ? 50 : 0)
+            case .openSite(_, let label):
+                let siteScore = matchScore(against: label)
+                score += siteScore + (wantsOpen ? 35 : 0)
+            case .webSearch(_, let query, let site):
+                score += matchScore(against: query) + matchScore(against: site) + (wantsSearch ? 55 : -8)
+            case .typeText(let text, _):
+                score += matchScore(against: text)
+                if wantsType || wantsSearch {
+                    score += 45
+                    if hasFocusedField || el?.editable == true { score += 15 }
+                } else {
+                    score -= 12
+                }
+            case .newNote:
+                if allWords.contains("note") && allWords.contains("new") { score += 70 } else { score -= 5 }
+            case .scroll(let dir, _):
+                if wantsScroll {
+                    let dirMatch = (dir == .up && !allWords.isDisjoint(with: ["up", "top"]))
+                        || (dir == .down && !allWords.isDisjoint(with: ["down", "bottom"]))
+                    score += dirMatch ? 65 : 25
+                } else {
+                    score -= 10
+                }
+            case .goBack:
+                score += !allWords.isDisjoint(with: ["back", "previous"]) ? 65 : -8
+            case .pressEnter:
+                score += !allWords.isDisjoint(with: ["enter", "return", "submit"]) ? 65 : -10
+            case .pressEscape:
+                score += !allWords.isDisjoint(with: ["escape", "esc", "cancel", "dismiss"]) ? 65 : -10
+            case .takePhoto:
+                score += !allWords.isDisjoint(with: ["photo", "picture", "camera", "selfie"]) ? 65 : -8
+            }
+
+            // 3. Focused-window and role priors.
+            if let el {
+                let role = el.role.lowercased()
+                if interactiveRoles.contains(role) {
+                    score += 6
+                } else if editableRoles.contains(role) && hasFocusedField {
+                    score += 5
+                }
+            }
+            return (idx, score, cand)
+        }
+
+        // Keep top `limit` by score (ties broken by original reading order), then restore original order.
+        let topIndices = Set(
+            scored
+                .sorted { lhs, rhs in
+                    if lhs.score != rhs.score { return lhs.score > rhs.score }
+                    return lhs.index < rhs.index
+                }
+                .prefix(limit)
+                .map(\.index)
+        )
         var reduced = batch
-        reduced.candidates = batch.candidates.filter { finalistIds.contains($0.id) }
+        reduced.candidates = batch.candidates.enumerated().compactMap { topIndices.contains($0.offset) ? $0.element : nil }
         return reduced
     }
 
