@@ -21,10 +21,11 @@ scripts/test.sh    # run the unit tests: no permissions, keys or network needed
 The tests are safe on any Mac. Running the app itself is not: use a VM or a spare Mac. The VM guide is still to be written, and is a good first issue.
 
 ## Pull requests
-- Keep them small and about one thing. Link the issue.
-- Add or update tests. CI must pass.
-- **Merging:** a maintainer merges once CI is green and a maintainer has written an LGTM on the PR. No approving review is required. Authors don't merge their own PRs. PRs are squash-merged in dependency order, and a stacked PR is retargeted to `main` when its base merges.
-- **Safety-critical code** (the safety gate, the executor that clicks and types, take-over and stop, anything that sends data off the Mac) needs a maintainer's review and a test that shows the safe behaviour.
+- One PR per feature or fix, small and about one thing. Link the issue. No stacked PRs.
+- CI must pass. It builds and runs the existing tests on a macOS 26 runner. A docs-only change skips it.
+- **Merging:** rebase on `main` just before you merge, then squash-merge your own PR as soon as CI is green. Nobody can merge past a failing required check, admins included.
+- **Safety PRs:** label the PR `safety` if it touches the executor or event posting, the safety gate or locked list, take-over or the kill switch, keys or the Keychain, screen frames or private windows, the microphone, or anything that sends data off the Mac. A `safety` PR waits for a maintainer's written OK on the PR before it merges.
+- `Sources/jev-cua/Commands/Run.swift` and the app shell have one owner. Say so on the issue before you change them.
 - **Licences:** only bring in code or model weights under permissive licences (MIT, Apache-2.0, BSD). No GPL or AGPL, and nothing without a licence. Check model weights too: some models are AGPL even when the repo around them is MIT. Keep the original notice, and add a line to NOTICES.md.
 - **Privacy:** don't add telemetry. Nothing may leave the Mac by default.
 - AI-assisted contributions are welcome. You're responsible for what you submit, so review it and test it.
