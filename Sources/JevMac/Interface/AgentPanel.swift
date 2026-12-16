@@ -128,6 +128,7 @@ public struct AgentPanel: View {
                 }
                 .buttonStyle(.borderedProminent).tint(activity.active ? Color(red: 0.70, green: 0.09, blue: 0.09) : Color.gray)
                 .disabled(!activity.active)
+                .opacity(activity.active ? 1 : 0.65)
                 .accessibilityLabel("Stop all actions")
             }
             context
@@ -153,6 +154,10 @@ public struct AgentPanel: View {
                 Divider()
                 if activity.offersNewInstructions && editingInstructions {
                     TextField("New instructions", text: $draft)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(.primary)
+                        .padding(7)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                         .accessibilityLabel("New instructions")
                         .focused($instructionsFocused)
                         .onAppear { instructionsFocused = true }
