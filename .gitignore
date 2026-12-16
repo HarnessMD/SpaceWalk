@@ -1,0 +1,9 @@
+.build/
+dist/
+runs/
+.env
+*.xcodeproj
+.swiftpm/
+.DS_Store
+*.log
+.claude/
