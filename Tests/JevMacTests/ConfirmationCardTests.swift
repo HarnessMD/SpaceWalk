@@ -15,7 +15,8 @@ import Testing
 }
 
 @MainActor struct ConfirmationCardTests {
-    let start = Mono.now()
+    // Whole seconds keep deadline subtraction exact before the countdown rounds up.
+    let start = Mono.now().rounded(.down)
     private let commands = Decisions()
 
     private func makeRequest(preview: String = "Hi", age: TimeInterval = 0) -> ConfirmationCardModel {
