@@ -16,6 +16,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
     case eos = "eos-0.8b"
     case jev = "jev"
     case gpt6Luna = "gpt-6-luna"
+    case geminiDecision2 = "gemini-decision-2"
 
     public var isHosted: Bool { self != .eos }
 
@@ -24,6 +25,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .eos: "Eos 0.8B"
         case .jev: "Jev"
         case .gpt6Luna: "gpt-6-luna"
+        case .geminiDecision2: "Gemini Decision 2"
         }
     }
 
@@ -32,15 +34,18 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .eos: "Local"
         case .jev: "TypeSafe"
         case .gpt6Luna: "OpenAI"
+        case .geminiDecision2: "Google"
         }
     }
 
-    /// Active-use hourly cost estimates from `research/11-parallel-decider.md` §4.
+    /// Active-use hourly cost estimates from `research/11-parallel-decider.md` §4 and
+    /// `research/12-gemini-decision-2.md` §3 (180 packed steps/hr × 1,500 input tokens).
     public var estimatedActiveHourlyUSD: Double {
         switch self {
         case .eos: 0.0
         case .jev: 0.011
         case .gpt6Luna: 0.027
+        case .geminiDecision2: 0.027
         }
     }
 
@@ -49,6 +54,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .eos: 0.0
         case .jev: 0.042
         case .gpt6Luna: 0.10
+        case .geminiDecision2: 0.10
         }
     }
 
@@ -57,6 +63,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .eos: 0.0
         case .jev: 0.0
         case .gpt6Luna: 0.50
+        case .geminiDecision2: 0.0
         }
     }
 
@@ -66,6 +73,8 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
             "All decisions stay on this Mac. No text, audio, or screenshots leave the device."
         case .jev, .gpt6Luna:
             "Each step sends \(providerName) the text from the screen and accessibility tree (secure fields masked), plus your words and custom instructions. No screenshots."
+        case .geminiDecision2:
+            "Each step sends Google the text from the screen and accessibility tree (secure fields masked, withheld controls excluded), plus your words and custom instructions. No screenshots. Use a billing-enabled (paid tier) Gemini key so submitted text is not used to improve Google products."
         }
     }
 }
