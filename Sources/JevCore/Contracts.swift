@@ -50,8 +50,11 @@ public struct Element: Codable, Sendable, Equatable {
     public var frame: Frame
     /// The named list, table, or group this element sits in ("Folders"), when the app names it.
     public var container: String?
+    /// Set when the element, or its label, was read from pixels rather than from accessibility.
+    public var fromPixels: Bool?
 
-    public init(id: String, role: String, text: String, where: String, editable: Bool, secure: Bool, frame: Frame, container: String? = nil) {
+    public init(id: String, role: String, text: String, where: String, editable: Bool, secure: Bool, frame: Frame, container: String? = nil, fromPixels: Bool? = nil) {
+        self.fromPixels = fromPixels
         self.id = id; self.role = role; self.text = text; self.where = `where`
         self.editable = editable; self.secure = secure; self.frame = frame; self.container = container
     }
