@@ -13,10 +13,11 @@ public enum ConfirmationAnswer: String, Codable, Sendable { case yes, no, timedO
 public struct ConfirmationRequest: Sendable, Equatable, Identifiable {
     /// Where the action's content comes from, for the card's origin line.
     public enum Origin: Sendable, Equatable {
-        /// The user's own words. `span` is the token range in the transcript (the core counts
-        /// in tokens; the host turns it into character offsets for display). Nil when the step
-        /// did not keep the range.
-        case userWords(text: String, span: Range<Int>?)
+        /// The user's own words. `span` is `SpanCandidate.range`: a token range into
+        /// `Transcript.tokens(raw)` of the unconsumed transcript for that intent epoch. The card
+        /// turns it into character offsets against that same text. Text with no span is not
+        /// the user's words: the runner refuses such a step and never asks.
+        case userWords(text: String, span: Range<Int>)
         /// Something on screen, in this app.
         case screen(app: String)
     }
