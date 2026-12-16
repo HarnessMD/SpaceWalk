@@ -15,7 +15,7 @@ import Testing
 
     private func makeRequest() -> ConfirmationRequest {
         ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-                            origin: "Typed request", issued: start, commands: commands, category: "Send", reason: "Cannot undo")
+                            origin: .user(words: "Say Hi", span: 4..<6), issued: start, commands: commands, category: "Send", reason: "Cannot undo")
     }
 
     @Test func countdownAndLateClick() {
@@ -44,8 +44,27 @@ import Testing
 
     @Test func alreadyExpired() async {
         let request = ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-            origin: "Typed request", issued: start - .seconds(31), commands: commands, category: "Send", reason: "Cannot undo")
+            origin: .user(words: "Say Hi", span: 4..<6), issued: start - .seconds(31), commands: commands, category: "Send", reason: "Cannot undo")
         await request.awaitTimeout()
         #expect(commands.results == [.timedOut])
+    }
+
+    @Test func rejectsInvalidOrAlteredSpans() {
+        #expect(RequestOrigin.user(words: "Say Hi", span: 4..<6).matches("Hi"))
+        #expect(!RequestOrigin.user(words: "Say Hi", span: 4..<7).matches("Hi"))
+        let request = ConfirmationRequest(id: UUID(), question: "Send?", preview: "Bye",
+            origin: .user(words: "Say Hi", span: 4..<6), issued: start, commands: commands,
+            category: "Send", reason: "Cannot undo")
+        request.finish(yes: true)
+        #expect(commands.results == [.deny])
+    }
+
+    @Test func screenOriginHasDistinctDefault() {
+        let request = ConfirmationRequest(id: UUID(), question: "Continue?", preview: "Open",
+            origin: .screen(app: "Notes"), issued: start, commands: commands,
+            category: "Open", reason: "Untrusted source")
+        #expect(request.decline == "Don’t do it, continue my task")
+        request.finish()
+        #expect(commands.results == [.deny])
     }
 }
