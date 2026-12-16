@@ -69,10 +69,10 @@ struct ActionRunnerTests {
 
     static func runner(_ sink: RecordingEventSink, confirmer: any Confirmer = DenyingConfirmer(), events: EventLog = EventLog(),
                        perception: any Perceiving = ScreenFake(notesScreen), inner: (any Executing)? = nil,
-                       pointer: Bool = true, clock: TestClock = TestClock(),
+                       pointer: Bool = true, clock: TestClock = TestClock(), timing: ActionRunner.Timing = .init(),
                        sleep: @escaping @Sendable (Int) async -> Void = { _ in }) -> ActionRunner {
         ActionRunner(sink: sink, perception: perception, confirmer: confirmer, inner: inner, allowPointer: pointer,
-                     onEvent: { events.add($0) }, now: { clock.now() }, sleep: sleep)
+                     timing: timing, onEvent: { events.add($0) }, now: { clock.now() }, sleep: sleep)
     }
     static let userMove = InputObservation(.mouseMove)
     static let esc = InputObservation(.keyDown, key: .named(.escape))
@@ -219,7 +219,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, confirmer: confirmer, perception: finder)
         await r.enqueue([.init(.holdModifiers(.command)), .init(.key(.named(.delete)))])
         #expect(await r.run().map(\.1) == [.done, .declined(.no)])
-        #expect(await confirmer.asked.first?.findings.map(\.category) == [.delete])
+        #expect(await confirmer.asked.first?.category == .delete)
         #expect(await sink.events.isEmpty)
     }
 
@@ -241,6 +241,49 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes), perception: ScreenFake(before, afterInvalidate: after))
         await r.enqueue([.init(.click(elementId: "e03"))])
         #expect(await r.run().map(\.1) == [.refused("element e03 changed while waiting for your answer")])
+        #expect(await sink.events.isEmpty)
+    }
+
+    // MARK: the Confirmer seam (Kevin's decision on #14)
+
+    @Test func theRequestCarriesTheLockedListNotModelText() async {
+        let confirmer = ScriptedConfirmer(.no)
+        let clock = TestClock()
+        let r = Self.runner(RecordingEventSink(), confirmer: confirmer, clock: clock)
+        await r.enqueue([.init(.click(elementId: "e03")), .init(.click(elementId: "e03"))])
+        _ = await r.run()
+        let asked = await confirmer.asked
+        #expect(asked.count == 2)
+        #expect(asked[0].category == .delete && asked[0].reason.contains("Delete"))
+        #expect(asked[0].preview == "Delete" && asked[0].origin == .screen(app: "Notes") && asked[0].issuedAt == clock.now())
+        #expect(asked[0].id != asked[1].id, "every request has its own id")
+    }
+
+    @Test func typedTextIsPreviewedExactlyAsTheUsersWords() async {
+        let confirmer = ScriptedConfirmer(.no)
+        let messages = ScreenFake(Self.screen([], app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
+        let r = Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages)
+        await r.enqueue([.init(.type(text: "see you at 6\n", elementId: nil))])
+        _ = await r.run()
+        let q = await confirmer.asked.first
+        #expect(q?.category == .send && q?.preview == "see you at 6\n")
+        #expect(q?.origin == .userWords(text: "see you at 6\n", span: nil))
+    }
+
+    @Test func noAnswerByTheDeadlineIsTimedOutAndALateYesIsIgnored() async {
+        actor Late: Confirmer {
+            func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
+                try? await Task.sleep(for: .seconds(5))
+                return .yes
+            }
+        }
+        var timing = ActionRunner.Timing()
+        timing.confirmTimeoutMs = 50
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, confirmer: Late(), timing: timing)
+        await r.enqueue([.init(.click(elementId: "e03"))])
+        #expect(await r.run().map(\.1) == [.declined(.timedOut)])
+        #expect(await r.notes.contains(.answered(action: "click e03", answer: .timedOut)), "the timeout is logged")
         #expect(await sink.events.isEmpty)
     }
 

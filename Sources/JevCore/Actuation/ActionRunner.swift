@@ -1,25 +1,25 @@
 import Foundation
 
-public enum ConfirmationAnswer: String, Codable, Sendable { case yes, no, timedOut }
-
-public struct ConfirmationRequest: Sendable, Equatable {
-    public var action: String
-    public var findings: [GateFinding]
-    public var app: String?
-    /// The candidate being confirmed, when the step came through the `Executing` seam.
-    public var candidate: Candidate?
-}
-
-/// Asks the user for a Yes. Phase 6 brings the confirmation card (a real Yes button, a 30 s
-/// countdown that only denies). Until then the default refuses everything. Proposed as a seam
-/// on PR #14: the card's answer has to come back to the core somehow.
-public protocol Confirmer: Sendable {
-    func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer
-}
-
-public struct DenyingConfirmer: Confirmer {
-    public init() {}
-    public func confirm(_ request: ConfirmationRequest) async -> ConfirmationAnswer { .no }
+/// Holds the first answer to one confirmation and drops every later one (a late card tap
+/// after the deadline, or a second tap).
+private final class AnswerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: ConfirmationAnswer?
+    private var waiter: CheckedContinuation<ConfirmationAnswer, Never>?
+    func resolve(_ a: ConfirmationAnswer) {
+        lock.lock()
+        guard value == nil else { lock.unlock(); return }
+        value = a
+        let w = waiter; waiter = nil
+        lock.unlock()
+        w?.resume(returning: a)
+    }
+    func wait() async -> ConfirmationAnswer {
+        await withCheckedContinuation { c in
+            lock.lock()
+            if let v = value { lock.unlock(); c.resume(returning: v) } else { waiter = c; lock.unlock() }
+        }
+    }
 }
 
 private func chunks(_ s: String, _ size: Int) -> [String] {
@@ -138,6 +138,8 @@ public actor ActionRunner {
         public var restMs = 250
         /// The borrowing notice comes at least this long before a real-pointer event.
         public var borrowNoticeMs = 1000
+        /// The confirmation deadline. The runner owns it: no answer by then is `timedOut`.
+        public var confirmTimeoutMs = 30_000
         public var screenWidth = 1440.0
         public init() {}
 
@@ -227,9 +229,12 @@ public actor ActionRunner {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
             note(.asked(action: label, categories: findings.map(\.category)))
+            let request = ConfirmationRequest(category: findings[0].category,
+                                              reason: findings.map(\.why).joined(separator: "; "),
+                                              preview: Self.preview(step, target: target, held: held),
+                                              origin: Self.origin(step, app: observation.app.name), issuedAt: now())
             onEvent(.pendingConfirmation(step.origin))
-            let answer = await confirmer.confirm(ConfirmationRequest(action: label, findings: findings,
-                                                                     app: observation.app.name, candidate: step.origin))
+            let answer = await ask(request)
             onEvent(.pendingConfirmation(nil))
             note(.answered(action: label, answer: answer))
             guard answer == .yes else { return .declined(answer) }
@@ -280,6 +285,39 @@ public actor ActionRunner {
         onEvent(.pointerBorrow(nil))
         if case .outcome(let o) = result { return o }
         return .failed("the click could not be sent")
+    }
+
+    /// Asks once and waits for the first answer or the deadline, whichever comes first. A later
+    /// answer for the same id is ignored, so a card can never approve a step after it lapsed.
+    private func ask(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
+        let box = AnswerBox()
+        let confirmer = self.confirmer
+        let ms = timing.confirmTimeoutMs
+        let asking = Task { box.resolve(await confirmer.confirm(request)) }
+        let deadline = Task { try? await Task.sleep(for: .milliseconds(ms)); if !Task.isCancelled { box.resolve(.timedOut) } }
+        let answer = await box.wait()
+        asking.cancel(); deadline.cancel()
+        return answer
+    }
+
+    /// The exact text the card shows: what will be typed, the control's label, or the keys.
+    static func preview(_ step: Step, target: Element?, held: Modifiers) -> String {
+        switch step.action {
+        case .type(let text, _): return text
+        case .click(let id, _): return target?.text ?? id
+        case .key(let combo): return KeyCombo(combo.key, combo.modifiers.union(held)).label
+        case .delegate(let c): return c.payload ?? c.action.humanLabel
+        default: return step.action.label
+        }
+    }
+
+    /// Typed text is the user's own words; everything else is something on screen.
+    static func origin(_ step: Step, app: String) -> ConfirmationRequest.Origin {
+        switch step.action {
+        case .type(let text, _): return .userWords(text: text, span: nil)
+        case .delegate(let c) where c.payload != nil: return .userWords(text: c.payload!, span: nil)
+        default: return .screen(app: app)
+        }
     }
 
     /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is off.
