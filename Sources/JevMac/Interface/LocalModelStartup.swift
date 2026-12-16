@@ -15,6 +15,19 @@ extension LocalModelPreparationState {
         }
     }
 
+    /// SwiftUI cancels the pending announcement on a title change or dismissal.
+    func startupAnnouncement(afterNotice: Bool) async -> String? {
+        switch self {
+        case .compilingModel, .loading, .warmingUp:
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return nil }
+        case .ready where !afterNotice:
+            return nil
+        default: break
+        }
+        return Task.isCancelled ? nil : startupTitle
+    }
+
     func startupDetail(error: (any Error)? = nil) -> String {
         switch self {
         case .notInstalled:
@@ -50,6 +63,7 @@ public struct LocalModelStartup<Content: View>: View {
     let setup: () -> Void
     let retry: () -> Void
     let content: () -> Content
+    @State private var announcedStartup = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     public init(state: LocalModelPreparationState, error: (any Error)? = nil,
@@ -89,10 +103,11 @@ public struct LocalModelStartup<Content: View>: View {
                 .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.secondary.opacity(0.4)))
             }
         }
-        .onChange(of: state.startupTitle, initial: true) { old, new in
-            if old != new || !state.allowsLocalPushToTalk {
-                AccessibilityNotification.Announcement(new).post()
-            }
+        .task(id: state.startupTitle) {
+            guard let message = await state.startupAnnouncement(afterNotice: announcedStartup),
+                  !Task.isCancelled else { return }
+            announcedStartup = !state.allowsLocalPushToTalk
+            AccessibilityNotification.Announcement(message).post()
         }
     }
 

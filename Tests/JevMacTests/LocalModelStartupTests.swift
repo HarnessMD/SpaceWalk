@@ -11,6 +11,21 @@ struct LocalModelStartupTests {
         }
     }
 
+    @Test func quickLaunchCancelsPreparationAndSkipsReady() async {
+        let pending = Task { await LocalModelPreparationState.loading.startupAnnouncement(afterNotice: false) }
+        pending.cancel()
+        #expect(await pending.value == nil)
+        #expect(await LocalModelPreparationState.ready.startupAnnouncement(afterNotice: false) == nil)
+    }
+
+    @Test func slowLaunchAndFailureAreAnnounced() async {
+        let warmup = LocalModelPreparationState.warmingUp
+        #expect(await warmup.startupAnnouncement(afterNotice: false) == warmup.startupTitle)
+        for phase in [LocalModelPreparationState.ready, .failed, .notInstalled] {
+            #expect(await phase.startupAnnouncement(afterNotice: true) == phase.startupTitle)
+        }
+    }
+
     @Test func onlyReadyAllowsLocalSpeech() {
         #expect(!LocalModelPreparationState.notInstalled.allowsLocalPushToTalk)
         #expect(!LocalModelPreparationState.failed.allowsLocalPushToTalk)
