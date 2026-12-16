@@ -329,6 +329,12 @@ public actor CommandSession {
         "I didn't do \"\(words.trimmingCharacters(in: .whitespacesAndNewlines))\" because you said something else."
     }
 
+    /// True for the dropped-command notice (#66), which is spoken: without the panel the user
+    /// would not see it.
+    public static func isDroppedNotice(_ notice: String) -> Bool {
+        notice.hasPrefix("I didn't do \"") && notice.hasSuffix("\" because you said something else.")
+    }
+
     public func cancelAll(_ why: CancelReason) async {
         inFlight?.cancel(); inFlight = nil; inFlightRevision = nil
         scheduled?.cancel(); scheduled = nil
