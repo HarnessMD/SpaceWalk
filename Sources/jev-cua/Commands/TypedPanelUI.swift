@@ -81,6 +81,7 @@ final class TypedPanelUI {
             )
         })
         window.center()
+        UserScreen.bring(window)
         window.orderFrontRegardless()
         let host = panel.host
         cards.onStopAll = { host.stopAll() }
@@ -98,7 +99,11 @@ final class TypedPanelUI {
         await panel.host.stopIfActing()
     }
 
-    func show() { window.orderFrontRegardless() }
+    /// On the display the user is on: with two displays the plan was shown on the other one.
+    func show() {
+        UserScreen.bring(window)
+        window.orderFrontRegardless()
+    }
 
     /// A spoken request. The panel shows it, also after it was closed: nothing runs out of sight.
     func submit(_ words: String) {

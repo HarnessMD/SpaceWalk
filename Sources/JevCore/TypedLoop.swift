@@ -75,9 +75,9 @@ public actor TypedLoop {
 
     private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch }
 
-    /// The same request again, from a fresh look at the screen.
+    /// The same request again, from a fresh look at the screen. Nothing happens if there was none.
     public func resume() async -> End {
-        guard let words else { return .stuck }
+        guard let words else { return .cancelled }
         return await start(words)
     }
 

@@ -113,6 +113,16 @@ struct LoggedDecider: Decider {
     var name: String { inner.name }
     var capabilities: DeciderCapabilities { inner.capabilities }
 
+    /// The chosen action without the user's words: what is typed, searched for or opened as an address comes from them.
+    static func label(_ c: Candidate) -> String {
+        switch c.action {
+        case .typeText: "Type text"
+        case .webSearch(_, _, let site): "Search \(site)"
+        case .openSite: "Open a website"
+        default: c.humanLabel
+        }
+    }
+
     func decide(_ batch: DecisionBatch) async throws -> StepDecisions {
         let began = Mono.now()
         func note(_ outcome: String, _ more: [String: JSONValue] = [:]) {
@@ -130,7 +140,9 @@ struct LoggedDecider: Decider {
             case .wait: "wait"
             case .askVision: "ask_vision"
             }
-            note(outcome, ["backend": .string(answer.backend), "for_me": .bool(answer.forMe.value), "task_done": .bool(answer.taskDone.value), "p": .number(answer.actionP)])
+            var picked: [String: JSONValue] = [:]
+            if case .candidate(let id) = answer.action, let chosen = batch.candidates.first(where: { $0.id == id }) { picked["action"] = log.text(Self.label(chosen)) }
+            note(outcome, picked.merging(["backend": .string(answer.backend), "for_me": .bool(answer.forMe.value), "task_done": .bool(answer.taskDone.value), "p": .number(answer.actionP)]) { a, _ in a })
             return answer
         } catch {
             let why = switch error as? DeciderError {
