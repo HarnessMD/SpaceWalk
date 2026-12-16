@@ -13,6 +13,14 @@ final class PostLog: @unchecked Sendable {
     var all: [(CGEvent, pid_t?)] { lock.withLock { items } }
 }
 
+/// The element-list seam, faked with one fixed screen.
+struct StillScreen: Perceiving {
+    let o: Observation
+    init(_ o: Observation) { self.o = o }
+    func observe() async -> Observation { o }
+    func invalidate() async {}
+}
+
 struct TaggedEventTests {
     static let p = ScreenPoint(x: 140, y: 110)
     static let every: [InputEvent] = [
@@ -88,8 +96,9 @@ struct TaggedEventTests {
         let sink = CGEventSink(targetPid: { 7 }, allowed: true, poster: { log.add($0, $1) })
         let field = Element(id: "e01", role: "textarea", text: "Body", where: "center", editable: true, secure: false,
                             frame: Frame(x: 0, y: 0, width: 100, height: 20))
-        let runner = ActionRunner(sink: sink, elements: StaticElementLookup([field], focusedId: "e01",
-                                                                             app: FrontApp(bundleId: "com.apple.Notes", name: "Notes")))
+        let screen = Observation(snapshotId: "s1", takenAt: 0, app: AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 7),
+                                 focusedField: FocusedField(role: "textarea"), elements: [field], truncated: false, tookMs: 0)
+        let runner = ActionRunner(sink: sink, perception: StillScreen(screen))
         await runner.enqueue([.init(.type(text: "milk", elementId: nil)), .init(.key(.named(.delete, .command)))])
         let results = await runner.run()
         #expect(results.map(\.1) == [.done, .declined(.no)], "cmd+delete waits for a Yes the default never gives")

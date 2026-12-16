@@ -3,7 +3,7 @@ import JevCore
 import SwiftUI
 
 /// The separate agent cursor: a small click-through panel above every window that shows where the
-/// agent acts. It is never the user's pointer. The look is Darrell's: pass his view as `content`;
+/// agent acts. It is never the user's pointer. It listens to `SessionEvent.agentCursor`. The look is Darrell's: pass his view as `content`;
 /// the default is a plain placeholder.
 @MainActor
 public final class AgentCursorOverlay {
@@ -48,8 +48,9 @@ public final class AgentCursorOverlay {
     }
 }
 
-extension AgentCursorOverlay: AgentCursorDisplay {
-    public nonisolated func show(_ state: AgentCursorState) async {
-        await MainActor.run { self.apply(state) }
+extension AgentCursorOverlay {
+    /// Feed it every `SessionEvent` (the UI seam); it draws only `agentCursor`.
+    public func handle(_ event: SessionEvent) {
+        if case .agentCursor(let state) = event { apply(state) }
     }
 }
