@@ -111,9 +111,6 @@ import Testing
         #expect(decider.config.experimentalAlwaysListeningEnabled == false)
         #expect(decider.config.effectiveCaptureMode == .pushToTalk)
         #expect(decider.config.forMeThreshold == 0.25)
-        // Always-listening stays off unless explicitly opted in via `experimentalAlwaysListeningEnabled`.
-        let gatedCfg = EosDeciderConfig(captureMode: .alwaysListening)
-        #expect(gatedCfg.effectiveCaptureMode == .pushToTalk)
         let out = try await decider.decide(batch)
         #expect(out.isConsistent(with: batch))
         #expect(out.forMe == BoolDecision(value: true, p: 1.0))
@@ -125,6 +122,31 @@ import Testing
         #expect(out.taskDone.value == false)
         #expect(out.preparedNext?.candidate.id == "c3")
         #expect(await backend.recordedCalls.count == 1)
+    }
+
+    @Test func alwaysListeningWithoutOptInFailsClosedWithForMeFalse() async throws {
+        // Security invariant: `.alwaysListening` without `experimentalAlwaysListeningEnabled: true`
+        // MUST fail closed (`forMe = false`, `.wait`, zero backend calls) — NEVER silently fall back
+        // to `.pushToTalk` (which assumes `forMe = true` and would execute open-mic background speech).
+        let cfg = EosDeciderConfig(captureMode: .alwaysListening)
+        #expect(cfg.experimentalAlwaysListeningEnabled == false)
+        #expect(cfg.effectiveCaptureMode == nil)
+
+        let batch = makeBatch(rawText: "hey Sarah did you see the game last night")
+        let backend = FakeDecision2Backend { _, _ in
+            Issue.record("Backend must not be invoked when always-listening fails closed")
+            return Decision2BatchResult(answers: [])
+        }
+        let decider = EosDecider(backend: backend, config: cfg, now: { 123.45 })
+        let out = try await decider.decide(batch)
+
+        #expect(out.isConsistent(with: batch))
+        #expect(out.forMe.value == false)
+        #expect(out.forMe.p == 0.0)
+        #expect(out.action == .wait)
+        #expect(out.textSpan == nil)
+        #expect(out.preparedNext == nil)
+        #expect(await backend.recordedCalls.isEmpty)
     }
 
     @Test func batchedDecisionsReturnConsistentTypedStepWithExactSpanAndIsolatedTrustedGate() async throws {
@@ -268,6 +290,71 @@ import Testing
         #expect(out2.action == .wait, "must refuse rather than guess among ambiguous disjoint spans")
         #expect(out2.textSpan == nil)
         #expect(out2.isConsistent(with: batch2))
+    }
+
+    @Test func typedSpanThroughRealSpansExtractNeverWidensToWholeCommand() async throws {
+        // Every case uses the real `Spans.extract(from:)` which includes the full utterance (word 0 suffix)
+        // and unstripped filler variants. Result must stay bounded: `picked ⊆ result ⊆ candidateText`.
+        let cases: [(raw: String, candidateText: String, pickedTexts: [String?], expected: String)] = [
+            ("type hello world", "hello world", ["hello", "hello world", "type hello world", nil], "hello world"),
+            ("write hello please", "hello", ["hello", "hello please", "write hello please", nil], "hello"),
+            ("search for Norbert Wiener", "Norbert Wiener", ["Norbert", "Norbert Wiener", "search for Norbert Wiener", nil], "Norbert Wiener"),
+        ]
+
+        for testCase in cases {
+            let extracted = Spans.extract(from: testCase.raw)
+            #expect(extracted.payload.contains(where: { $0.text == testCase.raw }),
+                    "real Spans.extract includes full utterance '\(testCase.raw)'")
+            #expect(extracted.payload.contains(where: { $0.text == testCase.expected }),
+                    "real Spans.extract includes expected payload '\(testCase.expected)'")
+
+            let cands = [
+                Candidate(id: "c1", snapshotId: "snap-1", action: .typeText(text: testCase.candidateText),
+                          targetElementId: "e02", payload: testCase.candidateText, expectedPostcondition: "Typed"),
+            ]
+            let batch = makeBatch(rawText: testCase.raw, candidates: cands, spans: extracted)
+
+            for pickedText in testCase.pickedTexts {
+                let backend = FakeDecision2Backend { _, _ in
+                    var answers: [Decision2BatchAnswer] = [
+                        Decision2BatchAnswer(
+                            id: "action",
+                            selectedKey: "c1",
+                            probabilities: [0.90, 0.04, 0.03, 0.03],
+                            optionKeys: ["c1", EosDecider.waitOptionKey, EosDecider.askVisionOptionKey, EosDecider.doneOptionKey]
+                        ),
+                        Decision2BatchAnswer(
+                            id: "risk",
+                            selectedKey: "false",
+                            probabilities: [0.95, 0.05],
+                            optionKeys: ["false", "true"]
+                        ),
+                    ]
+                    if let pickedText {
+                        let optKeys = extracted.payload.map(\.text)
+                        var probs = Array(repeating: 0.02, count: optKeys.count)
+                        if let idx = optKeys.firstIndex(of: pickedText) {
+                            probs[idx] = 0.72
+                        }
+                        answers.append(
+                            Decision2BatchAnswer(
+                                id: "text_span",
+                                selectedKey: pickedText,
+                                probabilities: probs,
+                                optionKeys: optKeys
+                            )
+                        )
+                    }
+                    return Decision2BatchResult(answers: answers)
+                }
+
+                let out = try await EosDecider(backend: backend).decide(batch)
+                #expect(out.action == .candidate(id: "c1"), "raw='\(testCase.raw)' picked=\(pickedText ?? "nil")")
+                #expect(out.textSpan == testCase.expected,
+                        "raw='\(testCase.raw)' picked=\(pickedText ?? "nil") got '\(out.textSpan ?? "nil")' expected '\(testCase.expected)'")
+                #expect(out.isConsistent(with: batch))
+            }
+        }
     }
 
     @Test func lowConfidenceCandidateEscalatesToAskVision() async throws {
