@@ -635,7 +635,7 @@ struct ActionRunnerTests {
 
     @Test func anUnreadablePointCountsAsCoveredForDisplayOnly() async {
         let sink = RecordingEventSink()
-        await sink.setCheckError(.wrongElement("can't tell what is under the click point"))
+        await sink.setCheckError(.wrongElement("I can't tell what's under that spot"))
         let events = EventLog()
         let r = Self.runner(sink, events: events, pointer: false)
         await r.enqueue([.init(.click(elementId: "e02"))])
@@ -654,6 +654,16 @@ struct ActionRunnerTests {
         #expect(await sink.events.isEmpty)
     }
 
+    @Test func theCoveredLabelKeepsTheAppNameAndAnUnnamedAppIsTheApp() {
+        let long = ActionRunner.coveredLabel("Click Export Selected Items as PDF", app: "Notes")
+        #expect(long.hasSuffix("… in Notes") && long.count <= AgentCursorState.labelLimit)
+        #expect(AgentCursorState(.acting, label: long).label == long, "the state does not cut it again")
+        #expect(ActionRunner.coveredLabel("Click Bold", app: "Notes") == "Click Bold in Notes")
+        #expect(ActionRunner.coveredLabel(nil, app: "?") == "Working in the app")
+        #expect(ActionRunner.covered(Self.el("e02", "Bold"), app: "") ==
+                "I can't click Bold while the app is behind another window. Bring the app to the front, then ask again.")
+    }
+
     @Test func aCoveredTargetWithDriveOffSaysSoAndShowsNothing() async {
         let sink = RecordingEventSink()
         await sink.setBackgroundPress(false)
@@ -669,10 +679,10 @@ struct ActionRunnerTests {
     @Test func aPointOnTheWrongElementIsRefusedInOneSentence() async {
         let sink = RecordingEventSink()
         await sink.setBackgroundPress(false)
-        await sink.setCheckError(.wrongElement("the point lands on \"Delete\", not the target"))
+        await sink.setCheckError(.wrongElement("the click would land on something else", detail: "lands on \"Delete\""))
         let r = Self.runner(sink, pointer: true)
         await r.enqueue([.init(.click(elementId: "e02"))])
-        #expect(await r.run().map(\.1) == [.refused("The point lands on \"Delete\", not the target, so nothing was clicked.")])
+        #expect(await r.run().map(\.1) == [.refused("The click would land on something else, so nothing was clicked.")])
         #expect(await sink.events.isEmpty)
     }
 

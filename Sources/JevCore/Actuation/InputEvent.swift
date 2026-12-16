@@ -98,7 +98,9 @@ public enum EventSinkError: Error, Equatable {
     case backgroundUnavailable(String)
     /// The element under the click point is not the judged target (or holds a locked control
     /// the target did not). Never retried with the pointer: it would land on the same thing.
-    case wrongElement(String)
+    /// `reason` reaches the panel: a clause with no "point", "target" or screen text (Pam).
+    /// `detail` (the label found, the category) goes to the notes only.
+    case wrongElement(String, detail: String = "")
     /// Another app's window is over the click point: the target app is behind it.
     case covered
 }

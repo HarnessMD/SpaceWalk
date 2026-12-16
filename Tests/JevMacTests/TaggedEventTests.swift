@@ -167,7 +167,7 @@ struct TaggedEventTests {
 
     @Test func aClickThatWouldLandOnSomethingElseIsNeverPosted() async {
         let log = PostLog()
-        await #expect(throws: EventSinkError.wrongElement("the point lands on \"Delete\", not the target")) {
+        await #expect(throws: EventSinkError.wrongElement("the click would land on something else", detail: "lands on \"Delete\"")) {
             try await Self.sink(.elsewhere(label: "Delete"), log).post(.mouseDown(.left, at: Self.p, on: "e02"))
         }
         await #expect(throws: EventSinkError.self) {

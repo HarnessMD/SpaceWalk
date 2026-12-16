@@ -183,7 +183,7 @@ public struct CGEventSink: EventSink {
     }
 
     func checkPoint(_ p: ScreenPoint, isOn id: String?) throws {
-        guard let id else { throw EventSinkError.wrongElement("a click with no target is never posted") }
+        guard let id else { throw EventSinkError.wrongElement("I don't know what to click", detail: "a click with no target id") }
         switch hitTester(p, id) {
         case .target:
             return
@@ -191,14 +191,15 @@ public struct CGEventSink: EventSink {
             let judged = Set(LockedListGate.labelCategories(targetLabel).map(\.category))
             let found = LockedListGate.labelCategories(label).map(\.category)
             if let extra = found.first(where: { !judged.contains($0) }) {
-                throw EventSinkError.wrongElement("the point lands on \"\(label)\" inside the target, a \(extra.rawValue) control nobody judged")
+                throw EventSinkError.wrongElement("the click would land on another button inside it that I haven't checked with you",
+                                                  detail: "lands on \"\(label)\" inside \"\(targetLabel)\", a \(extra.rawValue) control")
             }
         case .covered:
             throw EventSinkError.covered
         case .elsewhere(let label):
-            throw EventSinkError.wrongElement("the point lands on \"\(label)\", not the target")
+            throw EventSinkError.wrongElement("the click would land on something else", detail: "lands on \"\(label)\"")
         case .unknown:
-            throw EventSinkError.wrongElement("can't tell what is under the click point")
+            throw EventSinkError.wrongElement("I can't tell what's under that spot", detail: "the hit test could not read the point")
         }
     }
 

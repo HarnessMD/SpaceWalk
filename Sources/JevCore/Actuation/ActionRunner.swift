@@ -587,7 +587,24 @@ public actor ActionRunner {
     /// The refusal when another app's window covers the target (Pam's sentence, exactly).
     static func covered(_ target: Element?, app: String) -> String {
         let t = target?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return "I can't click \(t.isEmpty ? "that" : t) while \(app) is behind another window. Bring \(app) to the front, then ask again."
+        let a = appName(app)
+        return "I can't click \(t.isEmpty ? "that" : t) while \(a) is behind another window. Bring \(a) to the front, then ask again."
+    }
+
+    /// An app's name for the panel: "the app" when it has none (Pam, as for the card).
+    static func appName(_ app: String) -> String {
+        let a = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        return a.isEmpty || a == "?" ? "the app" : a
+    }
+
+    /// "Click Export in Notes". When nothing is drawn the app is the only cue, so the plain part
+    /// is shortened first and " in <app>" stays inside the 40-character cap.
+    static func coveredLabel(_ plain: String?, app: String) -> String {
+        let suffix = " in \(appName(app))"
+        let head = plain ?? "Working"
+        let room = AgentCursorState.labelLimit - suffix.count
+        guard head.count > room, room > 1 else { return head + suffix }
+        return String(head.prefix(room - 1)) + "…" + suffix
     }
 
     /// A hit-test finding as one sentence: "<why>, so nothing was clicked."
@@ -595,14 +612,14 @@ public actor ActionRunner {
         (why.prefix(1).uppercased() + why.dropFirst()) + ", so nothing was clicked."
     }
 
-    private enum PointCheck { case clear, covered, wrong(String), failed(String) }
+    private enum PointCheck { case clear, covered, wrong(String, detail: String), failed(String) }
 
     /// What is under each click point, read before anything is posted. Posts nothing.
     private func checkPoints(_ plan: EventPlanner.Plan) async -> PointCheck {
         for case .mouseDown(_, let p, let id?) in plan.groups.joined() {
             do { try await sink.check(p, isOn: id) }
             catch EventSinkError.covered { return .covered }
-            catch EventSinkError.wrongElement(let why) { return .wrong(why) }
+            catch EventSinkError.wrongElement(let why, let detail) { return .wrong(why, detail: detail) }
             catch { return .failed("could not check the click point: \(error)") }
         }
         return .clear
@@ -613,14 +630,16 @@ public actor ActionRunner {
         // The target app behind another window: no cursor over the front app, only a label
         // that names the app (Kevin, Pam), and nothing posted.
         func coveredRefusal() -> ActResult {
-            cursor(AgentCursorState(.acting, at: nil, label: plain.map { "\($0) in \(app)" } ?? "Working in \(app)"))
+            cursor(AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app)))
             return .outcome(.refused(Self.covered(target, app: app)))
         }
         func pointRefusal(_ c: PointCheck) -> ActResult? {
             switch c {
             case .clear: return nil
             case .covered: return coveredRefusal()
-            case .wrong(let why): return .outcome(.refused(Self.wrongPoint(why)))
+            case .wrong(let why, let detail):
+                note(.failed(action: label, detail: detail))
+                return .outcome(.refused(Self.wrongPoint(why)))
             case .failed(let why):
                 note(.failed(action: label, detail: why))
                 return .outcome(.failed(Self.couldNotFinish))
@@ -648,7 +667,7 @@ public actor ActionRunner {
             pointerBorrowed = true
         }
         if let to { lastPoint = to }
-        cursor(hidden ? AgentCursorState(.acting, at: nil, label: plain.map { "\($0) in \(app)" } ?? "Working in \(app)")
+        cursor(hidden ? AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app))
                       : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)
@@ -673,8 +692,9 @@ public actor ActionRunner {
                 } catch EventSinkError.covered {
                     note(.posted(action: label, events: posted))
                     return coveredRefusal()
-                } catch EventSinkError.wrongElement(let why) {
+                } catch EventSinkError.wrongElement(let why, let detail) {
                     note(.posted(action: label, events: posted))
+                    note(.failed(action: label, detail: detail))
                     return .outcome(.refused(Self.wrongPoint(why)))
                 } catch {
                     note(.posted(action: label, events: posted))
