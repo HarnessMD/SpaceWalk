@@ -8,12 +8,15 @@ import JevCore
 public actor MacExecutor: Executing {
     public enum Mode: Sendable { case live, dryRun }
     /// `.dryRun` whenever `LiveInput` does not allow acting, whatever was asked for.
-    public nonisolated let mode: Mode
+    public nonisolated var mode: Mode { liveAllowed ?? LiveInput.isAllowed() ? asked : .dryRun }
+    private nonisolated let asked: Mode
+    /// nil asks `LiveInput` at every step.
+    private nonisolated let liveAllowed: Bool?
     private let log: RunLog?
     private let resolver: (any ElementResolving)?
 
-    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil, liveAllowed: Bool = LiveInput.isAllowed()) {
-        self.mode = liveAllowed ? mode : .dryRun; self.log = log; self.resolver = resolver
+    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil, liveAllowed: Bool? = nil) {
+        self.asked = mode; self.liveAllowed = liveAllowed; self.log = log; self.resolver = resolver
     }
 
     public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
@@ -27,7 +30,10 @@ public actor MacExecutor: Executing {
         var last: ExecutionOutcome? = nil
         var performed = 0
         for i in 0..<candidate.repeats {
-            if i > 0 { try? await Task.sleep(for: .milliseconds(Config.repeatGapMs)) }
+            if i > 0 {
+                try? await Task.sleep(for: .milliseconds(Config.repeatGapMs))
+                if mode == .dryRun { break }   // switched off meanwhile
+            }
             let o = await performOnce(candidate, Mono.now(), observation: observation)
             last = o
             if o.result.status == .failed || o.verification.outcome == .failed { break }

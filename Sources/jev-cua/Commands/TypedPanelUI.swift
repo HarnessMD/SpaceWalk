@@ -5,8 +5,9 @@ import SwiftUI
 
 /// `run --panel` (wiring card, item 2): the agent panel over the typed loop and the real runner.
 ///
-/// Off by default until the human's VM checks (issue 2):
-/// - The live sink refuses all input without SPACEWALK_LIVE_INPUT=vm-only.
+/// Until the human's VM checks (issue 2):
+/// - The live sink refuses all input unless `LiveInput` allows it: the VM variable, or the "Live actions"
+///   menu switch, which the person turns on and confirms in the running app (`setLive`).
 /// - Drive mode is off.
 /// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`; `CardWindow` keeps it
 ///   off the panel): only Yes approves, once; no answer within the runner's deadline is No.
@@ -15,15 +16,17 @@ import SwiftUI
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
 /// the kill hotkey, while opening apps, menu commands and searches would still run. So no panel.
 ///
-/// A dry run (always, outside a VM with live input on) sends nothing, so there is nothing to take over:
+/// A dry run (the default outside a VM with live input on) sends nothing, so there is nothing to take over:
 /// it opens without watching the keyboard and mouse, and without that permission. A line says it is one.
+/// Turning the switch on starts the watching first, and fails without the permission.
 /// The confirmation card still asks, and a Yes there only lets the dry run show that step.
 @MainActor
 final class TypedPanelUI {
     let panel: TypedPanel
     let window: NSPanel
     let cursor: AgentCursorOverlay
-    let monitor: InputMonitor?
+    private(set) var monitor: InputMonitor?
+    private let live: LiveState
     let lock: ActingLock
     let cards: CardConfirmer
     let cardWindow: CardWindow
@@ -34,6 +37,7 @@ final class TypedPanelUI {
 
     static let notOpen = "The panel isn't open, so I didn't start that."
     static let dryRunLine = "Dry run: SpaceWalk shows each step and does none of them."
+    static let liveLine = "LIVE: SpaceWalk clicks and types for real. Press Esc twice to stop. Clicking or typing in the app it's using pauses it."
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted. A dry run does not need it.
@@ -42,7 +46,8 @@ final class TypedPanelUI {
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, apps: InstalledApps.entries(), dryRun: dryRun, log: log) { event in
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, apps: InstalledApps.entries(),
+                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
@@ -58,6 +63,8 @@ final class TypedPanelUI {
             FileHandle.standardError.write(Data(Self.needsInputMonitoring.utf8))
             return nil
         }
+        let live = LiveState(isOn: !dryRun)
+        self.live = live
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: startup == nil ? 380 : 470, height: 260),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                              backing: .buffered, defer: false)
@@ -69,10 +76,7 @@ final class TypedPanelUI {
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            if dryRun {
-                Text(Self.dryRunLine).font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
-            }
+            ModeLine(live: live)
             PanelHostView(
                 host: panel.host,
                 startup: startup,
@@ -111,11 +115,61 @@ final class TypedPanelUI {
         panel.host.submit(words)
     }
 
+    /// The "Live actions" switch. Returns why it could not be turned on, or nil. What was running ends first:
+    /// a request keeps the mode it started in, and turning the switch off makes the sink refuse at once.
+    func setLive(_ on: Bool) async -> String? {
+        guard on else {
+            LiveInput.setSwitch(false)
+            await panel.host.stopIfActing()
+            monitor?.stop(); monitor = nil
+            live.isOn = false
+            return nil
+        }
+        guard Permissions.accessibility(prompt: false) == .authorized else {
+            return "Turn on SpaceWalk in System Settings > Privacy & Security > Accessibility, then try again."
+        }
+        let runner = panel.host.runner
+        let watch = InputMonitor { observation in Task { await runner.observe(observation) } }
+        guard watch.start() else {
+            return "SpaceWalk can't watch for you taking over. Turn it on in System Settings > Privacy & Security > Input Monitoring, then try again."
+        }
+        await panel.host.stopIfActing()
+        monitor?.stop(); monitor = watch
+        LiveInput.setSwitch(true)
+        live.isOn = true
+        show()
+        return nil
+    }
+
     func close() {
+        LiveInput.setSwitch(false)
         monitor?.stop()
         cardWindow.close()
         cursor.close()
         window.orderOut(nil)
+    }
+}
+
+/// `ObservableObject`, because JevCore's `Observation` hides the module `@Observable` needs.
+@MainActor
+final class LiveState: ObservableObject {
+    @Published var isOn: Bool
+    init(isOn: Bool) { self.isOn = isOn }
+}
+
+/// The line at the top of the panel: a dry run, or acting for real.
+private struct ModeLine: View {
+    @ObservedObject var live: LiveState
+    var body: some View {
+        if live.isOn {
+            Text(TypedPanelUI.liveLine).font(.callout.bold()).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8).frame(maxWidth: .infinity).background(Color.red, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.top, 4).padding(.horizontal, 12)
+        } else {
+            Text(TypedPanelUI.dryRunLine).font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
+        }
     }
 }
 

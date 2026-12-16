@@ -16,6 +16,8 @@ final class NotchWindow: OverlayRenderer {
     private let statusField = NSTextField(labelWithString: "")
     private let chipRow = NSStackView()
     private let dot = NSView()
+    /// Shown in the menu-bar band, open or folded, while SpaceWalk acts for real.
+    private let liveField = NSTextField(labelWithString: "LIVE")
     private var expanded = false
     private var collapseTask: Task<Void, Never>?
     private var lastModel = OverlayModel()
@@ -71,8 +73,11 @@ final class NotchWindow: OverlayRenderer {
         p.contentView = shape
         panel = p
 
-        for v in [meter, transcriptField, chipRow, dot] { v.translatesAutoresizingMaskIntoConstraints = false; shape.addSubview(v) }
+        for v in [meter, transcriptField, chipRow, dot, liveField] { v.translatesAutoresizingMaskIntoConstraints = false; shape.addSubview(v) }
         statusField.translatesAutoresizingMaskIntoConstraints = false
+        liveField.font = .systemFont(ofSize: 11, weight: .heavy)
+        liveField.textColor = .systemRed
+        liveField.isHidden = true
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 5
         // A soft glow so the collapsed indicator reads on the black band.
@@ -151,6 +156,8 @@ final class NotchWindow: OverlayRenderer {
             dot.widthAnchor.constraint(equalToConstant: 10), dot.heightAnchor.constraint(equalToConstant: 10),
             dot.trailingAnchor.constraint(equalTo: shape.trailingAnchor, constant: -(flare + 15)),
             dot.topAnchor.constraint(equalTo: shape.topAnchor, constant: (g.height - 10) / 2),
+            liveField.leadingAnchor.constraint(equalTo: shape.leadingAnchor, constant: flare + 8),
+            liveField.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             // Expanded content.
             meter.leadingAnchor.constraint(equalTo: shape.leadingAnchor, constant: flare + 18),
             meter.topAnchor.constraint(equalTo: shape.topAnchor, constant: top + 4),
@@ -189,6 +196,7 @@ final class NotchWindow: OverlayRenderer {
             status = m.holdToTalk ? "hold \(m.hotKey) and speak  ·  \"stop\" cancels" : "\"stop\" cancels  ·  \(m.hotKey) pauses"
         }
         if m.dryRun { status = "[dry run] " + status }
+        liveField.isHidden = !m.live
         statusField.stringValue = OverlayText.compactEvidence(status.replacingOccurrences(of: " -> ", with: " → "))
         statusField.textColor = needsUser ? .systemOrange : NSColor.white.withAlphaComponent(0.55)
         statusField.isHidden = status.isEmpty

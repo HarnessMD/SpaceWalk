@@ -1,7 +1,9 @@
 import Foundation
+import Synchronization
 
 /// A dry run: the whole loop on the real screen with nothing sent. These two take the place of the
-/// live sink and the live executor, and neither can reach the system, so there is no switch to get wrong.
+/// live sink and the live executor, and neither can reach the system. Which pair a request gets is decided
+/// once, when it starts (`RequestMode`): a request that began as a dry run never acts.
 
 /// Accepts every event and posts none. It waits a moment at each visible one, so a person can follow
 /// the agent cursor.
@@ -25,6 +27,36 @@ public struct DryRunExecutor: Executing {
     public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
         ExecutionOutcome(result: ActionResult(dispatchId: "", status: .acknowledged, detail: "Dry run: shown, not done.", tookMs: 0),
                          verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "", outcome: .unknown, evidence: .none, nextStep: "dry run"))
+    }
+}
+
+/// Whether the request that is running is a dry run. `TypedSession` sets it when a request starts, after the
+/// one before has ended.
+public final class RequestMode: Sendable {
+    private let dry = Mutex(true)
+    public init() {}
+    public var isDryRun: Bool { dry.withLock { $0 } }
+    func set(dryRun: Bool) { dry.withLock { $0 = dryRun } }
+}
+
+/// The dry-run sink or the live one, as the running request started.
+public struct RequestSink: EventSink {
+    private let mode: RequestMode, dry: any EventSink, live: any EventSink
+    public init(mode: RequestMode, dry: any EventSink = DryRunSink(), live: any EventSink) { self.mode = mode; self.dry = dry; self.live = live }
+    private var sink: any EventSink { mode.isDryRun ? dry : live }
+    public func post(_ event: InputEvent) async throws { try await sink.post(event) }
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws { try await sink.check(point, isOn: elementId) }
+}
+
+/// The dry-run executor or the live one, as the running request started.
+public struct RequestExecutor: Executing {
+    private let mode: RequestMode, live: (any Executing)?
+    public init(mode: RequestMode, live: (any Executing)?) { self.mode = mode; self.live = live }
+    public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+        if mode.isDryRun { return await DryRunExecutor().execute(candidate, observation: observation) }
+        if let live { return await live.execute(candidate, observation: observation) }
+        return ExecutionOutcome(result: ActionResult(dispatchId: "", status: .failed, detail: "I can't do that step here.", tookMs: 0),
+                                verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "", outcome: .failed, evidence: .none, nextStep: ""))
     }
 }
 

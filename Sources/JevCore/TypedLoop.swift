@@ -54,7 +54,7 @@ public actor TypedLoop {
     private let mark: @Sendable () async -> Int
     private let app: @Sendable () async -> AppIdentity?
     private let run: Run
-    private let dryRun: Bool
+    private let dryRun: @Sendable () -> Bool
     private var epoch = 0
     private var shown: [(action: Action, words: String)] = []
     /// The user's words of the latest request, for `resume`.
@@ -63,9 +63,9 @@ public actor TypedLoop {
     /// - Parameters:
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
-    ///   - dryRun: `run` shows steps and does nothing, so the screen never answers. Each action is shown
+    ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: Bool = false,
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
                 mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
@@ -86,15 +86,15 @@ public actor TypedLoop {
         epoch += 1
         words = raw
         shown = []
-        let mine = epoch, end = await go(raw, mine)
-        guard dryRun, mine == epoch, !shown.isEmpty else { return end }
+        let mine = epoch, dry = dryRun(), end = await go(raw, mine, dry)
+        guard dry, mine == epoch, !shown.isEmpty else { return end }
         switch end {
         case .cancelled, .failed, .unreadable: return end
         default: return .shown(shown.map(\.words))
         }
     }
 
-    private func go(_ raw: String, _ mine: Int) async -> End {
+    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
