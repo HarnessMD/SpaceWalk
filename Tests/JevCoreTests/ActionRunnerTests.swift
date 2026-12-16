@@ -167,7 +167,8 @@ struct ActionRunnerTests {
         let r = await Self.queued()
         await r.observe(InputObservation(.mouseMove, targetPid: 1))
         await r.observe(InputObservation(.mouseMove))
-        #expect(await r.state == .ready && r.queue.count == 1)
+        #expect(await r.state == .ready)
+        #expect(await r.queue.count == 1)
     }
 
     @Test func inBackgroundModeInputToAnotherAppDoesNotCancel() async {
@@ -176,7 +177,8 @@ struct ActionRunnerTests {
         await r.observe(InputObservation(.keyDown, key: .character("a"), targetPid: 99))
         await r.observe(InputObservation(.scroll, targetPid: 99))
         await r.observe(InputObservation(.appActivated, targetPid: 99))
-        #expect(await r.state == .ready && r.queue.count == 1, "the user keeps working in Safari")
+        #expect(await r.state == .ready, "the user keeps working in Safari")
+        #expect(await r.queue.count == 1, "the user keeps working in Safari")
     }
 
     @Test func inBackgroundModeInputToTheTargetAppCancels() async {
@@ -184,7 +186,8 @@ struct ActionRunnerTests {
                   InputObservation(.scroll, targetPid: 1), InputObservation(.flagsChanged, modifiers: .command, targetPid: 1)] {
             let r = await Self.queued()
             await r.observe(o)
-            #expect(await r.state == .paused && r.queue.isEmpty, "\(o.kind)")
+            #expect(await r.state == .paused, "\(o.kind)")
+            #expect(await r.queue.isEmpty, "\(o.kind)")
         }
     }
 
@@ -198,7 +201,8 @@ struct ActionRunnerTests {
         // Cmd-Tab or a Dock click into Notes: the user's next keys would go there.
         let r = await Self.queued()
         await r.observe(InputObservation(.appActivated, targetPid: 1))
-        #expect(await r.state == .paused && r.queue.isEmpty)
+        #expect(await r.state == .paused)
+        #expect(await r.queue.isEmpty)
     }
 
     @Test func anAppTheAgentOpenedItselfIsNotATakeover() async {
@@ -269,7 +273,8 @@ struct ActionRunnerTests {
         let results = await r.run()
         #expect(results.map(\.1) == [.done, .cancelled("the front app is Mail, not Notes")])
         #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)], "nothing in Mail")
-        #expect(await r.state == .paused && r.queue.isEmpty)
+        #expect(await r.state == .paused)
+        #expect(await r.queue.isEmpty)
         #expect(events.all.contains { if case .cancelled(let why) = $0 { return why == "You switched to Mail, so SpaceWalk stopped working in Notes." }; return false })
     }
 
