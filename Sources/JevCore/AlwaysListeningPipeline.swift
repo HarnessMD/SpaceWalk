@@ -52,6 +52,9 @@ public actor AlwaysListeningPipeline {
     private var turnAudioSamples: [Float] = []
     private var pendingText = ""
     private var utteranceSeq = 0
+    private var trackedSampleRate = 0
+    private var trackedSampleCount: Int64 = 0
+    private var priorRateSeconds: Double = 0
 
     // Trusted local metadata only — NEVER untrusted screen/page text (10-build-path.md §4).
     private var frontmostAppName: String?
@@ -100,7 +103,17 @@ public actor AlwaysListeningPipeline {
     @discardableResult
     public func process(frame: AudioFrame) async -> VADDecision? {
         stats.framesProcessed += 1
-        stats.totalAudioSeconds += frame.duration
+        if frame.sampleRate > 0 {
+            if trackedSampleRate == 0 {
+                trackedSampleRate = frame.sampleRate
+            } else if trackedSampleRate != frame.sampleRate {
+                priorRateSeconds += Double(trackedSampleCount) / Double(trackedSampleRate)
+                trackedSampleRate = frame.sampleRate
+                trackedSampleCount = 0
+            }
+            trackedSampleCount += Int64(frame.samples.count)
+            stats.totalAudioSeconds = priorRateSeconds + Double(trackedSampleCount) / Double(trackedSampleRate)
+        }
 
         guard isEnabled else {
             stats.droppedFlagDisabled += 1
