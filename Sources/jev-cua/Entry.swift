@@ -52,6 +52,7 @@ enum Entry {
                 case "replay": try await ReplayCommand.run(args)
                 case "trials": try await TrialsCommand.run(args)
                 case "ax": try await AXCommand.run(args)
+                case "perceive": try await PerceiveCommand.run(args)
                 default:
                     print(Usage.text)
                     throw UsageError("unknown command: \(args.command ?? "")")
