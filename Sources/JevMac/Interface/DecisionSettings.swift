@@ -117,6 +117,7 @@ struct KeyRemovalDialog: View {
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.defaultAction)
             }
         }
+        .onExitCommand(perform: cancel)
         .padding(22).frame(width: 400, alignment: .leading)
         .background(.background)
     }
