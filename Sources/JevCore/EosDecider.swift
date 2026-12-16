@@ -100,50 +100,101 @@ public protocol Decision2Serving: Sendable {
     func answer(state: JSONValue, questions: [Decision2BatchQuestion]) async throws -> Decision2BatchResult
 }
 
+// MARK: - Local model preparation lifecycle (for UI "Preparing the local model" state)
+
+public enum LocalModelPreparationState: String, Codable, Sendable, Equatable {
+    case notInstalled
+    case compilingModel
+    case loading
+    case warmingUp
+    case ready
+    case failed
+}
+
+public struct LocalModelPreparationUpdate: Codable, Sendable, Equatable {
+    public var state: LocalModelPreparationState
+    /// Short user-facing status line (e.g. `"Preparing the local model"` during the ~55 s first-run warmup).
+    public var message: String
+    public var elapsedMs: Double?
+
+    public init(state: LocalModelPreparationState, message: String, elapsedMs: Double? = nil) {
+        self.state = state
+        self.message = message
+        self.elapsedMs = elapsedMs
+    }
+}
+
 // MARK: - EosDecider configuration
 
 public struct EosDeciderConfig: Codable, Sendable, Equatable {
     public var backendName: String
-    /// Voice capture mode: `.pushToTalk` (default) skips Call A (`forMe = true`, 1 Core ML call/step);
-    /// `.alwaysListening` runs trusted-only Call A first to reject background speech before reading screen text.
+    /// Voice capture mode. Defaults to `.pushToTalk` (1 Core ML call/step, <300 ms p50 on 8 GB M1).
+    /// `.alwaysListening` is **experimental and off by default** (requires `experimentalAlwaysListeningEnabled = true`
+    /// and runs two `S128_C256_N32` calls on accepted commands, ~550 ms p50 > 500 ms M1 bar).
     public var captureMode: VoiceCaptureMode
+    /// Explicit opt-in flag guarding experimental always-listening mode (off by default).
+    public var experimentalAlwaysListeningEnabled: Bool
     /// Hard wall-clock deadline per `decide(_:)` call.
     public var timeoutMs: Int
     /// Below this calibrated probability, a `.candidate` pick escalates to `.askVision`.
     public var actionConfidenceFloor: Double
-    /// Minimum probability for `forMe` in `.alwaysListening` mode.
-    /// With upstream `"No"`/`"Yes"` labels on the initial 5 background clips, background scores peaked at `0.0695`
-    /// (compared to `0.391` with the earlier verbose custom labels). Note: `0.07` sits only `0.0005` above that
-    /// 5-clip maximum (fitted on the same 5 clips); expand to >=25 background clips and keep always-listening
-    /// experimental/off by default before relying on this threshold.
+    /// Minimum probability for `forMe` in experimental `.alwaysListening` mode.
+    /// Conservative non-overfit default (`0.25`); calibrate against >=25 diverse background clips before enabling.
     public var forMeThreshold: Double
     /// Minimum probability for `requestComplete` on partial speech (`!utterance.isFinal`).
     public var requestCompleteThreshold: Double
     /// Minimum probability for `taskDone` to report true.
     public var taskDoneThreshold: Double
+    /// Minimum calibrated probability required before allowing a shorter sub-span to override a longer
+    /// containing span in `SpanSet.payload` (prevents typing truncated prefixes/suffixes).
+    public var spanShortOverrideFloor: Double
+    /// Minimum calibrated probability for choosing among disjoint non-nested typing spans; below this,
+    /// `EosDecider` refuses to guess and returns `.wait`.
+    public var spanConfidenceFloor: Double
     /// Post-hoc temperature scaling applied to option distributions (1.0 = unscaled).
     public var calibrationTemperature: Double
     /// Maximum untrusted screen elements serialized into the compact Call B state (keeps `S <= 128` for `S128_C256_N32`).
     public var maxElementsInState: Int
 
+    /// Fail-closed capture mode resolution:
+    /// - `.pushToTalk` -> `.pushToTalk`
+    /// - `.alwaysListening` with `experimentalAlwaysListeningEnabled == true` -> `.alwaysListening`
+    /// - `.alwaysListening` with `experimentalAlwaysListeningEnabled == false` -> `nil` (fail closed:
+    ///   never silently fall back to `.pushToTalk`, because `.pushToTalk` assumes `forMe = true` and
+    ///   would treat open-mic background speech as commands).
+    public var effectiveCaptureMode: VoiceCaptureMode? {
+        switch captureMode {
+        case .pushToTalk:
+            return .pushToTalk
+        case .alwaysListening:
+            return experimentalAlwaysListeningEnabled ? .alwaysListening : nil
+        }
+    }
+
     public init(
         backendName: String = "eos-0.8b",
         captureMode: VoiceCaptureMode = .pushToTalk,
+        experimentalAlwaysListeningEnabled: Bool = false,
         timeoutMs: Int = 2_000,
         actionConfidenceFloor: Double = 0.35,
-        forMeThreshold: Double = 0.07,
+        forMeThreshold: Double = 0.25,
         requestCompleteThreshold: Double = 0.45,
         taskDoneThreshold: Double = 0.75,
+        spanShortOverrideFloor: Double = 0.85,
+        spanConfidenceFloor: Double = 0.50,
         calibrationTemperature: Double = 1.0,
         maxElementsInState: Int = 8
     ) {
         self.backendName = backendName
         self.captureMode = captureMode
+        self.experimentalAlwaysListeningEnabled = experimentalAlwaysListeningEnabled
         self.timeoutMs = max(50, timeoutMs)
         self.actionConfidenceFloor = min(max(actionConfidenceFloor, 0.0), 1.0)
         self.forMeThreshold = min(max(forMeThreshold, 0.0), 1.0)
         self.requestCompleteThreshold = min(max(requestCompleteThreshold, 0.0), 1.0)
         self.taskDoneThreshold = min(max(taskDoneThreshold, 0.0), 1.0)
+        self.spanShortOverrideFloor = min(max(spanShortOverrideFloor, 0.0), 1.0)
+        self.spanConfidenceFloor = min(max(spanConfidenceFloor, 0.0), 1.0)
         self.calibrationTemperature = max(0.05, calibrationTemperature)
         self.maxElementsInState = max(1, maxElementsInState)
     }
@@ -185,10 +236,33 @@ public final class EosDecider: Decider, Sendable {
         return try await withTimeout(ms: config.timeoutMs) {
             try Task.checkCancellation()
 
+            // Fail closed: if `.alwaysListening` was requested without explicit experimental opt-in,
+            // NEVER silently fall back to `.pushToTalk` (which assumes `forMe = true` and would turn
+            // open-mic background speech into commands). Short-circuit with `forMe = false` and `.wait`
+            // without touching the backend or untrusted screen text.
+            guard let activeMode = self.config.effectiveCaptureMode else {
+                let elapsedMs = max(0, (self.now() - startedAt) * 1000.0)
+                return StepDecisions(
+                    snapshotId: batch.snapshotId,
+                    intentEpoch: batch.intentEpoch,
+                    forMe: BoolDecision(value: false, p: 0.0),
+                    requestComplete: BoolDecision(value: false, p: 0.0),
+                    action: .wait,
+                    actionP: 1.0,
+                    textSpan: nil,
+                    risk: RiskDecision(level: .low, score: 0.0),
+                    lastActionWorked: nil,
+                    taskDone: BoolDecision(value: false, p: 0.0),
+                    preparedNext: nil,
+                    backend: self.name,
+                    latencyMs: elapsedMs
+                )
+            }
+
             let forMe: BoolDecision
             let requestComplete: BoolDecision
 
-            if self.config.captureMode == .pushToTalk {
+            if activeMode == .pushToTalk {
                 // Push-to-talk default: user explicitly held the key, so `forMe = true`.
                 // Final utterances skip Call A completely (1 Core ML call per step).
                 // Partial utterances (`!isFinal`) run `request_complete` in a TRUSTED-ONLY call
@@ -298,13 +372,26 @@ public final class EosDecider: Decider, Sendable {
                 finalAction = .askVision
             }
 
-            // Typed-text span rule (`docs/SEAMS.md` rule 3): pick ONLY an exact `SpanSet.payload` entry.
-            let textSpan = try self.decodeTextSpan(
+            // Typed-text span rule (`docs/SEAMS.md` rule 3 + anti-truncation): pick ONLY an exact
+            // `SpanSet.payload` entry, prefer the longest containing verbatim span (never type a
+            // truncated prefix/suffix), and refuse (`.wait`) if disjoint spans are ambiguous.
+            let spanResolution = try self.resolveTypedSpan(
                 from: obsResult,
                 action: finalAction,
                 selectedCandidate: selectedCandidate,
                 batch: batch
             )
+            let textSpan: String?
+            switch spanResolution {
+            case .notTyping:
+                textSpan = nil
+            case .resolved(let spanText):
+                textSpan = spanText
+            case .ambiguousRefuse(let spanProb):
+                finalAction = .wait
+                finalActionP = spanProb
+                textSpan = nil
+            }
 
             let lastActionWorked: BoolDecision?
             if batch.lastResult != nil {
@@ -459,8 +546,8 @@ public final class EosDecider: Decider, Sendable {
             return false
         }
         if hasTypingCandidate && batch.spans.payload.count >= 2 {
-            root["spans"] = .array(batch.spans.payload.prefix(6).enumerated().map { idx, span in
-                .string("\(idx): \(span.text)")
+            root["spans"] = .array(batch.spans.payload.prefix(2).enumerated().map { idx, span in
+                .string("\(idx): \(truncate(span.text, maxChars: 48))")
             })
         }
         return .object(root)
@@ -503,14 +590,14 @@ public final class EosDecider: Decider, Sendable {
             return false
         }
         if hasTypingCandidate && batch.spans.payload.count >= 2 {
-            let spanOptions = batch.spans.payload.prefix(6).enumerated().map { idx, _ in
+            let spanOptions = batch.spans.payload.prefix(2).enumerated().map { idx, _ in
                 Decision2ChoiceOption(key: "\(idx)", description: "")
             }
             questions.append(
                 Decision2BatchQuestion(
                     id: "text_span",
                     spec: .choice(
-                        instructions: "Full span?",
+                        instructions: "Span?",
                         options: spanOptions
                     )
                 )
@@ -629,31 +716,126 @@ public final class EosDecider: Decider, Sendable {
         return RiskDecision(level: level, score: clamped)
     }
 
-    private func decodeTextSpan(
+    private enum SpanResolution {
+        case notTyping
+        case resolved(String)
+        case ambiguousRefuse(Double)
+    }
+
+    private static func spanContains(_ outer: SpanCandidate, _ inner: SpanCandidate) -> Bool {
+        guard outer.text.count >= inner.text.count else { return false }
+        if outer.text == inner.text { return true }
+        let rangeContains = outer.range.lowerBound <= inner.range.lowerBound
+            && outer.range.upperBound >= inner.range.upperBound
+        return rangeContains || outer.text.contains(inner.text)
+    }
+
+    private static func candidateTextContains(
+        _ candidateText: String,
+        span: SpanCandidate,
+        candidateSpan: SpanCandidate?
+    ) -> Bool {
+        if let candidateSpan {
+            return spanContains(candidateSpan, span)
+        }
+        return candidateText.count >= span.text.count && candidateText.contains(span.text)
+    }
+
+    private func resolveTypedSpan(
         from result: Decision2BatchResult,
         action: StepAction,
         selectedCandidate: Candidate?,
         batch: DecisionBatch
-    ) throws -> String? {
-        guard case .candidate = action, let candidate = selectedCandidate else { return nil }
-        guard case .typeText(let candidateText, _) = candidate.action else { return nil }
+    ) throws -> SpanResolution {
+        guard case .candidate = action, let candidate = selectedCandidate else { return .notTyping }
+        guard case .typeText(let candidateText, _) = candidate.action else { return .notTyping }
+
+        let allSpans = batch.spans.payload
+        guard !allSpans.isEmpty else { return .ambiguousRefuse(0.0) }
+        let candidateSpan = allSpans.first(where: { $0.text == candidateText })
 
         if let spanAns = result["text_span"] {
-            if let idx = Int(spanAns.selectedKey), batch.spans.payload.indices.contains(idx) {
-                return batch.spans.payload[idx].text
-            }
-            guard batch.spans.payload(text: spanAns.selectedKey) != nil else {
+            let picked: SpanCandidate
+            if let idx = Int(spanAns.selectedKey), allSpans.indices.contains(idx) {
+                picked = allSpans[idx]
+            } else if let matched = allSpans.first(where: { $0.text == spanAns.selectedKey }) {
+                picked = matched
+            } else {
                 throw DeciderError.malformed("Decider returned text_span not present in DecisionBatch.spans")
             }
-            return spanAns.selectedKey
+
+            let calibrated = ConfidenceCalibrator.calibrateDistribution(
+                spanAns.probabilities,
+                temperature: config.calibrationTemperature
+            )
+            let selectedIdx = spanAns.optionKeys.firstIndex(of: spanAns.selectedKey)
+            let pickedProb = selectedIdx.flatMap { $0 < calibrated.count ? calibrated[$0] : nil } ?? spanAns.topProbability
+
+            // Aggregate probability mass across spans nested with `target` (sub/super-spans of the
+            // same payload) so `Spans.extract`'s overlapping trigger/filler variants do not look like
+            // disjoint ambiguity, while genuinely disjoint spans ("alpha" vs "beta") still refuse below floor.
+            func nestedProbabilityMass(around target: SpanCandidate) -> Double {
+                var mass = 0.0
+                for (i, key) in spanAns.optionKeys.enumerated() where i < calibrated.count {
+                    let optSpan: SpanCandidate?
+                    if let idx = Int(key), allSpans.indices.contains(idx) {
+                        optSpan = allSpans[idx]
+                    } else {
+                        optSpan = allSpans.first(where: { $0.text == key })
+                    }
+                    if let optSpan, Self.spanContains(optSpan, target) || Self.spanContains(target, optSpan) {
+                        mass += calibrated[i]
+                    }
+                }
+                return max(mass, pickedProb)
+            }
+
+            // Anti-truncation bounded by `picked ⊆ result ⊆ candidateText`:
+            // 1. If `picked ⊆ candidateText`, widen `picked` only to the longest verbatim span
+            //    still contained inside `candidateText` (never widening past `candidateText` into
+            //    the full command or trailing filler emitted by `Spans.extract`).
+            if Self.candidateTextContains(candidateText, span: picked, candidateSpan: candidateSpan) {
+                let longestContainingWithinCandidate = allSpans
+                    .filter { other in
+                        other.text.count > picked.text.count
+                            && Self.spanContains(other, picked)
+                            && Self.candidateTextContains(candidateText, span: other, candidateSpan: candidateSpan)
+                    }
+                    .max(by: { $0.text.count < $1.text.count })
+
+                if let longer = longestContainingWithinCandidate {
+                    return .resolved(longer.text)
+                }
+
+                if allSpans.count >= 2 && nestedProbabilityMass(around: picked) < config.spanConfidenceFloor {
+                    return .ambiguousRefuse(pickedProb)
+                }
+                return .resolved(picked.text)
+            }
+
+            // 2. If `picked` strictly wraps `candidateSpan` (e.g. model picked the full utterance
+            //    `"type hello world"` or filler-unstripped `"hello please"` from `Spans.extract`),
+            //    clamp back to `candidateSpan.text` so we never type the command verb or filler.
+            if let candidateSpan, Self.spanContains(picked, candidateSpan) {
+                return .resolved(candidateSpan.text)
+            }
+
+            // 3. Disjoint span outside `candidateText`: refuse if uncertain, otherwise accept verbatim span.
+            if allSpans.count >= 2 && nestedProbabilityMass(around: picked) < config.spanConfidenceFloor {
+                return .ambiguousRefuse(pickedProb)
+            }
+            return .resolved(picked.text)
         }
-        if batch.spans.payload(text: candidateText) != nil {
-            return candidateText
+
+        // Fallback when no `text_span` question was answered: return the candidate's own verbatim
+        // span directly — NEVER widen past `candidateText` into the full utterance.
+        if let candidateSpan {
+            return .resolved(candidateSpan.text)
         }
-        if batch.spans.payload.count == 1 {
-            return batch.spans.payload[0].text
+        if allSpans.count == 1 {
+            return .resolved(allSpans[0].text)
         }
-        return nil
+        return .ambiguousRefuse(0.0)
     }
 
     private func decodePreparedNext(

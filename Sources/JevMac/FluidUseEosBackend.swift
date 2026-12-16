@@ -16,6 +16,7 @@ public actor FluidUseDecision2Backend: Decision2Serving {
     public nonisolated let computeUnits: MLComputeUnits
 
     private var manager: Decision2Manager?
+    public private(set) var preparationState: LocalModelPreparationState = .notInstalled
 
     public init(
         model: Decision2Model = .eos,
@@ -44,6 +45,67 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         progress: Decision2ModelStore.Progress? = nil
     ) async throws -> URL {
         try await Decision2ModelStore.ensure(model, cacheDirectory: modelsRootDirectory, progress: progress)
+    }
+
+    /// Runs the full local model preparation sequence (compile if needed -> load -> warm `S128_C256_N32`)
+    /// while reporting visible progress updates for the UI (`"Preparing the local model"` during the
+    /// ~55 s first-run Metal/E5RT warmup on 8 GB Apple Silicon). Never downloads weights.
+    public func prepare(
+        onStateChange: (@Sendable (LocalModelPreparationUpdate) -> Void)? = nil
+    ) async throws {
+        if preparationState == .ready, manager != nil {
+            onStateChange?(LocalModelPreparationUpdate(state: .ready, message: "Local model ready", elapsedMs: 0))
+            return
+        }
+        let started = Mono.now()
+        guard let snapshotDir = installedSnapshotDirectory() else {
+            preparationState = .notInstalled
+            let msg = "Local model weights not installed"
+            onStateChange?(LocalModelPreparationUpdate(state: .notInstalled, message: msg))
+            throw DeciderError.unavailable(
+                "FluidUse \(model.rawValue) weights not installed at \(modelsRootDirectory.path)"
+            )
+        }
+
+        let compiledName = model == .eos ? "Decision2EosPacked.mlmodelc" : "Decision2KaiPacked.mlmodelc"
+        let hasCompiled = FileManager.default.fileExists(
+            atPath: snapshotDir.appendingPathComponent(compiledName).path
+        )
+
+        do {
+            if hasCompiled {
+                preparationState = .loading
+                onStateChange?(LocalModelPreparationUpdate(state: .loading, message: "Preparing the local model"))
+            } else {
+                preparationState = .compilingModel
+                onStateChange?(LocalModelPreparationUpdate(state: .compilingModel, message: "Preparing the local model"))
+            }
+            try await loadIfInstalled()
+
+            preparationState = .warmingUp
+            onStateChange?(LocalModelPreparationUpdate(
+                state: .warmingUp,
+                message: "Preparing the local model",
+                elapsedMs: (Mono.now() - started) * 1000.0
+            ))
+            try await warmSmallestBucket()
+
+            let totalMs = max(0, (Mono.now() - started) * 1000.0)
+            preparationState = .ready
+            onStateChange?(LocalModelPreparationUpdate(
+                state: .ready,
+                message: "Local model ready",
+                elapsedMs: totalMs
+            ))
+        } catch {
+            preparationState = .failed
+            onStateChange?(LocalModelPreparationUpdate(
+                state: .failed,
+                message: "Local model unavailable",
+                elapsedMs: max(0, (Mono.now() - started) * 1000.0)
+            ))
+            throw error
+        }
     }
 
     /// Pre-loads the Core ML model from disk. Throws `DeciderError.unavailable` if weights are missing.

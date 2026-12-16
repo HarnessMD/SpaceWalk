@@ -30,6 +30,34 @@ import Testing
         }
     }
 
+    @Test func prepareEmitsNotInstalledAndThrowsWhenWeightsAbsent() async {
+        let emptyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spacewalk-eos-prep-missing-\(UUID().uuidString)", isDirectory: true)
+        let backend = FluidUseDecision2Backend(model: .eos, modelsRootDirectory: emptyDir)
+
+        actor Box {
+            var states: [LocalModelPreparationState] = []
+            func append(_ s: LocalModelPreparationState) { states.append(s) }
+        }
+        let box = Box()
+
+        do {
+            try await backend.prepare { update in
+                Task { await box.append(update.state) }
+            }
+            Issue.record("Expected DeciderError.unavailable")
+        } catch let err as DeciderError {
+            if case .unavailable = err {
+                // Expected
+            } else {
+                Issue.record("Expected .unavailable, got \(err)")
+            }
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(await backend.preparationState == .notInstalled)
+    }
+
     @Test func toOrderedJSONProducesDeterministicCanonicalJSON() {
         let value: JSONValue = .object([
             "z": .number(2),
