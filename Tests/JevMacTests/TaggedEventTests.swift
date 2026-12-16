@@ -108,8 +108,34 @@ struct TaggedEventTests {
         #expect(await runner.state == .ready)
     }
 
-    @Test func theAgentCursorSitsOnThePoint() {
-        let o = AgentCursorOverlay.frameOrigin(for: ScreenPoint(x: 100, y: 50), size: CGSize(width: 48, height: 48), primaryHeight: 900)
-        #expect(o == CGPoint(x: 100, y: 802))
+    @Test func theAgentCursorIsDrawnInEachDisplaysOwnCoordinates() {
+        // A second display to the right of a 1440 pt main display.
+        #expect(AgentCursorOverlay.local(ScreenPoint(x: 1500, y: 50), displayOrigin: ScreenPoint(x: 1440, y: 0)) == CGPoint(x: 60, y: 50))
+        #expect(AgentCursorOverlay.local(ScreenPoint(x: 100, y: 50), displayOrigin: ScreenPoint(x: 0, y: 0)) == CGPoint(x: 100, y: 50))
+    }
+
+    // MARK: background clicks (Pam, SWL-21): the user's pointer is never touched
+
+    @Test func aBackgroundPressUsesAccessibilityFirst() async throws {
+        let log = PostLog()
+        let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in true }, poster: { log.add($0, $1) })
+        try await sink.post(.press(elementId: "e02", at: Self.p))
+        #expect(log.all.isEmpty, "AXPress worked, so nothing was posted")
+    }
+
+    @Test func elseItPostsATaggedClickToTheAppNotThePointer() async throws {
+        let log = PostLog()
+        let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in false }, poster: { log.add($0, $1) })
+        try await sink.post(.press(elementId: "e02", at: Self.p))
+        #expect(log.all.count == 2)
+        #expect(log.all.allSatisfy { $0.1 == 9 && SpaceWalkEvent.isOurs($0.0) && $0.0.location == CGPoint(x: 140, y: 110) })
+        #expect(log.all.map { $0.0.type } == [.leftMouseDown, .leftMouseUp])
+    }
+
+    @Test func withNeitherTheRunnerHearsItNeedsThePointer() async {
+        let sink = CGEventSink(targetPid: { nil }, allowed: true, presser: { _ in false }, poster: { _, _ in })
+        await #expect(throws: EventSinkError.backgroundUnavailable("no app process for e02")) {
+            try await sink.post(.press(elementId: "e02", at: Self.p))
+        }
     }
 }

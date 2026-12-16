@@ -84,6 +84,9 @@ public enum CGEventFactory {
     public static func make(_ event: InputEvent) throws -> CGEvent {
         let made: CGEvent?
         switch event {
+        case .press:
+            // Not one event: the sink presses through accessibility or posts `pidClick`.
+            throw LiveInputError.couldNotCreate("a background press")
         case .mouseMove(let p):
             made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
         case .mouseDown(let b, let p), .mouseUp(let b, let p):
@@ -109,6 +112,15 @@ public enum CGEventFactory {
         guard let ev = made else { throw LiveInputError.couldNotCreate("\(event)") }
         SpaceWalkEvent.tag(ev)
         return ev
+    }
+
+    /// A left click for posting straight to an app's process: the pointer does not move.
+    public static func pidClick(at p: ScreenPoint) throws -> [CGEvent] {
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: cg(p), mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: cg(p), mouseButton: .left)
+        else { throw LiveInputError.couldNotCreate("a background click") }
+        for e in [down, up] { e.setIntegerValueField(.mouseEventClickState, value: 1); SpaceWalkEvent.tag(e) }
+        return [down, up]
     }
 
     /// A text event needs a matching key up carrying the same string.
@@ -139,18 +151,23 @@ public enum CGEventFactory {
     }
 }
 
-/// The live sink: posts tagged CGEvents. Mouse and scroll go through the HID event tap; keys and
-/// text go to the front app's process when one is given, so they never move the pointer.
-/// Refuses everything unless `LiveInput.isAllowed()`.
+/// The live sink: posts tagged CGEvents. A `press` (background click) goes through
+/// accessibility first, then as a click posted to the app's process; neither moves the pointer.
+/// Keys and text also go to the app's process. Only the Drive-mode fallback (mouse move, down,
+/// up) and scrolls use the HID event tap. Refuses everything unless `LiveInput.isAllowed()`.
 public struct CGEventSink: EventSink {
     public typealias Poster = @Sendable (CGEvent, pid_t?) -> Void
+    /// Presses an element by id through accessibility (AXPress); true when it did. The app
+    /// wires this to the perception layer's element references (jev-cua's `ElementResolving`).
+    public typealias Presser = @Sendable (String) -> Bool
     private let targetPid: @Sendable () -> pid_t?
     private let poster: Poster
+    private let presser: Presser
     private let allowed: Bool
 
     public init(targetPid: @escaping @Sendable () -> pid_t? = { nil }, allowed: Bool = LiveInput.isAllowed(),
-                poster: @escaping Poster = CGEventSink.systemPost) {
-        self.targetPid = targetPid; self.allowed = allowed; self.poster = poster
+                presser: @escaping Presser = { _ in false }, poster: @escaping Poster = CGEventSink.systemPost) {
+        self.targetPid = targetPid; self.allowed = allowed; self.presser = presser; self.poster = poster
     }
 
     public static let systemPost: Poster = { ev, pid in
@@ -159,8 +176,16 @@ public struct CGEventSink: EventSink {
 
     public func post(_ event: InputEvent) async throws {
         guard allowed else { throw LiveInputError.disabled }
+        if case .press(let id, let p) = event {
+            if presser(id) { return }
+            guard let pid = targetPid() else { throw EventSinkError.backgroundUnavailable("no app process for \(id)") }
+            for e in try CGEventFactory.pidClick(at: p) { poster(e, pid) }
+            try? await Task.sleep(for: .milliseconds(15))
+            return
+        }
         let ev = try CGEventFactory.make(event)
         switch event {
+        case .press: return
         case .mouseMove, .mouseDown, .mouseUp, .scroll:
             poster(ev, nil)
         case .keyDown, .keyUp:
