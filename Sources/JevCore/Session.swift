@@ -64,6 +64,12 @@ public enum SessionEvent: Sendable, Equatable {
     /// A short line for the user that is not a decision: a lapsed confirmation, an undo that
     /// cannot run.
     case notice(String)
+    /// Where the agent cursor is going and in what phase (acting, clicked, paused, ...). The
+    /// overlay draws it; it is never the user's pointer.
+    case agentCursor(AgentCursorState)
+    /// SpaceWalk is about to move the user's real pointer, sent at least a second ahead; nil
+    /// when the pointer is the user's again. Moving the mouse meanwhile is a takeover.
+    case pointerBorrow(PointerBorrow?)
 }
 
 extension CommandSession {

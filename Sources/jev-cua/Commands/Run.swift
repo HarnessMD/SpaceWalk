@@ -438,6 +438,8 @@ final class RunUI: NSObject {
         case .offline(let why): model.offline = why
         case .help(let phrases): show(help: phrases)
         case .notice(let m): show(notice: m)
+        case .agentCursor: break
+        case .pointerBorrow(let b): if let b { show(notice: "Using your pointer in \(b.app): \(b.why)") }
         }
         render()
     }

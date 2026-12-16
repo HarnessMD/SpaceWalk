@@ -1,13 +1,5 @@
 import Foundation
 
-/// A point on screen in global display coordinates: origin at the top left of the main display,
-/// y grows downward (the CGEvent convention). Kept free of CoreGraphics so JevCore stays headless.
-public struct ScreenPoint: Codable, Sendable, Equatable, Hashable {
-    public var x: Double, y: Double
-    public init(x: Double, y: Double) { self.x = x; self.y = y }
-    public init(_ frame: Frame) { let c = frame.center; self.init(x: c.x, y: c.y) }
-}
-
 /// Modifier keys. The gate always judges the full set in force for a key press: the ones the
 /// action names plus every one the agent is still holding (Freefall B1).
 public struct Modifiers: OptionSet, Codable, Sendable, Hashable {
