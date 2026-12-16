@@ -217,17 +217,35 @@ public struct TurnEndInput: Codable, Sendable, Equatable {
     public var silenceMs: Double
     public var speechDurationMs: Double
     public var audioFramesCount: Int
+    /// Recent 16 kHz mono PCM samples for audio-native end-of-turn models (Smart Turn v3.2).
+    /// Optional/empty when running text/silence-only stubs or replaying compact logs.
+    public var audioSamples: [Float]
 
     public init(
         transcript: String,
         silenceMs: Double,
         speechDurationMs: Double,
-        audioFramesCount: Int
+        audioFramesCount: Int,
+        audioSamples: [Float] = []
     ) {
         self.transcript = transcript
         self.silenceMs = silenceMs
         self.speechDurationMs = speechDurationMs
         self.audioFramesCount = audioFramesCount
+        self.audioSamples = audioSamples
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case transcript, silenceMs, speechDurationMs, audioFramesCount, audioSamples
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        transcript = try c.decode(String.self, forKey: .transcript)
+        silenceMs = try c.decode(Double.self, forKey: .silenceMs)
+        speechDurationMs = try c.decode(Double.self, forKey: .speechDurationMs)
+        audioFramesCount = try c.decode(Int.self, forKey: .audioFramesCount)
+        audioSamples = try c.decodeIfPresent([Float].self, forKey: .audioSamples) ?? []
     }
 }
 

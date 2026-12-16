@@ -1,8 +1,9 @@
 import Foundation
 
-// Phase 4 voice contracts: capture mode defaults, minimal transcript handoff to Phase 3's
-// typed loop, the addressee ("is this for me?") hook, and microphone-in-use observation.
-// Pure Swift / Foundation with no AppKit, no AVFoundation, and no model weights.
+// Phase 4 voice contracts: capture mode defaults, voice transcript metadata bridged onto the
+// single existing `TranscriptRevision` core seam, the addressee ("is this for me?") hook, and
+// microphone-in-use observation. Pure Swift / Foundation with no AppKit, no AVFoundation, and
+// no model weights.
 
 // MARK: - Capture mode & configuration
 
@@ -14,7 +15,7 @@ public enum VoiceCaptureMode: String, Codable, Sendable, Equatable {
 }
 
 /// Configuration for the voice front-end. Defaults enforce push-to-talk with always-listening
-/// disabled and automatic pause whenever another app holds the microphone (research/09 risk 6).
+/// disabled and automatic pause whenever another app holds the microphone (`research/09` risk 6).
 public struct VoiceModeConfig: Codable, Sendable, Equatable {
     /// Requested capture mode. Defaults to `.pushToTalk`.
     public var mode: VoiceCaptureMode
@@ -22,13 +23,16 @@ public struct VoiceModeConfig: Codable, Sendable, Equatable {
     /// to take effect; defaults to `false`.
     public var alwaysListeningEnabled: Bool
     /// Pause always-listening automatically while another app (Zoom, Meet, FaceTime, Teams)
-    /// is actively using the microphone. Defaults to `true`.
+    /// is actively using the microphone. Enforced deterministically in code before invoking
+    /// `AddresseeChecking`. Defaults to `true`.
     public var pauseWhenMicInUse: Bool
     /// Request macOS Voice Processing I/O acoustic echo cancellation when a live microphone
     /// input is later enabled. Defaults to `true`.
     public var voiceProcessingAEC: Bool
     /// Minimum addressee confidence required in always-listening mode before forwarding a
-    /// transcript to the typed loop.
+    /// transcript revision into the core. Defaults to `0.80` (conservative against background
+    /// speech, `research/09` risk 6); calibrate against real 30-minute room recordings once an
+    /// addressee model is wired.
     public var addresseeThreshold: Double
 
     public init(
@@ -36,7 +40,7 @@ public struct VoiceModeConfig: Codable, Sendable, Equatable {
         alwaysListeningEnabled: Bool = false,
         pauseWhenMicInUse: Bool = true,
         voiceProcessingAEC: Bool = true,
-        addresseeThreshold: Double = 0.5
+        addresseeThreshold: Double = 0.8
     ) {
         self.mode = mode
         self.alwaysListeningEnabled = alwaysListeningEnabled
@@ -52,21 +56,35 @@ public struct VoiceModeConfig: Codable, Sendable, Equatable {
     }
 }
 
-// MARK: - Minimal Phase 4 -> Phase 3 transcript handoff
+// MARK: - Voice transcript bridged onto the single core TranscriptRevision seam
 
-/// One voice transcript handed from Phase 4 (Voice) to Phase 3 (Typed Loop).
+/// One voice transcript emitted by Phase 4 (Voice).
 ///
-/// `rawText` is verbatim recognizer output and is NEVER normalized, preserving the Phase 3
-/// safety invariant that typed text is always a slice of what the user said (`10-build-path.md` §4).
+/// Invariants:
+/// - `rawText` is verbatim recognizer output, frozen once emitted and NEVER normalized, so
+///   Phase 3's typed-text `UTF16Span` slices safely into the user's exact words (`10-build-path.md` §4).
+/// - `revision` is strictly monotonic per `utteranceId`.
+/// - `asTranscriptRevision` is the sole bridge into `JevCore` (`CommandSession` /
+///   `UtteranceAssembler`), which owns `Utterance` construction, virtual continuations (`<id>+1`),
+///   `consumedPrefix`, and `intentEpoch` bumps (`docs/SEAMS.md`).
+/// - Responsibility split for "is this for me?": in push-to-talk the hotkey decides `forMe`
+///   (`addressee.forMe == true`); in always-listening `AddresseeChecking` gates before the decider.
+///   When `addressee` is present, Phase 3 does not need to ask `StepDecisions.forMe` a second time.
 public struct VoiceTranscript: Codable, Sendable, Equatable {
     public var utteranceId: String
     public var revision: Int
-    /// Verbatim recognizer text; never normalized.
+    /// Verbatim recognizer text; frozen once emitted and never normalized.
     public var rawText: String
     public var isFinal: Bool
     public var mode: VoiceCaptureMode
     public var startedAt: TimeInterval
     public var updatedAt: TimeInterval
+    /// Optional pre-settled addressee verdict (always set on push-to-talk or after
+    /// `AddresseeChecking` passes in always-listening) so Phase 3 avoids double-inferring `forMe`.
+    public var addressee: AddresseeDecision?
+    /// Optional semantic end-of-turn verdict (e.g. from Smart Turn v3.2) to pair with
+    /// Phase 3's `StepDecisions.requestComplete`.
+    public var turnEnd: TurnEndDecision?
 
     public init(
         utteranceId: String,
@@ -75,7 +93,9 @@ public struct VoiceTranscript: Codable, Sendable, Equatable {
         isFinal: Bool,
         mode: VoiceCaptureMode,
         startedAt: TimeInterval,
-        updatedAt: TimeInterval
+        updatedAt: TimeInterval,
+        addressee: AddresseeDecision? = nil,
+        turnEnd: TurnEndDecision? = nil
     ) {
         self.utteranceId = utteranceId
         self.revision = revision
@@ -84,33 +104,31 @@ public struct VoiceTranscript: Codable, Sendable, Equatable {
         self.mode = mode
         self.startedAt = startedAt
         self.updatedAt = updatedAt
+        self.addressee = addressee
+        self.turnEnd = turnEnd
     }
 
-    /// Direct bridge to `JevCore.Utterance` (used by Phase 3 `DecisionBatch`).
-    public func toUtterance(consumedPrefix: String = "", intentEpoch: Int = 0) -> Utterance {
-        Utterance(
-            id: utteranceId,
-            physicalId: utteranceId,
-            revision: revision,
-            rawText: rawText,
-            isFinal: isFinal,
-            startedAt: startedAt,
-            updatedAt: updatedAt,
-            consumedPrefix: consumedPrefix,
-            intentEpoch: intentEpoch
-        )
+    enum CodingKeys: String, CodingKey {
+        case utteranceId, revision, rawText, isFinal, mode, startedAt, updatedAt, addressee, turnEnd
     }
 
-    /// Direct bridge to the existing `TranscriptRevision` accepted by `CommandSession`.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        utteranceId = try c.decode(String.self, forKey: .utteranceId)
+        revision = try c.decode(Int.self, forKey: .revision)
+        rawText = try c.decode(String.self, forKey: .rawText)
+        isFinal = try c.decode(Bool.self, forKey: .isFinal)
+        mode = try c.decode(VoiceCaptureMode.self, forKey: .mode)
+        startedAt = try c.decode(TimeInterval.self, forKey: .startedAt)
+        updatedAt = try c.decode(TimeInterval.self, forKey: .updatedAt)
+        addressee = try c.decodeIfPresent(AddresseeDecision.self, forKey: .addressee)
+        turnEnd = try c.decodeIfPresent(TurnEndDecision.self, forKey: .turnEnd)
+    }
+
+    /// Sole bridge into the core transcript seam (`CommandSession.handleTranscript(_:)`).
     public var asTranscriptRevision: TranscriptRevision {
         TranscriptRevision(utteranceId: utteranceId, text: rawText, isFinal: isFinal, at: updatedAt)
     }
-}
-
-/// Minimal handoff protocol from Phase 4 (Voice) into Phase 3 (Typed Loop).
-public protocol VoiceTranscriptSink: Sendable {
-    func receive(_ transcript: VoiceTranscript) async
-    func endUtterance(id: String, reason: String) async
 }
 
 // MARK: - Addressee ("is this for me?") hook
@@ -163,8 +181,11 @@ public struct AddresseeDecision: Codable, Sendable, Equatable {
 
 /// Protocol hook for the "is this for me?" check.
 ///
-/// Phase 4 leaves this strictly as a protocol with no model attached. Phase 3 wires the
-/// resident decider (`StepDecisions.forMe`) or an optional lightweight classifier behind it.
+/// Responsibility split with Phase 3 `StepDecisions.forMe`:
+/// - In push-to-talk mode, holding the hotkey decides `forMe` (`true`).
+/// - In always-listening mode, `AddresseeChecking` gates before the decider so rejected
+///   background speech never enters `DecisionBatch` and Phase 3 does not ask `forMe` twice.
+/// - Phase 4 leaves this strictly as a protocol with no model attached.
 public protocol AddresseeChecking: Sendable {
     func isAddressedToAgent(_ context: AddresseeContext) async throws -> AddresseeDecision
 }
@@ -172,14 +193,18 @@ public protocol AddresseeChecking: Sendable {
 /// Default fail-closed addressee checker used when no Phase 3 model is wired yet.
 ///
 /// In push-to-talk mode the user explicitly held the hotkey, so `forMe` is `true`.
-/// In always-listening mode it fails closed (`forMe = false`) so background speech can never
-/// trigger actions before an addressee model is explicitly configured.
+/// In always-listening mode it fails closed (`forMe = false`) — and also explicitly rejects
+/// whenever another app holds the microphone — so background speech can never trigger actions
+/// before an addressee model is configured.
 public struct PushToTalkOnlyAddresseeChecker: AddresseeChecking, Sendable {
     public init() {}
 
     public func isAddressedToAgent(_ context: AddresseeContext) async throws -> AddresseeDecision {
         if context.mode == .pushToTalk {
             return AddresseeDecision(forMe: true, confidence: 1.0, reason: "push-to-talk key held")
+        }
+        if context.otherAppUsingMic {
+            return AddresseeDecision(forMe: false, confidence: 1.0, reason: "another app is using the microphone")
         }
         return AddresseeDecision(forMe: false, confidence: 1.0, reason: "no always-listening addressee model configured (fail-closed)")
     }
