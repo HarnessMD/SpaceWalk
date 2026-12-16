@@ -5,6 +5,24 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
     case jev = "Jev"
     case luna = "gpt-6-luna"
 
+    var provider: String {
+        switch self {
+        case .eos: "Local"
+        case .jev: "TypeSafe"
+        case .luna: "OpenAI"
+        }
+    }
+
+    static func cents(_ input: String) -> Int? {
+        let parts = input.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let whole = parts.first, !whole.isEmpty,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
+        let fraction = parts.count == 2 ? String(parts[1]) : ""
+        guard fraction.count <= 2, let amount = Int(String(whole) + fraction + String(repeating: "0", count: 2 - fraction.count)),
+              amount > 0 else { return nil }
+        return amount
+    }
+
     var cost: String {
         switch self {
         case .eos: "On this Mac · Free"
@@ -20,6 +38,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
 
 /// The host routes changes through its gate. For hosted choices validate the key,
 /// store it in Keychain and set the cap before committing. Never log the key.
+/// A nil hosted key means reuse the known Keychain entry for that provider.
 /// Return false on rejection or failure, preserving the previous selection.
 @MainActor public protocol DecisionSettingsCommands {
     /// Validate against the selected provider only after consent. Do not persist or activate.
@@ -31,17 +50,29 @@ public struct DecisionSettings: View {
     @State private var selected: DecisionChoice
     @State private var active: DecisionChoice
     @State private var key = ""
-    @State private var cents: String
+    @State private var dollars: String
+    @State private var saved: Set<DecisionChoice>
+    @State private var replacing = false
+    private let fallback: String?
+    private var reuse: Bool { saved.contains(selected) && !replacing }
+    private var valid: Bool {
+        if selected == .eos { return active != .eos }
+        guard let cap = DecisionChoice.cents(dollars) else { return false }
+        return reuse || selected.canApply(key: key, cents: cap)
+    }
     @State private var saving = false
     @State private var message = ""
     private let commands: any DecisionSettingsCommands
 
     public init(active: DecisionChoice = .eos, dailyCapCents: Int? = nil,
-                commands: any DecisionSettingsCommands) {
+                saved: Set<DecisionChoice> = [], fallback: String? = nil, commands: any DecisionSettingsCommands) {
+        self.fallback = fallback
+        _saved = State(initialValue: saved)
         self.commands = commands
         _selected = State(initialValue: active)
         _active = State(initialValue: active)
-        _cents = State(initialValue: dailyCapCents.map(String.init) ?? "")
+        let cap = dailyCapCents ?? 50
+        _dollars = State(initialValue: "\(cap / 100)." + String(format: "%02d", cap % 100))
     }
 
     public var body: some View {
@@ -52,77 +83,96 @@ public struct DecisionSettings: View {
                 .padding(8).background((active == .eos ? Color.green : .orange).opacity(0.2),
                                        in: RoundedRectangle(cornerRadius: 8))
             Text("Switches on the next step, no restart.").foregroundStyle(.secondary)
+            if let fallback, active != .eos {
+                Label(fallback, systemImage: "exclamationmark.triangle")
+            }
             Picker("Decision model", selection: $selected) {
                 ForEach(DecisionChoice.allCases, id: \.self) { choice in
-                    Text(choice.rawValue).tag(choice)
+                    Text(choice == .eos ? choice.rawValue : "\(choice.rawValue) (\(choice.provider))").tag(choice)
                 }
             }
             .pickerStyle(.segmented).labelsHidden()
-            .onChange(of: selected) { key = ""; message = "" }
+            .onChange(of: selected) { key = ""; replacing = false; message = "" }
+            if selected != active { Text("Not switched yet. \(active.rawValue) still decides.") }
             Label(selected.cost, systemImage: selected == .eos ? "desktopcomputer" : "cloud")
                 .font(.headline)
             if selected == .eos {
                 Text("Eos makes decisions locally. No key or network connection is needed.")
             } else {
-                Text("Each step sends screen text, the accessibility tree, your words and custom instructions to \(selected.rawValue).")
-                Text("Actual costs vary. If the service fails or times out, SpaceWalk uses Eos for that step and logs the fallback.")
-                Grid(alignment: .leading, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Your key")
-                        HStack {
-                            SecureField("Provider key", text: $key)
-                                .onChange(of: key) { message = "" }
-                            Button("Test") {
-                                saving = true
-                                Task {
-                                    let valid = await commands.test(selected, key: key)
-                                    message = valid ? "Key verified." : "Key check failed."
-                                    saving = false
-                                }
-                            }
-                            .disabled(!selected.canApply(key: key, cents: 1))
-                            .accessibilityLabel("Test key with \(selected.rawValue)")
-                        }
-                    }
-                    GridRow {
-                        Text("Daily cap")
-                        TextField("US cents per day", text: $cents)
-                            .accessibilityLabel("Daily cap in US cents")
-                    }
-                }
-                Text("Test sends only the key to this provider. On approval, SpaceWalk checks your key and saves it in Keychain.")
-                    .foregroundStyle(.secondary)
+                hosted
             }
             Divider()
             HStack {
                 Text(message.isEmpty ? "Review before switching." : message)
                 Spacer()
-                Button(saving ? "Waiting…" : selected == .eos ? "Use Eos" : "Review hosted use") {
+                Button(saving ? "Waiting…" : selected == .eos ? (active == .eos ? "In use" : "Use Eos") : "Review hosted use") {
                     save()
                 }
-                .disabled(!selected.canApply(key: key, cents: Int(cents) ?? 0))
+                .disabled(!valid)
             }
         }
         .disabled(saving)
+        .onChange(of: key) { if !saving { message = "" } }
         .onDisappear { key = "" }
         .fixedSize(horizontal: false, vertical: true)
         .padding(24).frame(width: 500, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 18))
     }
 
+    @ViewBuilder private var hosted: some View {
+        Text("Each step sends \(selected.provider) your words, your custom instructions, and the text and button names in the window SpaceWalk sees. No pictures.")
+        Text("Costs vary. If the service fails or times out, Eos takes that step and SpaceWalk logs the fallback.")
+        HStack {
+            if reuse {
+                Label("Key saved in Keychain", systemImage: "key")
+                Spacer()
+                Button("Replace") { replacing = true }
+            } else {
+                SecureField("\(selected.provider) key", text: $key)
+                Button("Test") {
+                    saving = true
+                    Task {
+                        let valid = await commands.test(selected, key: key)
+                        message = valid ? "Key verified." : "Unable to verify the key. Check the key and connection. Nothing saved."
+                        saving = false
+                    }
+                }
+                .disabled(!selected.canApply(key: key, cents: 1))
+                .accessibilityLabel("Test key with \(selected.provider)")
+            }
+        }
+        HStack {
+            Text("Daily cap · US $")
+            TextField("0.50", text: $dollars).frame(width: 88)
+                .accessibilityLabel("Daily cap in US dollars")
+            ForEach(["0.50", "1.00", "3.00"], id: \.self) { preset in
+                Button("$" + preset) { dollars = preset }
+            }
+        }
+        if DecisionChoice.cents(dollars) == nil {
+            Text("Enter a positive dollar amount with up to two decimal places.")
+        }
+        if !reuse {
+            Text("Test sends only the key. After approval SpaceWalk checks the key and saves it in Keychain.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func save() {
-        guard !saving, selected.canApply(key: key, cents: Int(cents) ?? 0) else { return }
+        guard !saving, valid else { return }
         saving = true
         let choice = selected
-        let secret = choice == .eos ? nil : key
-        let cap = choice == .eos ? nil : Int(cents)
+        let secret = choice == .eos || reuse ? nil : key
+        let cap = choice == .eos ? nil : DecisionChoice.cents(dollars)
         key = ""
         Task {
             if await commands.apply(choice, key: secret, dailyCapCents: cap) {
+                if choice != .eos { saved.insert(choice) }
+                replacing = false
                 active = choice
                 message = "Saved for the next step."
             } else {
-                message = "No change. Check your settings."
+                message = "Change not approved or validation failed. Nothing saved."
             }
             saving = false
         }

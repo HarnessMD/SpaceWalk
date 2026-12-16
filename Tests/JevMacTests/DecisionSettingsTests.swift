@@ -15,3 +15,14 @@ struct DecisionSettingsTests {
         }
     }
 }
+
+struct DollarCapTests {
+    @Test func parsesOnlyPositiveWholeCents() {
+        #expect(DecisionChoice.cents("0.50") == 50)
+        #expect(DecisionChoice.cents("1.2") == 120)
+        #expect(DecisionChoice.cents("3") == 300)
+        for value in ["", "0", "-1", "0.001", "3.", "1e2", "1,20", "999999999999999999999999"] {
+            #expect(DecisionChoice.cents(value) == nil)
+        }
+    }
+}
