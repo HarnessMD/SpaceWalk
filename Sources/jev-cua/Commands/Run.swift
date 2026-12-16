@@ -33,14 +33,15 @@ enum Run {
         let stopper: Stopper
         let watcher: PerceptionWatcher
         let typed: TypedPanelUI?
+        let panelWatcher: PerceptionWatcher?
         init(log: RunLog, decider: any JevDeciding, swappableDecider: SwappableDecider, startupHost: LocalModelStartupHost,
              startupWindow: StartupOverlayWindow?, perception: MacPerception, executor: MacExecutor, audio: AudioInput,
              speaker: Speaker, ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper,
-             watcher: PerceptionWatcher, typed: TypedPanelUI?) {
+             watcher: PerceptionWatcher, typed: TypedPanelUI?, panelWatcher: PerceptionWatcher?) {
             self.log = log; self.decider = decider; self.swappableDecider = swappableDecider; self.startupHost = startupHost
             self.startupWindow = startupWindow; self.perception = perception; self.executor = executor; self.audio = audio
             self.speaker = speaker; self.ui = ui; self.session = session; self.loop = loop; self.stopper = stopper; self.watcher = watcher
-            self.typed = typed
+            self.typed = typed; self.panelWatcher = panelWatcher
         }
     }
     @MainActor static var live: Live?
@@ -213,8 +214,17 @@ enum Run {
         // The agent panel over the typed loop and the real runner (wiring card, item 2). Off unless
         // --panel: see TypedPanelUI for what stays refused until the VM checks. Without Input
         // Monitoring it is nil and the voice loop runs alone.
-        let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: swappableDecider,
-                                                      inner: executor, lock: acting, ui: ui, startup: startupHost, dryRun: dryRun) : nil
+        //
+        // The panel looks and resolves through its own perception. A MacPerception holds one pinned
+        // app and one table of element ids, reset by every look, so sharing it with voice would let
+        // one loop's look move the other's pin or turn its ids stale. Its executor resolves against
+        // that perception, in the same mode as voice's (dry run decided once, above).
+        let panelPerception = args.flag("panel") ? MacPerception(log: log) : nil
+        let typed = panelPerception.flatMap { panelPerception in
+            TypedPanelUI(perception: panelPerception, decider: swappableDecider,
+                         inner: MacExecutor(mode: executor.mode, log: log, resolver: panelPerception),
+                         lock: acting, ui: ui, startup: startupHost, dryRun: dryRun)
+        }
         typedRef.value = typed
         if let typed { ui.onShowPanel = { typed.show() } }
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
@@ -226,6 +236,9 @@ enum Run {
         ui.hotKeyDisplay = stopper.hotKey.display
         let watcher = PerceptionWatcher(perception: perception)
         watcher.start()
+        // The panel's perception is kept warm the same way: refreshed when the front app changes.
+        let panelWatcher = typed == nil ? nil : panelPerception.map { PerceptionWatcher(perception: $0) }
+        panelWatcher?.start()
 
         if hold {
             // Push-to-talk never opens the microphone at launch; the first press after Eos is
@@ -257,13 +270,13 @@ enum Run {
         Run.live = Live(log: log, decider: decider, swappableDecider: swappableDecider, startupHost: startupHost,
                         startupWindow: startupWindow, perception: perception, executor: executor, audio: audio,
                         speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
-                        typed: typed)
+                        typed: typed, panelWatcher: panelWatcher)
 
         // Quit from the status menu: tear down in order, then leave the run loop.
         ui.onQuit = {
             Task {
                 await loop.stop()
-                await MainActor.run { watcher.stop(); typed?.close(); startupWindow?.close() }
+                await MainActor.run { watcher.stop(); panelWatcher?.stop(); typed?.close(); startupWindow?.close() }
                 log.close()
                 if let cache = decider as? JevCache { try? cache.save() }
                 await MainActor.run { NSApp.terminate(nil) }
