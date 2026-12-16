@@ -68,7 +68,7 @@ public final class AgentCursorOverlay {
     }
 
     /// The side of the clickable Clear square, in points.
-    public static let clearSide: CGFloat = 24
+    public nonisolated static let clearSide: CGFloat = 24
 
     /// Feed it every `SessionEvent`; it draws only `agentCursor`.
     public func handle(_ event: SessionEvent) {
