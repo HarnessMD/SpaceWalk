@@ -64,37 +64,34 @@ extension ConfirmationRequest.Origin {
     let preview: String
     let origin: ConfirmationRequest.Origin
     private let commands: any ConfirmationCommands
+    private let timeout: TimeInterval
     private let deadline: TimeInterval
     private(set) var decision: ConfirmationAnswer?
 
-    public init(request: ConfirmationRequest, commands: any ConfirmationCommands) {
+    init(request: ConfirmationRequest, commands: any ConfirmationCommands, timeoutMs: Int) {
         category = request.category.title
         reason = request.reason
-        approve = request.origin.fromScreen ? "Do it anyway" : "Yes"
-        decline = request.origin.fromScreen ? "Don’t do it, continue my task" : "No"
+        let wording = request.cardWording
+        question = wording.question
+        approve = request.origin.fromScreen ? wording.accept + " anyway" : wording.accept
+        decline = request.origin.fromScreen ? wording.decline + ", continue my task" : wording.decline
         id = request.id
-        switch request.actionKind {
-        case .openLink: question = "Open this link in \(request.app)?"
-        case .click: question = "Click this in \(request.app)?"
-        case .type: question = "Type this in \(request.app)?"
-        case .pressReturn: question = "Press Return in \(request.app)?"
-        case .chooseMenuItem: question = "Choose this menu item in \(request.app)?"
-        case .other: question = "Allow this action in \(request.app)?"
-        }
         preview = request.preview
         origin = request.origin
-        deadline = request.issuedAt + 30
+        let seconds = TimeInterval(max(0, timeoutMs)) / 1000
+        timeout = seconds
+        deadline = request.issuedAt + seconds
         self.commands = commands
     }
 
     func remaining(at now: TimeInterval = Mono.now()) -> Int {
         guard deadline.isFinite else { return 0 }
-        return Int(min(30, max(0, ceil(deadline - now))))
+        return Int(ceil(min(timeout, max(0, deadline - now))))
     }
 
-    var ticks: [Date] {
-        let end = Date.now.addingTimeInterval(deadline.isFinite ? deadline - Mono.now() : 0)
-        return (0...30).map { end.addingTimeInterval(Double($0 - 30)) }
+    var tickStart: Date {
+        let left = deadline.isFinite ? max(0, deadline - Mono.now()) : 0
+        return Date.now.addingTimeInterval(left - ceil(left))
     }
 
     func finish(yes: Bool = false, at now: TimeInterval = Mono.now()) {
@@ -113,13 +110,14 @@ extension ConfirmationRequest.Origin {
         while decision == nil {
             let delay = deadline - Mono.now()
             guard delay.isFinite, delay > 0 else { break }
-            do { try await Task.sleep(for: .seconds(min(30, delay))) }
+            do { try await Task.sleep(for: .seconds(delay)) }
             catch { return }
         }
         finish()
     }
 }
 
+/// Host in a nonactivating panel at the overlay’s aboveLevelRawValue or higher.
 public struct ConfirmationCard: View {
     let request: ConfirmationCardModel
 
@@ -148,6 +146,13 @@ public struct ConfirmationCard: View {
                 Text("Came from: unverified text. Approval is disabled.")
             }
         }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
+        Button(request.approve) { request.finish(yes: true) }
+            .accessibilityHint("Approve this action once")
+            .disabled(!request.origin.matches(request.preview))
     }
 
     public var body: some View {
@@ -180,15 +185,16 @@ public struct ConfirmationCard: View {
                 case .timedOut: Text("Timed out · Action cancelled").bold()
                 }
             } else {
-                TimelineView(.explicit(request.ticks)) { _ in
+                TimelineView(.periodic(from: request.tickStart, by: 1)) { _ in
                     Label("Denies in \(request.remaining()) s", systemImage: "timer").monospacedDigit()
                 }
-                HStack {
-                    Spacer()
-                    Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
-                    Button(request.approve) { request.finish(yes: true) }
-                        .accessibilityHint("Approve this action once")
-                        .disabled(!request.origin.matches(request.preview))
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Spacer()
+                        choices
+                    }
+                    VStack(alignment: .trailing) { choices }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }.controlSize(.large)
             }
         }

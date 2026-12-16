@@ -33,6 +33,28 @@ import Testing
         #expect(commands.results == [.timedOut])
     }
 
+    @Test func categoryOverridesTheUnderlyingGesture() {
+        let request = makeRequest()
+        #expect(request.question == "Send this in Messages?")
+        #expect(request.approve == "Send")
+        #expect(request.decline == "Don’t send")
+    }
+
+    @Test func usesTheRunnerTimeoutIncludingFractionalSeconds() {
+        var timing = ActionRunner.Timing()
+        timing.confirmTimeoutMs = 1250
+        let core = ConfirmationRequest(category: .delete, reason: "Cannot undo", preview: "Report",
+            origin: .screen(app: "Finder"), issuedAt: start, app: "Finder", actionKind: .click)
+        let request = ConfirmationCardModel(request: core, commands: commands, timing: timing)
+        #expect(request.question == "Delete this in Finder?")
+        #expect(request.approve == "Delete anyway")
+        #expect(request.decline == "Don’t delete, continue my task")
+        #expect(request.remaining(at: start) == 2)
+        #expect(request.remaining(at: start + 1.249) == 1)
+        request.finish(yes: true, at: start + 1.25)
+        #expect(commands.results == [.timedOut])
+    }
+
     @Test func oneShot() {
         let request = makeRequest()
         request.finish(yes: true, at: start + 29)
@@ -77,7 +99,8 @@ import Testing
         #expect(request.reason == core.reason)
         #expect(request.category == "High risk")
         #expect(request.origin == core.origin)
-        #expect(request.decline == "Don’t do it, continue my task")
+        #expect(request.approve == "Open anyway")
+        #expect(request.decline == "Don’t open, continue my task")
         request.finish()
         #expect(commands.results == [.no])
     }
