@@ -14,6 +14,7 @@ enum Goal {
         let decider: any JevDeciding = args.flag("no-cache") ? live : JevCache(path: JevCache.livePath(cwd), live: live)
         let perception = MacPerception(log: log)
         let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception)
+        if executor.mode == .dryRun { FileHandle.standardError.write(Data("dry run: steps are shown, nothing is done\n".utf8)) }
         let escalation: (any Escalating)? = args.flag("no-escalation") ? nil : AnthropicEscalation()
         if escalation == nil, !args.flag("no-escalation") { print("escalation: off (no \(AnthropicEscalation.keyName)); Jev only") }
         else if let e = escalation { print("escalation: \(e.name), budget \(Config.Goal.escalationBudget) calls") }

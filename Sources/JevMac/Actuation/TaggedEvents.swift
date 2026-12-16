@@ -14,14 +14,25 @@ public enum SpaceWalkEvent {
     public static func isOurs(_ event: CGEvent) -> Bool { event.getIntegerValueField(.eventSourceUserData) == tag }
 }
 
-/// Live input is off unless the process is started with SPACEWALK_LIVE_INPUT set to the phrase
-/// below. Our rule bars live actuation before phase 6 outside a VM; this makes the rule code.
+/// SpaceWalk acts for real only in a virtual machine, and there only with SPACEWALK_LIVE_INPUT set to
+/// the phrase below. Our rule bars live actuation before phase 6 outside a VM; this makes the rule code.
+/// The variable alone is not enough: a `.env` file can set it. Everything that acts asks here: the live
+/// sink, `MacExecutor` (a dry run without it) and the suites.
 public enum LiveInput {
     public static let variable = "SPACEWALK_LIVE_INPUT"
     public static let phrase = "vm-only"
-    public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        env[variable] == phrase
+    /// Whether macOS itself says it runs under a hypervisor. False when it does not answer.
+    public static let isVirtualMachine: Bool = {
+        var value: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
+    }()
+
+    public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment, inVM: Bool = isVirtualMachine) -> Bool {
+        inVM && env[variable] == phrase
     }
+
+    /// For commands that make no sense as a dry run.
+    public static func require() throws { if !isAllowed() { throw LiveInputError.disabled } }
 }
 
 public enum LiveInputError: Error, Equatable, CustomStringConvertible {
@@ -29,7 +40,7 @@ public enum LiveInputError: Error, Equatable, CustomStringConvertible {
     case couldNotCreate(String)
     public var description: String {
         switch self {
-        case .disabled: return "live input is off (set \(LiveInput.variable)=\(LiveInput.phrase), in a VM only)"
+        case .disabled: return "live input is off: it needs a virtual machine and \(LiveInput.variable)=\(LiveInput.phrase)"
         case .couldNotCreate(let what): return "could not create the event for \(what)"
         }
     }

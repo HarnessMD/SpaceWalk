@@ -7,12 +7,13 @@ import JevCore
 /// never on a missing acknowledgement.
 public actor MacExecutor: Executing {
     public enum Mode: Sendable { case live, dryRun }
-    public var mode: Mode
+    /// `.dryRun` whenever `LiveInput` does not allow acting, whatever was asked for.
+    public nonisolated let mode: Mode
     private let log: RunLog?
     private let resolver: (any ElementResolving)?
 
-    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil) {
-        self.mode = mode; self.log = log; self.resolver = resolver
+    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil, liveAllowed: Bool = LiveInput.isAllowed()) {
+        self.mode = liveAllowed ? mode : .dryRun; self.log = log; self.resolver = resolver
     }
 
     public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {

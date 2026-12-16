@@ -73,13 +73,24 @@ struct TaggedEventTests {
     }
 
     @Test func theLiveSinkIsOffByDefault() async {
-        #expect(!LiveInput.isAllowed([:]))
-        #expect(!LiveInput.isAllowed([LiveInput.variable: "1"]))
-        #expect(LiveInput.isAllowed([LiveInput.variable: LiveInput.phrase]))
+        #expect(!LiveInput.isAllowed([:], inVM: true))
+        #expect(!LiveInput.isAllowed([LiveInput.variable: "1"], inVM: true))
+        #expect(LiveInput.isAllowed([LiveInput.variable: LiveInput.phrase], inVM: true))
+        #expect(!LiveInput.isAllowed([LiveInput.variable: LiveInput.phrase], inVM: false), "never on a person's own Mac, whatever .env says")
         let log = PostLog()
         let sink = CGEventSink(allowed: false, poster: { log.add($0, $1) })
         await #expect(throws: LiveInputError.disabled) { try await sink.post(.keyDown(.named(.tab), modifiers: [])) }
         #expect(log.all.isEmpty)
+    }
+
+    @Test func theExecutorIsADryRunUnlessLiveInputIsAllowed() async {
+        let executor = MacExecutor(mode: .live, liveAllowed: false)
+        #expect(executor.mode == .dryRun)
+        let step = Candidate(id: "c1", snapshotId: "s", action: .pressEscape, expectedPostcondition: "")
+        let seen = Observation(snapshotId: "s", takenAt: 0, app: AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1), focusedField: nil, elements: [], truncated: false, tookMs: 0)
+        #expect(await executor.execute(step, observation: seen).result.detail == "dry run: not executed")
+        #expect(MacExecutor(mode: .live, liveAllowed: true).mode == .live)
+        #expect(MacExecutor(mode: .dryRun, liveAllowed: true).mode == .dryRun)
     }
 
     @Test func theSinkRoutesKeysToTheAppAndMouseToTheSystem() async throws {

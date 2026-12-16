@@ -17,6 +17,7 @@ enum AXCommand {
         }
         if args.flag("focused") {
             // The focused element's text attributes: what a type action can read, select, and set.
+            if args.string("caret") != nil || args.string("select-keys") != nil || args.string("select") != nil { try LiveInput.require() }
             let front = Apps.frontmost()
             print("app: \(front.name)")
             for line in AXDump.focusedText(pid: front.pid) { print(line) }

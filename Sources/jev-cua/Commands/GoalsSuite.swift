@@ -14,6 +14,7 @@ enum GoalsSuite {
 
     static func run(_ args: Args) async throws {
         guard let path = args.positional.first else { throw UsageError("usage: jev-cua goals <suite.json> [--runs N] [--only <text>]") }
+        try LiveInput.require()   // the suite resets apps between runs and checks what really happened
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let suite = try JSONDecoder().decode(Suite.self, from: Data(contentsOf: cwd.appending(path: path)))
         let runs = args.int("runs", default: 1)

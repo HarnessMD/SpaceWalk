@@ -17,8 +17,9 @@ enum Say {
         let decider: any JevDeciding = args.flag("no-cache") ? live : JevCache(path: JevCache.livePath(cwd), live: live)
         let perception = MacPerception(log: log)
         let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception)
+        if executor.mode == .dryRun { FileHandle.standardError.write(Data("dry run: steps are shown, nothing is done\n".utf8)) }
         let stepping = args.flag("step")
-        let gate = StepGate(enabled: stepping, dryRun: args.flag("dry-run"), inner: executor)
+        let gate = StepGate(enabled: stepping, dryRun: executor.mode == .dryRun, inner: executor)
 
         var cfg = CommandSession.Config()
         cfg.installedApps = InstalledApps.names()
