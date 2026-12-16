@@ -13,6 +13,22 @@ final class RecordingReplanner: Replanning {
     var continues: Int { continued.withLock { $0 } }
 }
 
+/// A loop that decides slowly: the user types in Notes while it thinks, then it hands over its step.
+final class DecidingLoop: Replanning {
+    let runner = Mutex<ActionRunner?>(nil)
+    let result = Mutex<ExecutionOutcome?>(nil)
+    func replan(_ instruction: String) async {
+        guard let r = runner.withLock({ $0 }) else { return }
+        let mark = await r.mark
+        await r.observe(InputObservation(.keyDown, key: .character("x"), targetPid: 1))
+        let bold = Candidate(id: "c1", snapshotId: "s1", action: .clickElement(elementId: "e02"), targetElementId: "e02",
+                             expectedPostcondition: "Bold pressed", label: "Bold")
+        let out = await GatedExecutor(runner: r).execute(bold, observation: PanelHostTests.notes, riskHigh: false, since: mark)
+        result.withLock { $0 = out }
+    }
+    func continueTask() async {}
+}
+
 @MainActor
 struct PanelHostTests {
     static let bold = Element(id: "e02", role: "button", text: "Bold", where: "top", editable: false, secure: false,
@@ -184,5 +200,26 @@ struct PanelHostTests {
         host.handle(.taskScope(app: "Notes", visibility: .unknown))
         #expect(host.windowVisibility == .covered(app: "Notes"))
         #expect(!host.windowVisibility.allowsOutline)
+    }
+
+    /// Issue #57: input while the loop decides is a takeover; the step it decided is refused and
+    /// the panel shows the takeover, not the refusal.
+    @Test func inputWhileTheLoopDecidesRefusesTheDecidedStep() async {
+        let sink = RecordingEventSink()
+        let loop = DecidingLoop()
+        let host = PanelHost(replanner: loop) { events in
+            ActionRunner(sink: sink, perception: StillScreen(Self.notes), onEvent: events, sleep: { _ in })
+        }
+        loop.runner.withLock { $0 = host.runner }
+        host.submit("make it bold")
+        await host.pending?.value
+        await host.sync()
+        let out = loop.result.withLock { $0 }
+        #expect(out?.result.status == .failed)
+        #expect(out?.result.detail == ActionRunner.isPaused)
+        #expect(await sink.events.isEmpty)
+        #expect(host.runState == .paused)
+        #expect(host.takenOver == ActionRunner.pausedByYou)
+        #expect(host.notice == nil)
     }
 }

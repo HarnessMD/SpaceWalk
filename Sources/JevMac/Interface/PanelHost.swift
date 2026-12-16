@@ -85,7 +85,9 @@ public final class PanelHost: PanelCommands {
             await runner.resume()
             reason = nil; notice = nil; interrupted = false
             await sync()
+            await runner.taskStarted()
             await replanner.continueTask()
+            await runner.taskEnded()
         }
     }
 
@@ -98,7 +100,9 @@ public final class PanelHost: PanelCommands {
             await runner.beginTask()
             reason = nil; step = nil; done = 0; notice = nil; interrupted = false
             await sync()
+            await runner.taskStarted()
             await replanner.replan(text)
+            await runner.taskEnded()
         }
     }
 
