@@ -63,8 +63,7 @@ public enum MouseButton: String, Codable, Sendable { case left, right }
 /// real event (JevMac, CGEvent, tagged as ours) or records it (tests). Nothing in JevCore posts.
 public enum InputEvent: Codable, Sendable, Equatable {
     /// A click that never touches the user's pointer: the sink presses the element through
-    /// accessibility, else posts the click to the app's process. It throws
-    /// `EventSinkError.backgroundUnavailable` when it can do neither.
+    /// accessibility (AXPress). It throws `EventSinkError.backgroundUnavailable` when it can't.
     case press(elementId: String, at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
     /// `on` names the element the click is meant for, so the live sink can check what is
@@ -85,6 +84,13 @@ public enum InputEvent: Codable, Sendable, Equatable {
 /// recording sink. A sink must never be handed an event the gate has not passed.
 public protocol EventSink: Sendable {
     func post(_ event: InputEvent) async throws
+    /// Checks, before anything is posted, that a click at `point` would land on `elementId`.
+    /// Throws `EventSinkError.wrongElement` if not. The live sink hit-tests; others accept.
+    func check(_ point: ScreenPoint, isOn elementId: String) async throws
+}
+
+extension EventSink {
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {}
 }
 
 public enum EventSinkError: Error, Equatable {

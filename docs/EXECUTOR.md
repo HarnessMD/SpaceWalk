@@ -7,7 +7,8 @@ Code: `Sources/JevCore/Actuation/` (gate, runner, events), `Sources/JevMac/Actua
 2. If the gate says confirm, ask through `Confirmer`, with one answer per request id and a 30 s deadline.
 3. After a Yes, observe and judge again. A new reason refuses the step.
 4. The interruption check comes after the safety decision (Freefall B2).
-5. Act in the background first (AXPress, then a click posted to the app). The real pointer is used only in Drive mode, after a borrowing notice of at least 1 s.
+5. Act in the background first, with accessibility actions only (AXPress). A posted click would go to whatever window is on top at that point.
+6. The real pointer is used only in Drive mode, after a borrowing notice of at least 1 s. Just before the first event, the click point is hit-tested. If the element there isn't the target (another app's window covers it), the step is refused and nothing is posted.
 
 ## Takeover (god, 2026-12-16, adopting Pam's rule)
 - **Drive mode, while the pointer is borrowed:** any user input cancels.

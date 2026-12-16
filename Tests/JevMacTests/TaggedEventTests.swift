@@ -147,21 +147,16 @@ struct TaggedEventTests {
         #expect(log.all.isEmpty, "AXPress worked, so nothing was posted")
     }
 
-    @Test func elseItPostsATaggedClickToTheAppNotThePointer() async throws {
+    @Test func withoutAccessibilityABackgroundClickIsNeverPosted() async {
+        // Kevin: background mode uses accessibility actions only. A click posted to the app
+        // would land on whatever window is on top at that point.
         let log = PostLog()
         let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in false }, hitTester: { _, _ in .target },
                                poster: { log.add($0, $1) })
-        try await sink.post(.press(elementId: "e02", at: Self.p))
-        #expect(log.all.count == 2)
-        #expect(log.all.allSatisfy { $0.1 == 9 && SpaceWalkEvent.isOurs($0.0) && $0.0.location == CGPoint(x: 140, y: 110) })
-        #expect(log.all.map { $0.0.type } == [.leftMouseDown, .leftMouseUp])
-    }
-
-    @Test func withNeitherTheRunnerHearsItNeedsThePointer() async {
-        let sink = CGEventSink(targetPid: { nil }, allowed: true, presser: { _ in false }, poster: { _, _ in })
-        await #expect(throws: EventSinkError.backgroundUnavailable("no app process for e02")) {
+        await #expect(throws: EventSinkError.backgroundUnavailable("accessibility could not press the target")) {
             try await sink.post(.press(elementId: "e02", at: Self.p))
         }
+        #expect(log.all.isEmpty)
     }
 
     // MARK: Kevin's #6 review, item 4: what is under the point is checked before posting
@@ -172,14 +167,14 @@ struct TaggedEventTests {
 
     @Test func aClickThatWouldLandOnSomethingElseIsNeverPosted() async {
         let log = PostLog()
-        await #expect(throws: EventSinkError.wrongElement("the point lands on \"Delete\", not e02")) {
-            try await Self.sink(.elsewhere(label: "Delete"), log).post(.press(elementId: "e02", at: Self.p))
+        await #expect(throws: EventSinkError.wrongElement("the point lands on \"Delete\", not the target")) {
+            try await Self.sink(.elsewhere(label: "Delete"), log).post(.mouseDown(.left, at: Self.p, on: "e02"))
         }
         await #expect(throws: EventSinkError.self) {
             try await Self.sink(.elsewhere(label: "Overlay"), log).post(.mouseDown(.left, at: Self.p, on: "e02"))
         }
         await #expect(throws: EventSinkError.self) {
-            try await Self.sink(.unknown, log).post(.press(elementId: "e02", at: Self.p))
+            try await Self.sink(.unknown, log).check(Self.p, isOn: "e02")
         }
         await #expect(throws: EventSinkError.self) {
             try await Self.sink(.target, log).post(.mouseDown(.left, at: Self.p))
@@ -191,13 +186,13 @@ struct TaggedEventTests {
         let log = PostLog()
         // A mail row's centre falls on its Delete button: the row was judged, the button was not.
         await #expect(throws: EventSinkError.self) {
-            try await Self.sink(.inside(label: "Delete", targetLabel: "Lunch on Friday"), log).post(.press(elementId: "e04", at: Self.p))
+            try await Self.sink(.inside(label: "Delete", targetLabel: "Lunch on Friday"), log).post(.mouseDown(.left, at: Self.p, on: "e04"))
         }
         #expect(log.all.isEmpty)
         // The Send button's own text label is the same control the person approved.
         try await Self.sink(.inside(label: "Send", targetLabel: "Send"), log).post(.mouseDown(.left, at: Self.p, on: "e05"))
-        try await Self.sink(.inside(label: "Lunch on Friday", targetLabel: "Inbox row"), log).post(.press(elementId: "e04", at: Self.p))
-        #expect(log.all.count == 3)
+        try await Self.sink(.inside(label: "Lunch on Friday", targetLabel: "Inbox row"), log).post(.mouseDown(.left, at: Self.p, on: "e04"))
+        #expect(log.all.count == 2)
     }
 
     @Test func pressThroughAccessibilityNeedsNoHitTest() async throws {
@@ -208,7 +203,7 @@ struct TaggedEventTests {
         #expect(log.all.isEmpty)
     }
 
-    @Test func theRunnerRefusesAndDoesNotFallBackToThePointer() async {
+    @Test func aTargetCoveredByAnotherAppsWindowIsRefusedAndNothingIsPosted() async {
         let log = PostLog()
         let sink = Self.sink(.elsewhere(label: "Delete"), log)
         let row = Element(id: "e04", role: "row", text: "Lunch on Friday", where: "center", editable: false, secure: false,
@@ -218,7 +213,8 @@ struct TaggedEventTests {
         let runner = ActionRunner(sink: sink, perception: StillScreen(screen), allowPointer: true, sleep: { _ in })
         await runner.enqueue([.init(.click(elementId: "e04"))])
         let results = await runner.run()
-        #expect(results.map(\.1) == [.failed("refused: the point lands on \"Delete\", not e04")])
-        #expect(log.all.isEmpty)
+        // AXPress fails and Drive borrows the pointer, but another window now covers the row.
+        #expect(results.map(\.1) == [.failed("refused: the point lands on \"Delete\", not the target")])
+        #expect(log.all.isEmpty, "not even the pointer move")
     }
 }

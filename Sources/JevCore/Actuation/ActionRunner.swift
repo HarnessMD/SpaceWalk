@@ -601,6 +601,14 @@ public actor ActionRunner {
             guard epoch == started else { return .outcome(.cancelled(cutBefore)) }
         }
 
+        // The real pointer must land on the target: another app's window may cover it now.
+        // Checked after the wait and before the first event, so nothing at all is posted.
+        for case .mouseDown(_, let p, let id?) in plan.groups.joined() {
+            do { try await sink.check(p, isOn: id) } catch EventSinkError.wrongElement(let why) {
+                return .outcome(.failed("refused: \(why)"))
+            } catch { return .outcome(.failed("could not check the click point: \(error)")) }
+        }
+
         // 3. The events, a whole group at a time, checking for a takeover before each group.
         var posted = 0
         for group in plan.groups {

@@ -85,7 +85,7 @@ public enum CGEventFactory {
         let made: CGEvent?
         switch event {
         case .press:
-            // Not one event: the sink presses through accessibility or posts `pidClick`.
+            // Not an event: the sink presses through accessibility (AXPress).
             throw LiveInputError.couldNotCreate("a background press")
         case .mouseMove(let p):
             made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
@@ -112,15 +112,6 @@ public enum CGEventFactory {
         guard let ev = made else { throw LiveInputError.couldNotCreate("\(event)") }
         SpaceWalkEvent.tag(ev)
         return ev
-    }
-
-    /// A left click for posting straight to an app's process: the pointer does not move.
-    public static func pidClick(at p: ScreenPoint) throws -> [CGEvent] {
-        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: cg(p), mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: cg(p), mouseButton: .left)
-        else { throw LiveInputError.couldNotCreate("a background click") }
-        for e in [down, up] { e.setIntegerValueField(.mouseEventClickState, value: 1); SpaceWalkEvent.tag(e) }
-        return [down, up]
     }
 
     /// A text event needs a matching key up carrying the same string.
@@ -158,9 +149,9 @@ public enum CGEventFactory {
     }
 }
 
-/// The live sink: posts tagged CGEvents. A `press` (background click) goes through
-/// accessibility first, then as a click posted to the app's process; neither moves the pointer.
-/// Keys and text also go to the app's process. Only the Drive-mode fallback (mouse move, down,
+/// The live sink: posts tagged CGEvents. A `press` (background click) is an accessibility
+/// action only (AXPress): a posted click would go to whatever window is on top at the point.
+/// Keys and text go to the app's process. Only the Drive-mode fallback (mouse move, down,
 /// up) and scrolls use the HID event tap. Refuses everything unless `LiveInput.isAllowed()`.
 public struct CGEventSink: EventSink {
     public typealias Poster = @Sendable (CGEvent, pid_t?) -> Void
@@ -186,6 +177,11 @@ public struct CGEventSink: EventSink {
     /// Kevin's #6 review, item 4: the gate judged the target's label, but a click lands on
     /// whatever is at the point (a row's centre on its Delete button, an overlay). Checked just
     /// before posting. AXPress needs no check: it acts on the element itself.
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {
+        guard allowed else { throw LiveInputError.disabled }
+        try checkPoint(point, isOn: elementId)
+    }
+
     func checkPoint(_ p: ScreenPoint, isOn id: String?) throws {
         guard let id else { throw EventSinkError.wrongElement("a click with no target is never posted") }
         switch hitTester(p, id) {
@@ -195,12 +191,12 @@ public struct CGEventSink: EventSink {
             let judged = Set(LockedListGate.labelCategories(targetLabel).map(\.category))
             let found = LockedListGate.labelCategories(label).map(\.category)
             if let extra = found.first(where: { !judged.contains($0) }) {
-                throw EventSinkError.wrongElement("the point lands on \"\(label)\" inside \(id), a \(extra.rawValue) control nobody judged")
+                throw EventSinkError.wrongElement("the point lands on \"\(label)\" inside the target, a \(extra.rawValue) control nobody judged")
             }
         case .elsewhere(let label):
-            throw EventSinkError.wrongElement("the point lands on \"\(label)\", not \(id)")
+            throw EventSinkError.wrongElement("the point lands on \"\(label)\", not the target")
         case .unknown:
-            throw EventSinkError.wrongElement("can't tell what is under the point for \(id)")
+            throw EventSinkError.wrongElement("can't tell what is under the click point")
         }
     }
 
@@ -219,13 +215,11 @@ public struct CGEventSink: EventSink {
 
     public func post(_ event: InputEvent) async throws {
         guard allowed else { throw LiveInputError.disabled }
-        if case .press(let id, let p) = event {
+        if case .press(let id, _) = event {
+            // Background mode uses accessibility actions only (Kevin, #16/#22): a posted click
+            // goes to whatever window is on top at that point, which may be another app's.
             if presser(id) { return }
-            guard let pid = targetPid() else { throw EventSinkError.backgroundUnavailable("no app process for \(id)") }
-            try checkPoint(p, isOn: id)
-            for e in try CGEventFactory.pidClick(at: p) { poster(e, pid) }
-            try? await Task.sleep(for: .milliseconds(15))
-            return
+            throw EventSinkError.backgroundUnavailable("accessibility could not press the target")
         }
         let ev = try CGEventFactory.make(event)
         switch event {
