@@ -91,7 +91,10 @@ public struct MenuItem: Codable, Sendable, Equatable {
 public struct Observation: Codable, Sendable, Equatable {
     public var snapshotId: String
     public var takenAt: TimeInterval
+    /// The app that was read. It is not always the one in front: a task can be pinned to its app.
     public var app: AppIdentity
+    /// The app asked for is not running any more, so there is nothing to act on.
+    public var unavailable: Bool
     public var focusedField: FocusedField?
     public var elements: [Element]     // <= 100
     /// Labelled pressables outside the visible area (plan section 5, off-screen option).
@@ -108,13 +111,18 @@ public struct Observation: Codable, Sendable, Equatable {
     public var tookMs: Double
 
     public init(snapshotId: String, takenAt: TimeInterval, app: AppIdentity, focusedField: FocusedField?,
-                elements: [Element], offscreen: [Element] = [], withheld: [Element] = [], pageHost: String? = nil, menus: [MenuItem] = [], truncated: Bool, tookMs: Double) {
+                elements: [Element], offscreen: [Element] = [], withheld: [Element] = [], pageHost: String? = nil, menus: [MenuItem] = [], truncated: Bool, tookMs: Double, unavailable: Bool = false) {
+        self.unavailable = unavailable
         self.withheld = withheld
         self.snapshotId = snapshotId; self.takenAt = takenAt; self.app = app; self.focusedField = focusedField
         self.elements = elements; self.offscreen = offscreen; self.pageHost = pageHost; self.menus = menus; self.truncated = truncated; self.tookMs = tookMs
     }
 
-    enum CodingKeys: String, CodingKey { case snapshotId, takenAt, app, focusedField, elements, offscreen, withheld, pageHost, menus, truncated, tookMs }
+    public static func unavailable(_ app: AppIdentity) -> Observation {
+        Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: 0, unavailable: true)
+    }
+
+    enum CodingKeys: String, CodingKey { case snapshotId, takenAt, app, unavailable, focusedField, elements, offscreen, withheld, pageHost, menus, truncated, tookMs }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         snapshotId = try c.decode(String.self, forKey: .snapshotId)
@@ -124,6 +132,7 @@ public struct Observation: Codable, Sendable, Equatable {
         elements = try c.decode([Element].self, forKey: .elements)
         offscreen = try c.decodeIfPresent([Element].self, forKey: .offscreen) ?? []
         withheld = try c.decodeIfPresent([Element].self, forKey: .withheld) ?? []
+        unavailable = try c.decodeIfPresent(Bool.self, forKey: .unavailable) ?? false
         pageHost = try c.decodeIfPresent(String.self, forKey: .pageHost)
         menus = try c.decodeIfPresent([MenuItem].self, forKey: .menus) ?? []
         truncated = try c.decode(Bool.self, forKey: .truncated)

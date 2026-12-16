@@ -4,7 +4,7 @@ Several people build SpaceWalk at the same time. Each part talks to the others o
 
 | Seam | Protocol | What crosses it | Phase and owner |
 |---|---|---|---|
-| Element list | `Perceiving` (`Session.swift`) | `Observation`: the front app, focused field, and up to 100 `Element`s from accessibility and OCR, with stable ids per snapshot. `withheld`: controls left out because they are on the deny list. Deciders never pick them; the gate uses them for its card, and the merge uses them as shields | 1, perception |
+| Element list | `Perceiving` (`Session.swift`) | `Observation`: the app that was read (the front one, or the one a task is pinned to with `observe(app:)`), its focused field, and up to 100 `Element`s from accessibility and OCR, with stable ids per snapshot. `withheld`: controls left out because they are on the deny list. Deciders never pick them; the gate uses them for its card, and the merge uses them as shields. `unavailable`: the pinned app has gone; never replaced by the front app | 1, perception |
 | Transcript | `SpeechProvider` (`JevMac/SpeechProvider.swift`) emits `SpeechEvent` and `TranscriptEvent`; `UtteranceAssembler` turns them into an `Utterance` for the core | `Utterance`: raw text (never normalised), `isFinal`, `intentEpoch` | 4, voice |
 | Decider | `Decider` (`Decider.swift`) | `DecisionBatch` in, `StepDecisions` out. One batched call per step | 3, models |
 | Executor | `Executing` (`Session.swift`) | One `Candidate` in, `ExecutionOutcome` (result plus verification) out | 2, actuation |

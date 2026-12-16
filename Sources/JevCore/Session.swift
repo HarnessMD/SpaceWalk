@@ -10,7 +10,20 @@ import Foundation
 public protocol Perceiving: Sendable {
     /// Current observation. Implementations cache for `Config.snapshotTtlMs` and invalidate after actions.
     func observe() async -> Observation
+    /// The same for one app, whichever is in front: a task keeps to the app it was decided in while the
+    /// user works in another. nil means the app in front. When the app has gone the observation is
+    /// empty and `unavailable`; it is never of another app.
+    func observe(app pinned: AppIdentity?) async -> Observation
     func invalidate() async
+}
+
+extension Perceiving {
+    /// For perception that only knows the app in front.
+    public func observe(app pinned: AppIdentity?) async -> Observation {
+        let front = await observe()
+        guard let pinned, front.app.pid != pinned.pid || front.app.bundleId != pinned.bundleId else { return front }
+        return .unavailable(pinned)
+    }
 }
 
 public struct ExecutionOutcome: Sendable, Equatable {

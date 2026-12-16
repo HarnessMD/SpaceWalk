@@ -14,7 +14,21 @@ public protocol ElementResolving: Sendable {
     func resolve(elementId: String, snapshotId: String) async -> ElementRef?
 }
 
-/// Frontmost app, focused field, and the AX walk (Phase 4), cached for `snapshotTtlMs` and
+/// Which app is in front, and which is running under a pid. Tests put their own apps here.
+public struct AppLookup: Sendable {
+    public var frontmost: @Sendable () -> AppIdentity
+    public var running: @Sendable (pid_t) -> AppIdentity?
+
+    public init(frontmost: @escaping @Sendable () -> AppIdentity, running: @escaping @Sendable (pid_t) -> AppIdentity?) {
+        self.frontmost = frontmost; self.running = running
+    }
+
+    public static let live = AppLookup(frontmost: { Apps.frontmost() }, running: { pid in
+        NSRunningApplication(processIdentifier: pid).flatMap { $0.isTerminated ? nil : AppIdentity(name: $0.localizedName ?? "?", bundleId: $0.bundleIdentifier ?? "", pid: pid) }
+    })
+}
+
+/// The front or pinned app, its focused field, and the AX walk (Phase 4), cached for `snapshotTtlMs` and
 /// invalidated after every action or on app activation / focus change. `warm()` refreshes in the
 /// background after an invalidation so a decision reads a snapshot that is already fresh.
 public actor MacPerception: Perceiving, ElementResolving {
@@ -27,6 +41,10 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var warming: Task<Void, Never>?
     private var screen: ScreenReader?
     private let blackout: Blackout
+    private let apps: AppLookup
+    /// The app last asked for. The background refresh reads the same one, so a click in another app
+    /// does not take away the references a pinned step still needs.
+    private var pinned: AppIdentity?
     /// How long reading the pixels took; nil when they were not read.
     public private(set) var lastTextMs: Double?
     public private(set) var lastWalk: (nodes: Int, elements: Int, offscreen: Int, collapsed: Int, truncated: Bool, tookMs: Double)?
@@ -36,14 +54,18 @@ public actor MacPerception: Perceiving, ElementResolving {
     /// - Parameter screen: adds text read from the screen to the element list. Off by default: the
     ///   decision loop sends elements to a hosted model, so recognised text stays out of it until the
     ///   local decider is in place.
-    public init(log: RunLog? = nil, walkElements: Bool = true, blackout: Blackout = Blackout(), screen: ScreenReader? = nil) {
+    public init(log: RunLog? = nil, walkElements: Bool = true, blackout: Blackout = Blackout(), screen: ScreenReader? = nil, apps: AppLookup = .live) {
+        self.apps = apps
         self.screen = screen
         self.blackout = screen?.blackout ?? blackout
         self.log = log
         self.walk = walkElements && AXIsProcessTrusted()
     }
 
-    public func observe() async -> Observation {
+    public func observe() async -> Observation { await observe(app: nil) }
+
+    public func observe(app pinned: AppIdentity?) async -> Observation {
+        if pinned != self.pinned { self.pinned = pinned; cached = nil }
         if let c = cached, (Mono.now() - c.takenAt) * 1000 < Double(Config.snapshotTtlMs) { return c }
         return snapshot()
     }
@@ -51,7 +73,14 @@ public actor MacPerception: Perceiving, ElementResolving {
     private func snapshot() -> Observation {
         let t0 = Mono.now()
         AX.callCount = 0
-        let app = Apps.frontmost()
+        let front = apps.frontmost()
+        // A pid can be used again by another app, so the bundle must match too.
+        if let pinned, apps.running(pinned.pid)?.bundleId != pinned.bundleId {
+            let obs = Observation.unavailable(pinned)
+            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil
+            return obs
+        }
+        let app = pinned ?? front
         // The window that is checked is the window that is walked, even if the focus moves in between.
         let window = app.pid > 0 ? AX.focusedWindow(AX.app(app.pid)) : nil
         let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
@@ -69,7 +98,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             let r = window.map { AXWalker.walk(pid: app.pid, window: $0) } ?? AXWalker.Result()
             elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; truncated = r.truncated; newRefs = r.refs
-            if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")") {
+            if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")", inFront: app.pid == front.pid) {
                 elements = merged.elements; withheld = merged.withheld; newRefs = merged.refs; lastTextMs = merged.ocrMs
             }
             lastWalk = (r.nodes, r.elements.count, r.offscreen.count, r.collapsed, r.truncated, r.tookMs)
@@ -102,7 +131,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         warming = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))   // let the UI settle after the event
             guard !Task.isCancelled, let self else { return }
-            _ = await self.observe()
+            _ = await self.observe(app: self.pinned)
         }
     }
 
