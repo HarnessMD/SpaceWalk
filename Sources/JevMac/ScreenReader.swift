@@ -39,11 +39,14 @@ public struct ScreenReader: Sendable {
 
     /// The walk's elements merged with the text on screen, under ids that last from one snapshot to the
     /// next, and the live references under those same ids. Recognised text has no reference.
-    mutating func merge(_ walk: AXWalker.Result, window: String) -> (elements: [Element], withheld: [Element], refs: [String: AXUIElement], ocrMs: Double?) {
+    ///
+    /// - Parameter inFront: whether the window's app is in front. If not, the picture may show another
+    ///   app's window in its place, so the list comes from accessibility alone.
+    mutating func merge(_ walk: AXWalker.Result, window: String, inFront: Bool) -> (elements: [Element], withheld: [Element], refs: [String: AXUIElement], ocrMs: Double?) {
         // Over budget: let the frames go and work from accessibility alone.
         let over = MemoryBudget.footprint() > MemoryBudget.processBytes
         if over { capture.ring.removeAll() }
-        let frame = over ? nil : capture.ring.latest
+        let frame = over || !inFront ? nil : capture.ring.latest
         let display = frame?.display ?? AXWalker.displayFrame()
         let t0 = Mono.now()
         var lines: [TextLine]?

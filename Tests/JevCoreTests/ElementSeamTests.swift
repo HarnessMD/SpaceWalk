@@ -28,4 +28,13 @@ struct ElementSeamTests {
     @Test(arguments: ["Send", "Resend", "Send Later", "Undelete", "Payment", "Wallet & Apple Pay"]) func denyTermsMatchInsideWords(label: String) {
         #expect(Config.isDenied(text: label))
     }
+
+    @Test func perceptionThatOnlyKnowsTheFrontAppNeverPassesItOffAsThePinnedOne() async {
+        let mail = AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 2), notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 3)
+        let p = FakePerception(app: mail)
+        #expect(await p.observe(app: nil).app == mail)
+        #expect(await !p.observe(app: mail).unavailable)
+        let o = await p.observe(app: notes)
+        #expect(o.unavailable && o.app == notes && o.elements.isEmpty)
+    }
 }
