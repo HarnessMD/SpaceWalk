@@ -67,7 +67,9 @@ public enum InputEvent: Codable, Sendable, Equatable {
     /// `EventSinkError.backgroundUnavailable` when it can do neither.
     case press(elementId: String, at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
-    case mouseDown(MouseButton, at: ScreenPoint)
+    /// `on` names the element the click is meant for, so the live sink can check what is
+    /// under the point just before it posts.
+    case mouseDown(MouseButton, at: ScreenPoint, on: String? = nil)
     case mouseUp(MouseButton, at: ScreenPoint)
     /// A key press, down and up, with the modifiers in force carried as event flags. The agent
     /// never posts a bare modifier-down event, so a cancelled queue can never leave a key stuck.
@@ -88,6 +90,9 @@ public protocol EventSink: Sendable {
 public enum EventSinkError: Error, Equatable {
     /// A background click (`press`) is not possible here; only the real pointer could do it.
     case backgroundUnavailable(String)
+    /// The element under the click point is not the judged target (or holds a locked control
+    /// the target did not). Never retried with the pointer: it would land on the same thing.
+    case wrongElement(String)
 }
 
 /// A sink that keeps every event in order. For tests, and for dry runs.

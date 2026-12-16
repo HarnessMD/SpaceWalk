@@ -112,6 +112,10 @@ struct TaggedEventTests {
         // A second display to the right of a 1440 pt main display.
         #expect(AgentCursorOverlay.local(ScreenPoint(x: 1500, y: 50), displayOrigin: ScreenPoint(x: 1440, y: 0)) == CGPoint(x: 60, y: 50))
         #expect(AgentCursorOverlay.local(ScreenPoint(x: 100, y: 50), displayOrigin: ScreenPoint(x: 0, y: 0)) == CGPoint(x: 100, y: 50))
+        // Darrell's measured Clear x: 24 pt square centred on it, in AppKit's bottom-left space.
+        let r = AgentCursorOverlay.clearPanelFrame(CGRect(x: 100, y: 40, width: 16, height: 16),
+                                                   displayOrigin: ScreenPoint(x: 1440, y: 0), primaryHeight: 900)
+        #expect(r == CGRect(x: 1440 + 108 - 12, y: 900 - 48 - 12, width: 24, height: 24))
     }
 
     // MARK: background clicks (Pam, SWL-21): the user's pointer is never touched
@@ -125,7 +129,8 @@ struct TaggedEventTests {
 
     @Test func elseItPostsATaggedClickToTheAppNotThePointer() async throws {
         let log = PostLog()
-        let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in false }, poster: { log.add($0, $1) })
+        let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in false }, hitTester: { _, _ in .target },
+                               poster: { log.add($0, $1) })
         try await sink.post(.press(elementId: "e02", at: Self.p))
         #expect(log.all.count == 2)
         #expect(log.all.allSatisfy { $0.1 == 9 && SpaceWalkEvent.isOurs($0.0) && $0.0.location == CGPoint(x: 140, y: 110) })
@@ -137,5 +142,63 @@ struct TaggedEventTests {
         await #expect(throws: EventSinkError.backgroundUnavailable("no app process for e02")) {
             try await sink.post(.press(elementId: "e02", at: Self.p))
         }
+    }
+
+    // MARK: Kevin's #6 review, item 4: what is under the point is checked before posting
+
+    static func sink(_ check: HitCheck, _ log: PostLog) -> CGEventSink {
+        CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in false }, hitTester: { _, _ in check }, poster: { log.add($0, $1) })
+    }
+
+    @Test func aClickThatWouldLandOnSomethingElseIsNeverPosted() async {
+        let log = PostLog()
+        await #expect(throws: EventSinkError.wrongElement("the point lands on \"Delete\", not e02")) {
+            try await Self.sink(.elsewhere(label: "Delete"), log).post(.press(elementId: "e02", at: Self.p))
+        }
+        await #expect(throws: EventSinkError.self) {
+            try await Self.sink(.elsewhere(label: "Overlay"), log).post(.mouseDown(.left, at: Self.p, on: "e02"))
+        }
+        await #expect(throws: EventSinkError.self) {
+            try await Self.sink(.unknown, log).post(.press(elementId: "e02", at: Self.p))
+        }
+        await #expect(throws: EventSinkError.self) {
+            try await Self.sink(.target, log).post(.mouseDown(.left, at: Self.p))
+        }
+        #expect(log.all.isEmpty)
+    }
+
+    @Test func aLockedControlInsideTheTargetIsRefused() async throws {
+        let log = PostLog()
+        // A mail row's centre falls on its Delete button: the row was judged, the button was not.
+        await #expect(throws: EventSinkError.self) {
+            try await Self.sink(.inside(label: "Delete", targetLabel: "Lunch on Friday"), log).post(.press(elementId: "e04", at: Self.p))
+        }
+        #expect(log.all.isEmpty)
+        // The Send button's own text label is the same control the person approved.
+        try await Self.sink(.inside(label: "Send", targetLabel: "Send"), log).post(.mouseDown(.left, at: Self.p, on: "e05"))
+        try await Self.sink(.inside(label: "Lunch on Friday", targetLabel: "Inbox row"), log).post(.press(elementId: "e04", at: Self.p))
+        #expect(log.all.count == 3)
+    }
+
+    @Test func pressThroughAccessibilityNeedsNoHitTest() async throws {
+        let log = PostLog()
+        let sink = CGEventSink(targetPid: { 9 }, allowed: true, presser: { _ in true }, hitTester: { _, _ in .elsewhere(label: "x") },
+                               poster: { log.add($0, $1) })
+        try await sink.post(.press(elementId: "e02", at: Self.p))
+        #expect(log.all.isEmpty)
+    }
+
+    @Test func theRunnerRefusesAndDoesNotFallBackToThePointer() async {
+        let log = PostLog()
+        let sink = Self.sink(.elsewhere(label: "Delete"), log)
+        let row = Element(id: "e04", role: "row", text: "Lunch on Friday", where: "center", editable: false, secure: false,
+                          frame: Frame(x: 0, y: 0, width: 300, height: 20))
+        let screen = Observation(snapshotId: "s1", takenAt: 0, app: AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 9),
+                                 focusedField: nil, elements: [row], truncated: false, tookMs: 0)
+        let runner = ActionRunner(sink: sink, perception: StillScreen(screen), allowPointer: true, sleep: { _ in })
+        await runner.enqueue([.init(.click(elementId: "e04"))])
+        let results = await runner.run()
+        #expect(results.map(\.1) == [.failed("refused: the point lands on \"Delete\", not e04")])
+        #expect(log.all.isEmpty)
     }
 }

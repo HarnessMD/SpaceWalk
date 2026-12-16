@@ -52,7 +52,7 @@ public enum EventPlanner {
     ///     touches the user's pointer. True plans the real-pointer click, Drive mode's fallback.
     public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, usePointer: Bool = false) -> Plan? {
         func click(_ id: String, _ button: MouseButton, _ p: ScreenPoint) -> [[InputEvent]] {
-            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p), .mouseUp(button, at: p)]]
+            usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p, on: id), .mouseUp(button, at: p)]]
                        : [[.press(elementId: id, at: p)]]
         }
         switch action {
@@ -611,6 +611,9 @@ public actor ActionRunner {
             for event in group {
                 do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
                     return .needsPointer
+                } catch EventSinkError.wrongElement(let why) {
+                    note(.posted(action: label, events: posted))
+                    return .outcome(.failed("refused: \(why)"))
                 } catch {
                     note(.posted(action: label, events: posted))
                     note(.failed(action: label, detail: "could not send input: \(error)"))

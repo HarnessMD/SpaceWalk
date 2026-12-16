@@ -89,7 +89,7 @@ public enum CGEventFactory {
             throw LiveInputError.couldNotCreate("a background press")
         case .mouseMove(let p):
             made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
-        case .mouseDown(let b, let p), .mouseUp(let b, let p):
+        case .mouseDown(let b, let p, _), .mouseUp(let b, let p):
             let down = { if case .mouseDown = event { return true }; return false }()
             let type: CGEventType = b == .left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
             made = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: cg(p), mouseButton: b == .left ? .left : .right)
@@ -160,14 +160,41 @@ public struct CGEventSink: EventSink {
     /// Presses an element by id through accessibility (AXPress); true when it did. The app
     /// wires this to the perception layer's element references (jev-cua's `ElementResolving`).
     public typealias Presser = @Sendable (String) -> Bool
+    /// What is under a screen point, compared with the element id the click is meant for.
+    /// The app wires `AXHitTester`; the default knows nothing, so every positional click is refused.
+    public typealias HitTester = @Sendable (ScreenPoint, String) -> HitCheck
     private let targetPid: @Sendable () -> pid_t?
     private let poster: Poster
     private let presser: Presser
+    private let hitTester: HitTester
     private let allowed: Bool
 
     public init(targetPid: @escaping @Sendable () -> pid_t? = { nil }, allowed: Bool = LiveInput.isAllowed(),
-                presser: @escaping Presser = { _ in false }, poster: @escaping Poster = CGEventSink.systemPost) {
-        self.targetPid = targetPid; self.allowed = allowed; self.presser = presser; self.poster = poster
+                presser: @escaping Presser = { _ in false }, hitTester: @escaping HitTester = { _, _ in .unknown },
+                poster: @escaping Poster = CGEventSink.systemPost) {
+        self.targetPid = targetPid; self.allowed = allowed; self.presser = presser
+        self.hitTester = hitTester; self.poster = poster
+    }
+
+    /// Kevin's #6 review, item 4: the gate judged the target's label, but a click lands on
+    /// whatever is at the point (a row's centre on its Delete button, an overlay). Checked just
+    /// before posting. AXPress needs no check: it acts on the element itself.
+    func checkPoint(_ p: ScreenPoint, isOn id: String?) throws {
+        guard let id else { throw EventSinkError.wrongElement("a click with no target is never posted") }
+        switch hitTester(p, id) {
+        case .target:
+            return
+        case .inside(let label, let targetLabel):
+            let judged = Set(LockedListGate.labelCategories(targetLabel).map(\.category))
+            let found = LockedListGate.labelCategories(label).map(\.category)
+            if let extra = found.first(where: { !judged.contains($0) }) {
+                throw EventSinkError.wrongElement("the point lands on \"\(label)\" inside \(id), a \(extra.rawValue) control nobody judged")
+            }
+        case .elsewhere(let label):
+            throw EventSinkError.wrongElement("the point lands on \"\(label)\", not \(id)")
+        case .unknown:
+            throw EventSinkError.wrongElement("can't tell what is under the point for \(id)")
+        }
     }
 
     public static let systemPost: Poster = { ev, pid in
@@ -179,6 +206,7 @@ public struct CGEventSink: EventSink {
         if case .press(let id, let p) = event {
             if presser(id) { return }
             guard let pid = targetPid() else { throw EventSinkError.backgroundUnavailable("no app process for \(id)") }
+            try checkPoint(p, isOn: id)
             for e in try CGEventFactory.pidClick(at: p) { poster(e, pid) }
             try? await Task.sleep(for: .milliseconds(15))
             return
@@ -186,7 +214,10 @@ public struct CGEventSink: EventSink {
         let ev = try CGEventFactory.make(event)
         switch event {
         case .press: return
-        case .mouseMove, .mouseDown, .mouseUp, .scroll:
+        case .mouseDown(_, let p, let id):
+            try checkPoint(p, isOn: id)
+            poster(ev, nil)
+        case .mouseMove, .mouseUp, .scroll:
             poster(ev, nil)
         case .keyDown, .keyUp:
             poster(ev, targetPid())
@@ -197,5 +228,51 @@ public struct CGEventSink: EventSink {
         }
         // Give the target app a moment, as jev-cua's Keys does between events.
         try? await Task.sleep(for: .milliseconds(15))
+    }
+}
+
+/// What `CGEventSink` finds under a click point.
+public enum HitCheck: Sendable, Equatable {
+    /// The target element itself.
+    case target
+    /// A descendant of the target, with its own label and the target's.
+    case inside(label: String, targetLabel: String)
+    /// Some other element.
+    case elsewhere(label: String)
+    /// Nothing could be read, or the target id is not resolvable.
+    case unknown
+}
+
+/// The live hit test: `AXUIElementCopyElementAtPosition`, then up the parents to the target.
+/// `resolve` maps an element id to the perception layer's element reference.
+public enum AXHitTester {
+    public static func make(resolve: @escaping @Sendable (String) -> AXUIElement?) -> CGEventSink.HitTester {
+        { point, id in
+            guard let target = resolve(id) else { return .unknown }
+            var found: AXUIElement?
+            let system = AXUIElementCreateSystemWide()
+            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
+                  let hit = found else { return .unknown }
+            let label = Self.label(hit)
+            var node: AXUIElement? = hit
+            for depth in 0..<32 {
+                guard let n = node else { break }
+                if CFEqual(n, target) { return depth == 0 ? .target : .inside(label: label, targetLabel: Self.label(target)) }
+                node = Self.parent(n)
+            }
+            return .elsewhere(label: label)
+        }
+    }
+
+    static func label(_ el: AXUIElement) -> String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].lazy
+            .compactMap { AX.string(el, $0) }.first { !$0.isEmpty } ?? ""
+    }
+
+    static func parent(_ el: AXUIElement) -> AXUIElement? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &v) == .success, let v,
+              CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
     }
 }

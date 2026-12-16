@@ -682,7 +682,7 @@ struct ActionRunnerTests {
         let r = Self.runner(sink, events: events)
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.done])
-        #expect(await sink.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold), .mouseUp(.left, at: Self.bold)])
+        #expect(await sink.events == [.mouseMove(to: Self.bold), .mouseDown(.left, at: Self.bold, on: "e02"), .mouseUp(.left, at: Self.bold)])
         #expect(events.borrows.count == 2)
         #expect(events.borrows.first??.app == "Notes" && events.borrows.last! == nil)
     }
