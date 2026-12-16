@@ -23,14 +23,15 @@ public struct TypedPanel {
     ///   - lock: shared with the voice session when both run (#69): one acts at a time.
     ///   - sink: the event sink. Leave it nil in the app for the live sink, which refuses
     ///     everything without SPACEWALK_LIVE_INPUT=vm-only. Tests pass a recording sink.
+    ///   - log: gets each request, each decision and how the request ended, without the user's words.
     ///   - dryRun: show every step and send nothing. `sink` and `inner` are not used at all then.
     public init(perception base: any Perceiving & ElementResolving, decider: any Decider, inner: (any Executing)?,
                 confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false, lock: ActingLock? = nil,
-                sink: (any EventSink)? = nil, dryRun: Bool = false, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                sink: (any EventSink)? = nil, dryRun: Bool = false, log: RunLog? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         let live = LiveElements(base)
         // The session is made before the host, and calls in off the main actor.
         let link = HostLink()
-        let session = TypedSession(perception: live, decider: decider, dryRun: dryRun) { event in
+        let session = TypedSession(perception: live, decider: decider, dryRun: dryRun, log: log) { event in
             onEvent(event)
             Task { @MainActor in link.host?.handle(event) }
         }

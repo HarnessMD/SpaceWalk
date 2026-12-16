@@ -81,7 +81,7 @@ enum Run {
         return url
     }
 
-    private static func resolveModelsDirectory(_ args: Args) -> URL {
+    static func resolveModelsDirectory(_ args: Args) -> URL {
         if let cliPath = args.string("models-dir"), !cliPath.isEmpty {
             return normalizeModelsRoot(cliPath)
         }
@@ -273,7 +273,8 @@ enum Run {
                 startup: startupHost,
                 settings: settingsHost,
                 onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) },
-                dryRun: dryRun
+                dryRun: dryRun,
+                log: log
             )
         }
         typedRef.value = typed
@@ -388,6 +389,7 @@ final class Stopper: @unchecked Sendable {
             return noErr
         }, 2, &specs, selfPtr, &eventHandlerRef)
         let conflicted = rebind(to: shortcut, handlerStatus: installed)
+        watchForInactive()
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -530,7 +532,22 @@ final class Stopper: @unchecked Sendable {
         }
         log.log("hotkey", ["source": .string(source), "hold": .string("down")])
         speaker.chime(.listening)
-        await loop.holdBegan()
+        // The key can still come up between the check above and here. Its `holdEnded` found nothing to end.
+        let held: @Sendable () -> Bool = { [hold] in hold.withLock { $0.activeHold } }
+        while await !loop.holdBegan(while: held) {
+            guard held() else {
+                log.log("hotkey", ["source": .string(source), "hold": .string("released_before_listening")])
+                return
+            }
+            if loop.microphoneFailed {
+                hold.withLock { $0.activeHold = false }
+                log.log("hotkey", ["source": .string(source), "hold": .string("microphone_failed")])
+                await MainActor.run { startupHost?.postNotice("SpaceWalk couldn't turn on the microphone. Check that one is connected, then try again.") }
+                return
+            }
+            // Pressed again while the last hold is still taking its final words: listen as soon as it has closed.
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     func keyUp(source: String) async {
@@ -550,13 +567,41 @@ final class Stopper: @unchecked Sendable {
     /// A release both paths missed (a key-up swallowed by another app's event tap) would leave
     /// the mic open: the timer checks that a held key is still down.
     private func pollHeldKey(_ keyCode: UInt32) {
+        // Without Input Monitoring the key can't be read, but its modifiers can: once they were seen down,
+        // all of them up means the hand is off the shortcut.
+        let wanted = hotKey.flags.intersection([.control, .option, .shift, .command])
+        let modifiers = NSEvent.modifierFlags.intersection(wanted)
         let released = hold.withLock { h -> Bool in
-            guard h.activeHold, h.pollUsable, Mono.now() - h.since > 0.3 else { return false }
-            if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) { h.misses = 0; return false }
+            guard h.activeHold, Mono.now() - h.since > 0.3 else { modifiersSeen = false; return false }
+            if !wanted.isEmpty, modifiers == wanted { modifiersSeen = true }
+            let down = h.pollUsable ? CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) : !(modifiersSeen && modifiers.isEmpty)
+            if down { h.misses = 0; return false }
             h.misses += 1
             return h.misses >= 2
         }
         if released { Task { await keyUp(source: "poll") } }
+    }
+    /// Only the poll's timer (main thread) uses it.
+    private nonisolated(unsafe) var modifiersSeen = false
+
+    /// The screen locked, the Mac is going to sleep or another user took over: nobody is holding the key.
+    /// The words are dropped, not sent.
+    private func wentInactive() async {
+        hold.withLock { $0.physicalDown = false; $0.activeHold = false }
+        guard !loop.isPaused else { return }
+        log.log("hotkey", ["hold": .string("closed_inactive")])
+        await loop.setPaused(true)
+    }
+
+    @MainActor
+    private func watchForInactive() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in Task { await self?.wentInactive() } }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { await self?.wentInactive() }
+        }
     }
 
     func panic() async {

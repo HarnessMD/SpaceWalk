@@ -47,6 +47,7 @@ enum Entry {
                 case "speech-probe": try await SpeechProbe.run(args)
                 case "lab": try await Lab.run(args)
                 case "say": try await Say.run(args)
+                case "ask": try await Ask.run(args)
                 case "goal": try await Goal.run(args)
                 case "goals": try await GoalsSuite.run(args)
                 case "sessions": try await SessionsSuite.run(args)

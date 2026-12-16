@@ -49,6 +49,8 @@ enum Usage {
                                       measure a recognizer's partial cadence with real audio;
                                       P = transcriber | transcriber-fast | dictation | sfspeech
       say "<command>" [--step] [--dry-run] [--redact] [--no-cache]
+      ask "<request>" [--models-dir D] one request down the agent panel's path with the local model, always a dry
+                                      run; prints the plan, and fails if the model was never asked
       goal "<goal>" [--dry-run] [--max-steps N] [--no-escalation] [--no-intake] [--redact] [--no-cache]
                                       goal mode: observe → decide → act → verify loop with Jev's gates; the planner and
                                       writer escalate to ANTHROPIC_API_KEY's model behind a budget (Phase 6)

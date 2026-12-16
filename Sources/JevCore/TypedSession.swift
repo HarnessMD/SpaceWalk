@@ -11,6 +11,7 @@ public actor TypedSession: Replanning {
     private let customInstructions: String
     private let limits: TypedLoop.Limits
     private let dryRun: Bool
+    private let log: RunLog?
     private let onEvent: @Sendable (SessionEvent) -> Void
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
@@ -19,11 +20,13 @@ public actor TypedSession: Replanning {
     /// - Parameters:
     ///   - dryRun: only how the request is told: it ends with the steps it showed. It stops nothing from being
     ///     sent by itself. The runner must have `DryRunSink` and `DryRunExecutor`, as `TypedPanel(dryRun:)` gives it.
+    ///   - log: gets each request, each decision and how the request ended. Never the user's words.
     ///   - onEvent: gets `.executed` for every step and a `.notice` when a request ends without
     ///     being done. The runner sends its own events.
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), dryRun: Bool = false,
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), dryRun: Bool = false, log: RunLog? = nil,
                 onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.dryRun = dryRun; self.onEvent = onEvent
+        self.log = log
+        self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
@@ -45,8 +48,14 @@ public actor TypedSession: Replanning {
         loop.withLock { $0 = made }
     }
 
-    public func replan(_ instruction: String) async { await begin { await $0.start(instruction) } }
-    public func continueTask() async { await begin { await $0.resume() } }
+    public func replan(_ instruction: String) async {
+        log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun)])
+        await begin { await $0.start(instruction) }
+    }
+    public func continueTask() async {
+        log?.log("request", ["resumed": .bool(true), "dry_run": .bool(dryRun)])
+        await begin { await $0.resume() }
+    }
 
     /// One request at a time: the one before is told to stop, and its step in flight ends first.
     private func begin(_ work: @escaping @Sendable (TypedLoop) async -> TypedLoop.End) async {
@@ -56,14 +65,26 @@ public actor TypedSession: Replanning {
         await loop.stop()
         await current?.value
         guard mine == requests else { return }
-        let task = Task { [onEvent] in
-            if let sentence = Self.sentence(for: await work(loop)) { onEvent(.notice(sentence)) }
+        let task = Task { [onEvent, log] in
+            let end = await work(loop)
+            log?.log("request_end", ["end": .string(Self.token(for: end))])
+            if let sentence = Self.sentence(for: end) { onEvent(.notice(sentence)) }
         }
         current = task
         await task.value
     }
 
     static let dryRunShowMs = 900
+
+    /// The end's name for the log, without the sentence or the steps: those can quote the screen.
+    static func token(for end: TypedLoop.End) -> String {
+        switch end {
+        case .shown(let steps): "shown \(steps.count)"
+        case .failed: "failed"
+        case .unreadable: "unreadable"
+        default: "\(end)"
+        }
+    }
 
     /// What the panel says about a request that did not get done. Nil when there is nothing to add: it is
     /// done, the failed step has said why, or the user stopped it.
@@ -78,6 +99,47 @@ public actor TypedSession: Replanning {
         case .unreadable(let app): "I can't read \(app) right now, so I stopped."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
+        }
+    }
+}
+
+/// Writes what a decision was and how long it took. Without it a typed request left no trace, so a log
+/// could not tell "never asked" from "asked and refused".
+struct LoggedDecider: Decider {
+    let inner: any Decider
+    let log: RunLog
+    var name: String { inner.name }
+    var capabilities: DeciderCapabilities { inner.capabilities }
+
+    func decide(_ batch: DecisionBatch) async throws -> StepDecisions {
+        let began = Mono.now()
+        func note(_ outcome: String, _ more: [String: JSONValue] = [:]) {
+            log.recordDecision("typed_" + outcome)
+            log.log("typed_decision", more.merging([
+                "outcome": .string(outcome), "ms": .number((Mono.now() - began) * 1000),
+                "candidates": .number(Double(batch.candidates.count)), "elements": .number(Double(batch.observation.elements.count)),
+            ]) { a, _ in a })
+        }
+        do {
+            let answer = try await inner.decide(batch)
+            let outcome = switch answer.action {
+            case .candidate: "candidate"
+            case .done: "done"
+            case .wait: "wait"
+            case .askVision: "ask_vision"
+            }
+            note(outcome, ["backend": .string(answer.backend), "for_me": .bool(answer.forMe.value), "task_done": .bool(answer.taskDone.value), "p": .number(answer.actionP)])
+            return answer
+        } catch {
+            let why = switch error as? DeciderError {
+            case .unavailable: "unavailable"
+            case .timedOut(let ms): "timed out after \(ms) ms"
+            case .malformed: "malformed"
+            case .cancelled: "cancelled"
+            case nil: String(describing: type(of: error))
+            }
+            note("error", ["error": .string(why)])
+            throw error
         }
     }
 }
