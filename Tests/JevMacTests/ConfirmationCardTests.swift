@@ -40,6 +40,14 @@ import Testing
         #expect(request.decline == "Don’t send")
     }
 
+    @Test func unknownAppOmitsLocation() {
+        for app in ["", "?", "  ", " ? "] {
+            let core = ConfirmationRequest(category: .send, reason: "Cannot undo", preview: "Hi",
+                origin: .userWords(text: "Say Hi", span: 1..<2), issuedAt: start, app: app, actionKind: .type)
+            #expect(core.cardWording.question == "Send this?")
+        }
+    }
+
     @Test func usesTheRunnerTimeoutIncludingFractionalSeconds() {
         var timing = ActionRunner.Timing()
         timing.confirmTimeoutMs = 1250
@@ -93,7 +101,7 @@ import Testing
         let core = ConfirmationRequest(category: .highRisk, reason: "Untrusted source",
             preview: "https://example.org", origin: .screen(app: "Notes"), issuedAt: start, app: "Safari", actionKind: .openLink)
         let request = ConfirmationCardModel(request: core, commands: commands)
-        #expect(request.question == "Open this link in Safari?")
+        #expect(request.question == "Open this link?")
         #expect(request.id == core.id)
         #expect(request.preview == core.preview)
         #expect(request.reason == core.reason)
