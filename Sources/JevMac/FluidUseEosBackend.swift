@@ -135,10 +135,17 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         try await manager.warmSmallest()
     }
 
+    /// Returns the Core ML function bucket names that have been warmed on this backend.
+    public func warmedBuckets() async -> [String] {
+        guard let manager else { return [] }
+        return await manager.warmedFunctions()
+    }
+
     /// Inspects token counts and the planned Core ML bucket(s) for a state + question batch without running inference.
     public func inspectPlan(
         state: JSONValue,
-        questions: [Decision2BatchQuestion]
+        questions: [Decision2BatchQuestion],
+        warmedOnly: Bool = false
     ) async throws -> (prefixTokens: Int, suffixTokens: Int, optionSlots: Int, buckets: [String]) {
         if manager == nil {
             try await loadIfInstalled()
@@ -150,7 +157,8 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         let d2Questions: [(id: String, question: Decision2Question)] = questions.map {
             (id: $0.id, question: Self.toDecision2Question($0.spec))
         }
-        return try manager.planSummary(state: orderedState, questions: d2Questions)
+        let allowed: Set<String>? = warmedOnly ? Set(await manager.warmedFunctions()) : nil
+        return try manager.planSummary(state: orderedState, questions: d2Questions, allowedNames: allowed)
     }
 
     public func answer(state: JSONValue, questions: [Decision2BatchQuestion]) async throws -> Decision2BatchResult {
@@ -170,7 +178,10 @@ public actor FluidUseDecision2Backend: Decision2Serving {
 
         let result: Decision2Result
         do {
-            result = try await manager.answer(state: orderedState, questions: d2Questions)
+            // Never load an unwarmed Core ML bucket on demand (avoids multi-minute E5RT shader
+            // specialization and multi-GB cache growth on 8 GB Apple Silicon). Fails immediately if
+            // the request does not fit in a warmed bucket.
+            result = try await manager.answer(state: orderedState, questions: d2Questions, warmedOnly: true)
         } catch is CancellationError {
             throw DeciderError.cancelled
         } catch {

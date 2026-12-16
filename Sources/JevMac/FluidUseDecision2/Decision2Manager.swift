@@ -45,15 +45,27 @@ public final class Decision2Manager: Sendable {
 
     actor FunctionCache {
         private var models: [String: MLModel] = [:]
+        private var warmed: Set<String> = []
 
-        func model(_ name: String, at url: URL, units: MLComputeUnits) async throws -> MLModel {
+        func model(_ name: String, at url: URL, units: MLComputeUnits, allowLoad: Bool) async throws -> MLModel {
             if let model = models[name] { return model }
+            guard allowLoad else {
+                throw Decision2Error.invalidAsset("refusing to load unwarmed Core ML function \(name)")
+            }
             let configuration = MLModelConfiguration()
             configuration.computeUnits = units
             configuration.functionName = name
             let model = try await MLModel.load(contentsOf: url, configuration: configuration)
             models[name] = model
             return model
+        }
+
+        func markWarmed(_ name: String) {
+            warmed.insert(name)
+        }
+
+        func warmedNames() -> Set<String> {
+            warmed
         }
     }
 
@@ -142,7 +154,10 @@ public final class Decision2Manager: Sendable {
     /// first: switching functions costs a re-setup on the next call, so the small, common ones are left hot.
     public func warm() async throws {
         let row = Row(ids: [padID, padID, padID], candidates: [1], query: 2)
-        for function in functions.reversed() { _ = try await run([row], on: function) }
+        for function in functions.reversed() {
+            _ = try await run([row], on: function, allowLoad: true)
+            await cache.markWarmed(function.name)
+        }
     }
 
     /// Warms only the smallest function bucket (e.g. `S128_C256_N32`), keeping 8 GB Apple Silicon memory
@@ -150,13 +165,22 @@ public final class Decision2Manager: Sendable {
     public func warmSmallest() async throws {
         guard let smallest = functions.first else { return }
         let row = Row(ids: [padID, padID, padID], candidates: [1], query: 2)
-        _ = try await run([row], on: smallest)
+        _ = try await run([row], on: smallest, allowLoad: true)
+        await cache.markWarmed(smallest.name)
+    }
+
+    /// Returns the names of Core ML functions that have been loaded and warmed.
+    public func warmedFunctions() async -> [String] {
+        let names = await cache.warmedNames()
+        return functions.map(\.name).filter { names.contains($0) }
     }
 
     /// Inspects the exact token counts and planned Core ML function bucket(s) without running inference.
+    /// When `allowedNames` is provided, only functions in that set may be planned.
     public func planSummary(
         state: OrderedJSON,
-        questions: [(id: String, question: Decision2Question)]
+        questions: [(id: String, question: Decision2Question)],
+        allowedNames: Set<String>? = nil
     ) throws -> (prefixTokens: Int, suffixTokens: Int, optionSlots: Int, buckets: [String]) {
         try Self.validate(questions)
         guard !questions.isEmpty else { return (0, 0, 0, []) }
@@ -164,20 +188,23 @@ public final class Decision2Manager: Sendable {
         let p = Self.prefixLength(rows)
         let suffix = rows.reduce(0) { $0 + $1.ids.count - p }
         let options = rows.reduce(0) { $0 + $1.candidates.count }
-        let calls = try plan(rows)
+        let calls = try plan(rows, allowedNames: allowedNames)
         return (p, suffix, options, calls.map { $0.0.name })
     }
 
-    public func answer(state: OrderedJSON, questions: [(id: String, question: Decision2Question)]) async throws
-        -> Decision2Result
-    {
+    public func answer(
+        state: OrderedJSON,
+        questions: [(id: String, question: Decision2Question)],
+        warmedOnly: Bool = false
+    ) async throws -> Decision2Result {
         try Self.validate(questions)
         guard !questions.isEmpty else { return Decision2Result(answers: [], inputTokens: 0, calls: 0) }
         let rows = try questions.map { try encode(state: state, question: $0.question) }
         var logits = [[Double]](repeating: [], count: rows.count)
-        let calls = try plan(rows)
+        let allowedNames: Set<String>? = warmedOnly ? await cache.warmedNames() : nil
+        let calls = try plan(rows, allowedNames: allowedNames)
         for (function, group) in calls {
-            let out = try await run(group.map { rows[$0] }, on: function)
+            let out = try await run(group.map { rows[$0] }, on: function, allowLoad: !warmedOnly)
             for (slot, index) in group.enumerated() { logits[index] = out[slot] }
         }
         let answers = zip(questions, logits).map { item, values -> Decision2Answer in
@@ -257,9 +284,20 @@ public final class Decision2Manager: Sendable {
     }
 
     /// One call in the smallest function that fits, or greedy in-order chunks on the cheapest function.
-    func plan(_ rows: [Row]) throws -> [(Function, [Int])] {
+    /// When `allowedNames` is non-nil, only functions in that set are considered; if no allowed function
+    /// fits, throws immediately without loading an unwarmed Core ML bucket.
+    func plan(_ rows: [Row], allowedNames: Set<String>? = nil) throws -> [(Function, [Int])] {
+        let pool: [Function]
+        if let allowedNames {
+            pool = functions.filter { allowedNames.contains($0.name) }
+            guard !pool.isEmpty else {
+                throw Decision2Error.invalidAsset("no Core ML function bucket has been warmed yet; call warmSmallest() or warm() first")
+            }
+        } else {
+            pool = functions
+        }
         var best: (Double, [(Function, [Int])])?
-        candidates: for function in functions {
+        candidates: for function in pool {
             var groups: [[Int]] = []
             var group: [Int] = []
             for index in rows.indices {
@@ -276,17 +314,23 @@ public final class Decision2Manager: Sendable {
             if best == nil || cost < best!.0 { best = (cost, groups.map { (function, $0) }) }
         }
         guard let best else {
-            throw Decision2Error.tooLong("a question exceeds the largest function \(functions.last?.name ?? "")")
+            let p = Self.prefixLength(rows)
+            let suffix = rows.reduce(0) { $0 + $1.ids.count - p }
+            let options = rows.reduce(0) { $0 + $1.candidates.count }
+            let names = pool.map(\.name).joined(separator: ",")
+            throw Decision2Error.tooLong(
+                "request (S=\(p), C=\(suffix), N=\(options)) exceeds allowed function(s) [\(names)]"
+            )
         }
         return best.1
     }
 
     // MARK: Inputs and prediction
 
-    func run(_ rows: [Row], on function: Function) async throws -> [[Double]] {
+    func run(_ rows: [Row], on function: Function, allowLoad: Bool = true) async throws -> [[Double]] {
         let model: MLModel
         do {
-            model = try await cache.model(function.name, at: compiled, units: computeUnits)
+            model = try await cache.model(function.name, at: compiled, units: computeUnits, allowLoad: allowLoad)
         } catch {
             throw Decision2Error.invalidAsset("function \(function.name): \(error.localizedDescription)")
         }

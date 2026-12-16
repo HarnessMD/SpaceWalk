@@ -155,6 +155,11 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
     public var calibrationTemperature: Double
     /// Maximum untrusted screen elements serialized into the compact Call B state (keeps `S <= 128` for `S128_C256_N32`).
     public var maxElementsInState: Int
+    /// Maximum candidates sent in the final Call B `action` question (keeps `C <= 256` and `N <= 32` for `S128_C256_N32`).
+    /// Batches with more candidates are screened in compact elimination rounds first.
+    public var maxCandidatesPerCall: Int
+    /// Candidates per elimination chunk (`chunkSize` candidates + `"__none__"` option, sized strictly for `S128_C256_N32`).
+    public var tournamentChunkSize: Int
 
     /// Fail-closed capture mode resolution:
     /// - `.pushToTalk` -> `.pushToTalk`
@@ -183,7 +188,9 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
         spanShortOverrideFloor: Double = 0.85,
         spanConfidenceFloor: Double = 0.50,
         calibrationTemperature: Double = 1.0,
-        maxElementsInState: Int = 8
+        maxElementsInState: Int = 6,
+        maxCandidatesPerCall: Int = 6,
+        tournamentChunkSize: Int = 6
     ) {
         self.backendName = backendName
         self.captureMode = captureMode
@@ -197,6 +204,35 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
         self.spanConfidenceFloor = min(max(spanConfidenceFloor, 0.0), 1.0)
         self.calibrationTemperature = max(0.05, calibrationTemperature)
         self.maxElementsInState = max(1, maxElementsInState)
+        self.maxCandidatesPerCall = max(2, maxCandidatesPerCall)
+        self.tournamentChunkSize = max(2, tournamentChunkSize)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case backendName, captureMode, experimentalAlwaysListeningEnabled, timeoutMs
+        case actionConfidenceFloor, forMeThreshold, requestCompleteThreshold, taskDoneThreshold
+        case spanShortOverrideFloor, spanConfidenceFloor, calibrationTemperature
+        case maxElementsInState, maxCandidatesPerCall, tournamentChunkSize
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            backendName: try c.decodeIfPresent(String.self, forKey: .backendName) ?? "eos-0.8b",
+            captureMode: try c.decodeIfPresent(VoiceCaptureMode.self, forKey: .captureMode) ?? .pushToTalk,
+            experimentalAlwaysListeningEnabled: try c.decodeIfPresent(Bool.self, forKey: .experimentalAlwaysListeningEnabled) ?? false,
+            timeoutMs: try c.decodeIfPresent(Int.self, forKey: .timeoutMs) ?? 2_000,
+            actionConfidenceFloor: try c.decodeIfPresent(Double.self, forKey: .actionConfidenceFloor) ?? 0.35,
+            forMeThreshold: try c.decodeIfPresent(Double.self, forKey: .forMeThreshold) ?? 0.25,
+            requestCompleteThreshold: try c.decodeIfPresent(Double.self, forKey: .requestCompleteThreshold) ?? 0.45,
+            taskDoneThreshold: try c.decodeIfPresent(Double.self, forKey: .taskDoneThreshold) ?? 0.75,
+            spanShortOverrideFloor: try c.decodeIfPresent(Double.self, forKey: .spanShortOverrideFloor) ?? 0.85,
+            spanConfidenceFloor: try c.decodeIfPresent(Double.self, forKey: .spanConfidenceFloor) ?? 0.50,
+            calibrationTemperature: try c.decodeIfPresent(Double.self, forKey: .calibrationTemperature) ?? 1.0,
+            maxElementsInState: try c.decodeIfPresent(Int.self, forKey: .maxElementsInState) ?? 6,
+            maxCandidatesPerCall: try c.decodeIfPresent(Int.self, forKey: .maxCandidatesPerCall) ?? 6,
+            tournamentChunkSize: try c.decodeIfPresent(Int.self, forKey: .tournamentChunkSize) ?? 6
+        )
     }
 }
 
@@ -233,7 +269,16 @@ public final class EosDecider: Decider, Sendable {
         try Task.checkCancellation()
         let startedAt = now()
 
-        return try await withTimeout(ms: config.timeoutMs) {
+        let estimatedRounds = Self.estimatedObservationRounds(
+            candidateCount: batch.candidates.count,
+            maxPerCall: config.maxCandidatesPerCall,
+            chunkSize: config.tournamentChunkSize
+        )
+        let effectiveTimeoutMs = estimatedRounds > 1
+            ? max(config.timeoutMs, estimatedRounds * 1_500)
+            : config.timeoutMs
+
+        return try await withTimeout(ms: effectiveTimeoutMs) {
             try Task.checkCancellation()
 
             // Fail closed: if `.alwaysListening` was requested without explicit experimental opt-in,
@@ -340,14 +385,19 @@ public final class EosDecider: Decider, Sendable {
                 }
             }
 
-            // Call B: Compact observation batch sized for `S128_C256_N32` (1 Core ML call).
+            // When a real screen offers more candidates than fit in one `S128_C256_N32` call
+            // (e.g. `StepCandidates.cap == 40`), narrow them via compact `S128_C256_N32` tournament
+            // screening rounds first so we never spill into an unwarmed Core ML bucket.
+            let finalBatch = try await self.screenCandidatesInRounds(for: batch)
+
+            // Call B: Compact observation batch sized for `S128_C256_N32`.
             // Never includes `for_me` or `request_complete`.
-            let obsState = Self.buildObservationState(for: batch, maxElements: self.config.maxElementsInState)
-            let obsQuestions = Self.buildObservationQuestions(for: batch)
+            let obsState = Self.buildObservationState(for: finalBatch, maxElements: self.config.maxElementsInState)
+            let obsQuestions = Self.buildObservationQuestions(for: finalBatch)
             let obsResult = try await self.backend.answer(state: obsState, questions: obsQuestions)
             try Task.checkCancellation()
 
-            let (rawAction, rawActionP, selectedCandidate) = try self.decodeAction(from: obsResult, batch: batch)
+            let (rawAction, rawActionP, selectedCandidate) = try self.decodeAction(from: obsResult, batch: finalBatch)
             let risk = try self.decodeRisk(from: obsResult)
 
             // Partial-speech safety rule (`research/11` §4): while `!utterance.isFinal`, never execute
@@ -419,7 +469,7 @@ public final class EosDecider: Decider, Sendable {
             // Speculative next step: only populated when requested, speech is final, and risk < high.
             let preparedNext = self.decodePreparedNext(
                 from: obsResult,
-                batch: batch,
+                batch: finalBatch,
                 currentRisk: risk.level
             )
 
@@ -517,29 +567,29 @@ public final class EosDecider: Decider, Sendable {
             + batch.observation.elements.filter { !referencedIds.contains($0.id) }
 
         let compactUI: [JSONValue] = prioritized.prefix(maxElements).map { el in
-            let text = el.secure ? "[secure]" : truncate(el.text, maxChars: 40)
+            let text = el.secure ? "[secure]" : truncate(el.text, maxChars: 20)
             return .string("\(el.id) \(el.role) \(text)")
         }
 
         var root: [String: JSONValue] = [
-            "cmd": .string(batch.utterance.rawText),
-            "app": .string(batch.observation.app.name),
+            "cmd": .string(truncate(batch.utterance.rawText, maxChars: 100)),
+            "app": .string(truncate(batch.observation.app.name, maxChars: 24)),
             "ui": .array(compactUI),
         ]
         if !batch.utterance.isFinal {
             root["final"] = .bool(false)
         }
         if !batch.customInstructions.isEmpty {
-            root["note"] = .string(truncate(batch.customInstructions, maxChars: 64))
+            root["note"] = .string(truncate(batch.customInstructions, maxChars: 48))
         }
         if let host = batch.observation.pageHost, !host.isEmpty {
-            root["host"] = .string(host)
+            root["host"] = .string(truncate(host, maxChars: 32))
         }
         if let last = batch.lastResult {
-            root["last"] = .string("\(last.status.rawValue): \(truncate(last.detail, maxChars: 48))")
+            root["last"] = .string("\(last.status.rawValue): \(truncate(last.detail, maxChars: 32))")
         }
         if let ver = batch.lastVerification {
-            root["verify"] = .string("\(ver.outcome.rawValue): \(truncate(ver.observed, maxChars: 48))")
+            root["verify"] = .string("\(ver.outcome.rawValue): \(truncate(ver.observed, maxChars: 32))")
         }
         let hasTypingCandidate = batch.candidates.contains { cand in
             if case .typeText = cand.action { return true }
@@ -547,10 +597,138 @@ public final class EosDecider: Decider, Sendable {
         }
         if hasTypingCandidate && batch.spans.payload.count >= 2 {
             root["spans"] = .array(batch.spans.payload.prefix(2).enumerated().map { idx, span in
-                .string("\(idx): \(truncate(span.text, maxChars: 48))")
+                .string("\(idx): \(truncate(span.text, maxChars: 36))")
             })
         }
         return .object(root)
+    }
+
+    // MARK: - Multi-round tournament screening for real screens (> maxCandidatesPerCall)
+
+    static func estimatedObservationRounds(candidateCount: Int, maxPerCall: Int, chunkSize: Int) -> Int {
+        guard candidateCount > maxPerCall else { return 1 }
+        let safeChunk = max(2, chunkSize)
+        let chunks = (candidateCount + safeChunk - 1) / safeChunk
+        return chunks + 1
+    }
+
+    /// Minimal trusted+UI state for one elimination chunk (`<= chunkSize` candidates), sized well inside
+    /// `S <= 128` shared prefix tokens on `S128_C256_N32`.
+    public static func buildScreeningState(
+        for batch: DecisionBatch,
+        candidates: [Candidate],
+        maxElements: Int
+    ) -> JSONValue {
+        let referencedIds = Set(candidates.compactMap(\.targetElementId))
+        let referenced = batch.observation.elements.filter { referencedIds.contains($0.id) }
+        let compactUI: [JSONValue] = referenced.prefix(maxElements).map { el in
+            let text = el.secure ? "[secure]" : truncate(el.text, maxChars: 18)
+            return .string("\(el.id) \(el.role) \(text)")
+        }
+        var root: [String: JSONValue] = [
+            "cmd": .string(truncate(batch.utterance.rawText, maxChars: 100)),
+            "app": .string(truncate(batch.observation.app.name, maxChars: 24)),
+            "ui": .array(compactUI),
+        ]
+        if !batch.utterance.isFinal {
+            root["final"] = .bool(false)
+        }
+        return .object(root)
+    }
+
+    /// Single-question `action` batch for one elimination chunk (`<= chunkSize` candidates + `"__none__"`),
+    /// sized strictly within `C <= 256` and `N <= 32` for `S128_C256_N32`.
+    public static func buildScreeningQuestions(
+        for batch: DecisionBatch,
+        candidates: [Candidate]
+    ) -> [Decision2BatchQuestion] {
+        let elementsById = Dictionary(
+            batch.observation.elements.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var options = candidates.map { c in
+            Decision2ChoiceOption(key: c.id, description: describeCandidate(c, elementsById: elementsById))
+        }
+        options.append(Decision2ChoiceOption(key: noneOptionKey, description: "None"))
+        return [
+            Decision2BatchQuestion(
+                id: "action",
+                spec: .choice(instructions: "Action?", options: options)
+            ),
+        ]
+    }
+
+    private func screenCandidatesInRounds(for batch: DecisionBatch) async throws -> DecisionBatch {
+        let maxFinalists = max(2, config.maxCandidatesPerCall)
+        guard batch.candidates.count > maxFinalists else { return batch }
+
+        let chunkSize = max(2, config.tournamentChunkSize)
+        var pool = batch.candidates
+
+        while pool.count > maxFinalists {
+            var selectedWinners: [(Candidate, Double)] = []
+            var fallbackBest: [(Candidate, Double)] = []
+
+            var start = 0
+            while start < pool.count {
+                try Task.checkCancellation()
+                let end = min(pool.count, start + chunkSize)
+                let chunk = Array(pool[start..<end])
+                start = end
+
+                let chunkState = Self.buildScreeningState(
+                    for: batch,
+                    candidates: chunk,
+                    maxElements: min(config.maxElementsInState, chunkSize)
+                )
+                let chunkQuestions = Self.buildScreeningQuestions(for: batch, candidates: chunk)
+                let chunkResult = try await backend.answer(state: chunkState, questions: chunkQuestions)
+                try Task.checkCancellation()
+
+                let ans = try requireAnswer("action", in: chunkResult)
+                let calibrated = ConfidenceCalibrator.calibrateDistribution(
+                    ans.probabilities,
+                    temperature: config.calibrationTemperature
+                )
+
+                var bestInChunk: (Candidate, Double)?
+                for cand in chunk {
+                    let idx = ans.optionKeys.firstIndex(of: cand.id)
+                    let prob = idx.flatMap { $0 < calibrated.count ? calibrated[$0] : nil } ?? 0.0
+                    if bestInChunk == nil || prob > bestInChunk!.1 {
+                        bestInChunk = (cand, prob)
+                    }
+                }
+                if let bestInChunk {
+                    fallbackBest.append(bestInChunk)
+                }
+
+                if ans.selectedKey != Self.noneOptionKey,
+                   let picked = chunk.first(where: { $0.id == ans.selectedKey }) {
+                    let idx = ans.optionKeys.firstIndex(of: ans.selectedKey)
+                    let prob = idx.flatMap { $0 < calibrated.count ? calibrated[$0] : nil } ?? ans.topProbability
+                    selectedWinners.append((picked, prob))
+                }
+            }
+
+            if selectedWinners.isEmpty {
+                pool = Array(fallbackBest.sorted { $0.1 > $1.1 }.prefix(2).map(\.0))
+                break
+            }
+
+            let orderedWinners = selectedWinners.sorted { $0.1 > $1.1 }.map(\.0)
+            if orderedWinners.count < pool.count && orderedWinners.count > maxFinalists * 2 {
+                pool = orderedWinners
+            } else {
+                pool = Array(orderedWinners.prefix(maxFinalists))
+            }
+        }
+
+        // Preserve original candidate ordering among finalists for deterministic behavior.
+        let finalistIds = Set(pool.map(\.id))
+        var reduced = batch
+        reduced.candidates = batch.candidates.filter { finalistIds.contains($0.id) }
+        return reduced
     }
 
     /// Compact Call B question batch sized to fit `C <= 256` packed suffix tokens (`S128_C256_N32`).
