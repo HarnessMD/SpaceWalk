@@ -180,6 +180,8 @@ public actor ActionRunner {
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
     private var lastPoint: ScreenPoint?
+    /// False after a cursor state with no position, until one with a position.
+    private var cursorShown = true
     /// The last step left the cursor `.showing` a target (the Drive-off offer).
     private var showing = false
     /// The frame the showing mark points at: a click there by the user clears the mark.
@@ -219,7 +221,11 @@ public actor ActionRunner {
     }
 
     private func note(_ n: Note) { notes.append(n) }
-    private func cursor(_ s: AgentCursorState) { onEvent(.agentCursor(s)) }
+    private func cursor(_ s: AgentCursorState) {
+        // Whether the cursor is drawn now: a state with no position (a covered target) hides it.
+        if s.phase != .idle, s.phase != .hidden { cursorShown = s.position != nil }
+        onEvent(.agentCursor(s))
+    }
 
     // MARK: queue
 
@@ -271,7 +277,7 @@ public actor ActionRunner {
         }
         if let pin = pinnedApp, pin.pid != observation.app.pid {
             let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
-            takeOver(reason: notice)
+            takeOver(reason: notice, taskAppInFront: false)
             return .cancelled(notice)
         }
         targetApp = observation.app.pid
@@ -485,7 +491,7 @@ public actor ActionRunner {
     /// Panel sentences for cancels, pauses and answers (Pam; wireframe 04-stop-and-pause).
     public static let tookOverBefore = "You took over, so nothing was done."
     public static let tookOverDuring = "You took over partway through, so the step wasn't finished."
-    public static let pausedByYou = "Paused because you took over."
+    public static let pausedByYou = "You took over."
     public static let stoppedNotice = "Stopped."
     public static let isPaused = "SpaceWalk is paused, so nothing was done."
     public static let wasStopped = "SpaceWalk was stopped, so nothing was done."
@@ -626,16 +632,22 @@ public actor ActionRunner {
         }
         guard state == .running || !queue.isEmpty else { return }
         if o.kind == .appActivated, now() < ownActivationUntil { return }
-        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) { takeOver() }
+        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) {
+            takeOver(reason: nil, taskAppInFront: !(o.kind == .appActivated && o.targetPid != targetApp))
+        }
     }
 
     /// The user took over (see `InputObservation.cancels`): cancel every queued action and pause.
-    public func takeOver(reason: String? = nil) {
+    public func takeOver(reason: String? = nil) { takeOver(reason: reason, taskAppInFront: true) }
+
+    private func takeOver(reason: String?, taskAppInFront: Bool) {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
         state = .paused
         note(.tookOver(dropped: dropped))
-        cursor(AgentCursorState(.paused, at: lastPoint))
+        // The ring and its Clear square mark where SpaceWalk stopped. Over another app's window
+        // they would mark the wrong thing, so then they get no position (Pam).
+        cursor(AgentCursorState(.paused, at: taskAppInFront && cursorShown ? lastPoint : nil))
         // The struck-through steps in the panel show what was dropped (wireframe 04).
         onEvent(.cancelled(reason: reason ?? Self.pausedByYou))
     }

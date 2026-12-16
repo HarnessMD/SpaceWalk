@@ -598,6 +598,26 @@ struct ActionRunnerTests {
         }
     }
 
+    @Test func afterAnAppSwitchThePausedRingHasNoPosition() async {
+        // Pam: the ring must not sit over Mail at the spot where Notes had a button.
+        let events = EventLog()
+        let screens = ScreenSequence([Self.notesScreen, Self.mailScreen, Self.mailScreen])
+        let r = Self.runner(RecordingEventSink(), events: events, perception: screens)
+        await r.enqueue([.init(.click(elementId: "e02")), .init(.click(elementId: "e02"))])
+        _ = await r.run()
+        #expect(events.cursor.last(where: { $0.phase == .paused }) == AgentCursorState(.paused, at: nil))
+    }
+
+    @Test func aTakeoverInTheTaskAppKeepsTheRingWhereItStopped() async {
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        _ = await r.run()
+        await r.takeOver()
+        #expect(events.cursor.last == AgentCursorState(.paused, at: Self.bold))
+        #expect(events.all.contains(.cancelled(reason: "You took over.")))
+    }
+
     @Test func panelTextsAreFullSentencesForDonePausedAndStopped() async {
         let ex = GatedExecutor(runner: Self.runner(RecordingEventSink()))
         let bold = Candidate(id: "c8", snapshotId: "s1", action: .clickElement(elementId: "e02"), targetElementId: "e02", expectedPostcondition: "")
