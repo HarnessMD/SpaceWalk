@@ -193,6 +193,8 @@ public struct CGEventSink: EventSink {
             if let extra = found.first(where: { !judged.contains($0) }) {
                 throw EventSinkError.wrongElement("the point lands on \"\(label)\" inside the target, a \(extra.rawValue) control nobody judged")
             }
+        case .covered:
+            throw EventSinkError.covered
         case .elsewhere(let label):
             throw EventSinkError.wrongElement("the point lands on \"\(label)\", not the target")
         case .unknown:
@@ -249,6 +251,8 @@ public enum HitCheck: Sendable, Equatable {
     case inside(label: String, targetLabel: String)
     /// Some other element.
     case elsewhere(label: String)
+    /// An element of another app: its window is over the target's.
+    case covered
     /// Nothing could be read, or the target id is not resolvable.
     case unknown
 }
@@ -263,6 +267,10 @@ public enum AXHitTester {
             let system = AXUIElementCreateSystemWide()
             guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
                   let hit = found else { return .unknown }
+            // Another app's window over the point: the target app is behind it.
+            var hitPid: pid_t = 0, targetPid: pid_t = 0
+            if AXUIElementGetPid(hit, &hitPid) == .success, AXUIElementGetPid(target, &targetPid) == .success,
+               hitPid != targetPid { return .covered }
             let label = Self.label(hit)
             var node: AXUIElement? = hit
             for depth in 0..<32 {

@@ -604,6 +604,43 @@ struct ActionRunnerTests {
         #expect(events.cursor.last == AgentCursorState(.idle, at: Self.bold))
     }
 
+    // Kevin's #22 follow-up (Pam's review): the target app is behind another app's window.
+    @Test func aCoveredTargetWithDriveOnSendsNoFlightOnlyALabelNamingTheApp() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.covered(Self.el("e02", "Bold"), app: "Notes"))])
+        #expect(await sink.events.isEmpty, "nothing posted, not even the pointer move")
+        // The background attempt (AXPress) came first; after the hit test the cursor has no position.
+        #expect(events.cursor.last(where: { $0.phase != .idle }) == AgentCursorState(.acting, at: nil, label: "Click Bold in Notes"))
+        #expect(events.borrows.isEmpty, "the pointer is never borrowed")
+    }
+
+    @Test func aCoveredTargetWithDriveOffSaysSoAndShowsNothing() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused("I can't click Bold while Notes is behind another window. Bring Notes to the front, then ask again.")])
+        #expect(!events.cursor.contains { $0.phase == .showing })
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func aPointOnTheWrongElementIsRefusedInOneSentence() async {
+        let sink = RecordingEventSink()
+        await sink.setBackgroundPress(false)
+        await sink.setCheckError(.wrongElement("the point lands on \"Delete\", not the target"))
+        let r = Self.runner(sink, pointer: true)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.refused("The point lands on \"Delete\", not the target, so nothing was clicked.")])
+        #expect(await sink.events.isEmpty)
+    }
+
     @Test func cursorLabelsArePlainWordsNeverIdsOrTypedText() {
         let bold = Self.el("e02", "Bold")
         let search = FocusedField(role: "searchfield", label: "Search")

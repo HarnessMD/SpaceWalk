@@ -8,7 +8,7 @@ Code: `Sources/JevCore/Actuation/` (gate, runner, events), `Sources/JevMac/Actua
 3. After a Yes, observe and judge again. A new reason refuses the step.
 4. The interruption check comes after the safety decision (Freefall B2).
 5. Act in the background first, with accessibility actions only (AXPress). A posted click would go to whatever window is on top at that point.
-6. The real pointer is used only in Drive mode, after a borrowing notice of at least 1 s. Just before the first event, the click point is hit-tested. If the element there isn't the target (another app's window covers it), the step is refused and nothing is posted.
+6. The real pointer is used only in Drive mode, after a borrowing notice of at least 1 s. Just before the first event, the click point is hit-tested. The point is checked before the cursor flies and again just before the first event. If another app's window covers it, nothing is posted, the agent cursor gets no position (only a label naming the app, "Click Export in Notes"), and the refusal is "I can't click Export while Notes is behind another window. Bring Notes to the front, then ask again." With Drive off the same sentence replaces the "Look here" offer, and nothing is shown. Any other element under the point is refused in one sentence, "<why>, so nothing was clicked."
 
 ## Takeover (god, 2026-12-16, adopting Pam's rule)
 - **Drive mode, while the pointer is borrowed:** any user input cancels.

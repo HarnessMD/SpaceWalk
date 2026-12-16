@@ -182,6 +182,14 @@ struct TaggedEventTests {
         #expect(log.all.isEmpty)
     }
 
+    @Test func anotherAppsWindowOverThePointIsCovered() async {
+        let log = PostLog()
+        await #expect(throws: EventSinkError.covered) {
+            try await Self.sink(.covered, log).post(.mouseDown(.left, at: Self.p, on: "e02"))
+        }
+        #expect(log.all.isEmpty)
+    }
+
     @Test func aLockedControlInsideTheTargetIsRefused() async throws {
         let log = PostLog()
         // A mail row's centre falls on its Delete button: the row was judged, the button was not.
@@ -205,7 +213,7 @@ struct TaggedEventTests {
 
     @Test func aTargetCoveredByAnotherAppsWindowIsRefusedAndNothingIsPosted() async {
         let log = PostLog()
-        let sink = Self.sink(.elsewhere(label: "Delete"), log)
+        let sink = Self.sink(.covered, log)
         let row = Element(id: "e04", role: "row", text: "Lunch on Friday", where: "center", editable: false, secure: false,
                           frame: Frame(x: 0, y: 0, width: 300, height: 20))
         let screen = Observation(snapshotId: "s1", takenAt: 0, app: AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 9),
@@ -214,7 +222,7 @@ struct TaggedEventTests {
         await runner.enqueue([.init(.click(elementId: "e04"))])
         let results = await runner.run()
         // AXPress fails and Drive borrows the pointer, but another window now covers the row.
-        #expect(results.map(\.1) == [.failed("refused: the point lands on \"Delete\", not the target")])
+        #expect(results.map(\.1) == [.refused("I can't click Lunch on Friday while Mail is behind another window. Bring Mail to the front, then ask again.")])
         #expect(log.all.isEmpty, "not even the pointer move")
     }
 }

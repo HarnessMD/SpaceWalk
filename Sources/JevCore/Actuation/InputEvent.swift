@@ -99,6 +99,8 @@ public enum EventSinkError: Error, Equatable {
     /// The element under the click point is not the judged target (or holds a locked control
     /// the target did not). Never retried with the pointer: it would land on the same thing.
     case wrongElement(String)
+    /// Another app's window is over the click point: the target app is behind it.
+    case covered
 }
 
 /// A sink that keeps every event in order. For tests, and for dry runs.
@@ -107,6 +109,12 @@ public actor RecordingEventSink: EventSink {
     /// Whether `press` works. Tests turn it off to reach the real-pointer fallback.
     public private(set) var backgroundPress = true
     public func setBackgroundPress(_ on: Bool) { backgroundPress = on }
+    /// What `check` throws. Tests set it to stand in for the live hit test.
+    private var checkError: EventSinkError?
+    public func setCheckError(_ e: EventSinkError?) { checkError = e }
+    public func check(_ point: ScreenPoint, isOn elementId: String) async throws {
+        if let checkError { throw checkError }
+    }
     /// Runs before each event is stored. Tests use it to inject a takeover mid-action.
     private var beforePost: (@Sendable (InputEvent) async -> Void)?
     public init() {}
