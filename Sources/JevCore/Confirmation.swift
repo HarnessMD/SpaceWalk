@@ -33,10 +33,33 @@ public struct ConfirmationRequest: Sendable, Equatable, Identifiable {
     public let origin: Origin
     /// Monotonic seconds (`Mono.now()`). The deadline (30 s) is the runner's, not the view's.
     public let issuedAt: TimeInterval
+    /// The target app's name from the system (`AppIdentity.name`, as NSRunningApplication
+    /// reports it), never screen text.
+    public let app: String
+    /// What the step does, mapped by code from the action's type.
+    public let actionKind: ConfirmationActionKind
 
-    public init(id: UUID = UUID(), category: LockedCategory, reason: String, preview: String, origin: Origin, issuedAt: TimeInterval) {
+    public init(id: UUID = UUID(), category: LockedCategory, reason: String, preview: String, origin: Origin, issuedAt: TimeInterval,
+                app: String, actionKind: ConfirmationActionKind) {
         self.id = id; self.category = category; self.reason = reason; self.preview = preview
-        self.origin = origin; self.issuedAt = issuedAt
+        self.origin = origin; self.issuedAt = issuedAt; self.app = app; self.actionKind = actionKind
+    }
+}
+
+/// The verb on the confirmation card. Mapped from the action's type only: no strings from the
+/// model or the screen.
+public enum ConfirmationActionKind: String, Sendable, Equatable, CaseIterable {
+    case openLink, click, type, pressReturn, chooseMenuItem, other
+
+    public init(_ action: Action) {
+        switch action {
+        case .openSite, .webSearch: self = .openLink
+        case .clickElement: self = .click
+        case .typeText: self = .type
+        case .pressEnter: self = .pressReturn
+        case .menuItem: self = .chooseMenuItem
+        case .openApp, .newNote, .takePhoto, .pressEscape, .scroll, .goBack: self = .other
+        }
     }
 }
 
