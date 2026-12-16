@@ -280,8 +280,8 @@ enum Run {
         }
         typedRef.value = typed
         if let typed, dryRun, !args.flag("dry-run") {
-            ui.onSetLive = { on in
-                let why = await typed.setLive(on)
+            ui.onSetLive = { on, stillHere in
+                let why = await typed.setLive(on, stillHere: stillHere)
                 log.log("live_switch", ["on": .bool(on && why == nil)])
                 return why
             }
@@ -700,7 +700,9 @@ final class RunUI: NSObject {
     /// Set when the agent panel is there to show.
     var onShowPanel: (() -> Void)?
     /// Turns live actions on or off; returns why it could not. Nil when there is no switch to offer.
-    var onSetLive: ((Bool) async -> String?)?
+    /// The second argument says whether the person has been at the Mac since they confirmed.
+    var onSetLive: ((Bool, @escaping @MainActor () -> Bool) async -> String?)?
+    private var timesAway = 0
     /// Opens the "Decision model…" settings window (optionally pre-selecting a provider).
     var onShowDecisionSettings: ((DecisionChoice?) -> Void)?
     var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
@@ -968,14 +970,16 @@ final class RunUI: NSObject {
     }
     /// The screen locked, the Mac slept or the user switched. The sink refuses from this line on.
     func turnOffLive() {
+        timesAway += 1   // also stops a switch that is still turning on
         guard LiveInput.isSwitchedOn else { return }
         LiveInput.setSwitch(false)
         applyLive(false, notice: "Live actions turned off while you were away. To turn them on again, use the menu bar menu.")
     }
     private func applyLive(_ on: Bool, notice: String) {
         guard let onSetLive else { return }
+        let before = timesAway
         Task { [weak self] in
-            let why = await onSetLive(on)
+            let why = await onSetLive(on) { self?.timesAway == before }
             guard let self, !self.closed else { return }
             if let why {
                 let alert = NSAlert()
