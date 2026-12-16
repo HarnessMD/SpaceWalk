@@ -33,8 +33,14 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var display: SCDisplay?
     private var displayFrame = Frame(x: 0, y: 0, width: 0, height: 0)
     private var excluded: Set<UInt32> = []
+    private var excludedApps: Set<Int32> = []
+    private var watch = BlackoutWatch()
     private var validFrom: Double = 0
-    private var updating = false
+    private var updating = false, updateAgain = false
+    /// Refreshes still allowed to get a first frame after a drop: a still screen sends none by itself.
+    private var retries = 0
+    private var timer: DispatchSourceTimer?
+    private var launches: NSObjectProtocol?
     private var counts = Counts()
 
     /// `framesPerSecond` is held to 1...2. The system sends a frame only when the screen changes.
@@ -50,7 +56,6 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     public func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw CaptureError.noDisplay }
-        let hidden = blackout.hidden(in: content.windows.map { WindowInfo(id: $0.windowID, bundleId: $0.owningApplication?.bundleIdentifier, title: $0.title) })
         let config = SCStreamConfiguration()
         let size = MemoryBudget.frameSize(width: Double(display.width), height: Double(display.height))
         config.width = size.width
@@ -60,63 +65,110 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         config.queueDepth = 3
         config.showsCursor = false
         config.capturesAudio = false
-        let filter = SCContentFilter(display: display, excludingWindows: content.windows.filter { hidden.contains($0.windowID) })
-        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        let cover = Self.cover(content, display: display, blackout: blackout)
+        let stream = SCStream(filter: cover.filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         queue.sync {
             self.display = display
             let f = display.frame
             self.displayFrame = Frame(x: f.minX, y: f.minY, width: f.width, height: f.height)
-            self.excluded = hidden
+            self.excluded = cover.windows
+            self.excludedApps = cover.apps
             self.stream = stream
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: BlackoutWatch.interval, leeway: .milliseconds(20))
+            timer.setEventHandler { [weak self] in self?.sweep() }
+            timer.resume()
+            self.timer = timer
+            // A blackout app that starts later is left out before it shows anything, when it can be.
+            // The sweep catches it otherwise.
+            self.launches = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let self, self.blackout.covers(bundleId: app?.bundleIdentifier, title: nil) else { return }
+                self.queue.async { self.updateFilter() }
+            }
         }
-        try await stream.startCapture()
+        do { try await stream.startCapture() } catch { queue.sync { _ = end() }; throw error }
     }
 
     public func stop() async {
-        let stream = queue.sync { () -> SCStream? in defer { self.stream = nil }; return self.stream }
+        let stream = queue.sync { end() }
         try? await stream?.stopCapture()
         ring.removeAll()
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        queue.async { self.stream = nil }
-        ring.removeAll()
+        queue.async { if self.stream === stream { _ = self.end() }; self.ring.removeAll() }
+    }
+
+    /// On `queue`.
+    private func end() -> SCStream? {
+        timer?.cancel(); timer = nil
+        if let launches { NSWorkspace.shared.notificationCenter.removeObserver(launches) }
+        launches = nil
+        defer { stream = nil }
+        return stream
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sample.isValid, Self.isComplete(sample), let pixels = sample.imageBuffer else { return }
-        if case .drop(let exclude) = blackout.check(windows: Self.windowsOnScreen(), excluded: excluded) {
-            counts.dropped += 1
-            ring.removeAll()     // a window that turned private may be in the earlier frames too
-            leaveOut(exclude)
-            return
-        }
+        guard type == .screen, self.stream === stream, sample.isValid, Self.isComplete(sample), let pixels = sample.imageBuffer else { return }
+        sweep()
         // A frame taken under the old filter can arrive after the new one is in place.
-        guard !updating, sample.presentationTimeStamp.seconds >= validFrom else { counts.dropped += 1; return }
+        let takenAt = sample.presentationTimeStamp.seconds
+        guard !updating, takenAt >= validFrom, watch.allows(frameAt: takenAt) else { counts.dropped += 1; retries = 3; return }
         autoreleasepool {
             guard let image = Self.copy(pixels) else { return }
-            if ring.append(ScreenFrame(image: image, takenAt: Mono.now(), display: displayFrame)) { counts.kept += 1 }
+            if ring.append(ScreenFrame(image: image, takenAt: Mono.now(), display: displayFrame)) { counts.kept += 1; retries = 0 }
         }
     }
 
-    private func leaveOut(_ ids: Set<UInt32>) {
-        guard !updating, let display, let stream else { return }
+    /// Reads the window list. A blackout window the filter does not cover empties the ring (a window that
+    /// turned private may be in the earlier frames too) and gets the filter updated. On `queue`.
+    private func sweep() {
+        let now = Self.hostTime()
+        if case .drop = blackout.check(windows: Self.windowsOnScreen(), excluded: excluded, excludedApps: excludedApps) {
+            watch.saw(at: Self.hostTime())
+            ring.removeAll()
+            retries = 3
+            updateFilter()
+        } else if retries > 0, !updating, now > validFrom + 1, watch.allows(frameAt: now) {
+            retries -= 1
+            updateFilter()
+        }
+    }
+
+    /// On `queue`. Not applied: what is covered stays as it was, so the next sweep tries again.
+    private func updateFilter() {
+        guard let display, let stream else { return }
+        guard !updating else { updateAgain = true; return }
         updating = true
         Task {
-            var applied: Set<UInt32>?
+            var applied: Cover?
             if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) {
-                let windows = content.windows.filter { ids.contains($0.windowID) }
-                let filter = SCContentFilter(display: display, excludingWindows: windows)
-                if (try? await stream.updateContentFilter(filter)) != nil { applied = Set(windows.map(\.windowID)) }
+                let cover = Self.cover(content, display: display, blackout: blackout)
+                if (try? await stream.updateContentFilter(cover.filter)) != nil { applied = cover }
             }
             queue.async { [applied] in
-                // Not applied: `excluded` stays as it was, so the next frame is dropped and tries again.
-                if let applied { self.excluded = applied; self.validFrom = CMClockGetTime(CMClockGetHostTimeClock()).seconds }
+                if let applied { self.excluded = applied.windows; self.excludedApps = applied.apps; self.validFrom = Self.hostTime() }
                 self.updating = false
+                if self.updateAgain { self.updateAgain = false; self.updateFilter() }
             }
         }
     }
+
+    private struct Cover: @unchecked Sendable { var filter: SCContentFilter; var windows: Set<UInt32>; var apps: Set<Int32> }
+
+    private static func cover(_ content: SCShareableContent, display: SCDisplay, blackout: Blackout) -> Cover {
+        let apps = content.applications.filter { blackout.apps.contains($0.bundleIdentifier) }
+        let pids = Set(apps.map(\.processID))
+        let windows = content.windows.filter { w in
+            !(w.owningApplication.map { pids.contains($0.processID) } ?? false) && blackout.covers(bundleId: w.owningApplication?.bundleIdentifier, title: w.title)
+        }
+        // For windows of other apps, "excepting" means left out as well.
+        return Cover(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: windows), windows: Set(windows.map(\.windowID)), apps: pids)
+    }
+
+    private static func hostTime() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
 
     private static func isComplete(_ sample: CMSampleBuffer) -> Bool {
         let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
@@ -130,7 +182,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard let id = w[kCGWindowNumber] as? UInt32, let pid = w[kCGWindowOwnerPID] as? pid_t else { return nil }
             let bundle = bundles[pid] ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
             bundles[pid] = .some(bundle)
-            return WindowInfo(id: id, bundleId: bundle, title: w[kCGWindowName] as? String)
+            return WindowInfo(id: id, bundleId: bundle, title: w[kCGWindowName] as? String, pid: pid)
         }
     }
 
