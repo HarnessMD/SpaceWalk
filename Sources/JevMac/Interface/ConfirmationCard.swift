@@ -27,12 +27,8 @@ extension ConfirmationRequest.Origin {
     }
 
     /// Walk raw transcript tokens, preserving whitespace, repeated words and glued domains.
-    /// A missing range means the runner supplied the payload itself.
     func verifiedSpan(for preview: String) -> Range<String.Index>? {
         guard case let .userWords(words, span) = self, !preview.isEmpty else { return nil }
-        guard let span else {
-            return words.utf8.elementsEqual(preview.utf8) ? words.startIndex..<words.endIndex : nil
-        }
         let tokens = Transcript.tokens(words)
         guard !span.isEmpty, span.lowerBound >= 0, span.upperBound <= tokens.count else { return nil }
         var end = words.startIndex

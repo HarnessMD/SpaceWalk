@@ -61,8 +61,8 @@ import Testing
         #expect(Origin.userWords(text: "Say 👋  there", span: 1..<3).matches("👋  there"))
         #expect(!Origin.userWords(text: "Say 👋  there", span: 1..<3).matches("👋 there"))
         #expect(!Origin.userWords(text: "Say Hi", span: 1..<3).matches("Hi"))
-        #expect(Origin.userWords(text: "Hi", span: nil).matches("Hi"))
-        #expect(!Origin.userWords(text: "Hi", span: nil).matches("Bye"))
+        #expect(Origin.userWords(text: "Hi", span: 0..<1).matches("Hi"))
+        #expect(!Origin.userWords(text: "Hi", span: 0..<1).matches("Bye"))
         makeRequest(preview: "Bye").finish(yes: true)
         #expect(commands.results == [.no])
     }
