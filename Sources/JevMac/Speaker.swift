@@ -159,7 +159,8 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
             guard let els, !els.isEmpty else { return nil }
             return "Which one? Say a number, one to \(els.count)"
         case .taskScope: return nil   // the panel's scope outline only
-        case .transcript, .deciding, .error, .armed, .help, .notice: return nil
+        // The cursor and the borrowing banner are visual: speech would mute the mic.
+        case .transcript, .deciding, .error, .armed, .help, .notice, .agentCursor, .pointerBorrow: return nil
         }
     }
 }
