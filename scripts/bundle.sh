@@ -15,10 +15,12 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # every build and resets Microphone, Speech, and Accessibility). Preference: the Developer ID
 # Application certificate in the keychain, else ad-hoc. No hardened runtime: local builds are not notarized
 # and the hardened runtime would need the audio-input entitlement for the microphone.
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"' || true)   # none is not an error
+# Signed by fingerprint, not name: a renewed certificate has the same name as the old one, and codesign
+# refuses a name that matches two. A renewal keeps the team, so the grants hold with either.
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Developer ID Application: /{print $2; exit}' || true)   # none is not an error
 if [ -n "$IDENTITY" ]; then
   codesign --force --sign "$IDENTITY" --identifier io.github.harnessmd.spacewalk --timestamp=none "$APP"
-  echo "signed with $IDENTITY"
+  echo "signed with Developer ID certificate $IDENTITY"
 else
   codesign --force --sign - --identifier io.github.harnessmd.spacewalk "$APP"
   echo "signed ad-hoc (no Developer ID; macOS will ask for permissions again after each rebuild)"
