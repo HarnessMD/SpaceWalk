@@ -76,6 +76,7 @@ final class EventPrinter: @unchecked Sendable {
         case .transcript(_, let text, let consumed, let isFinal):
             Swift.print("transcript: \"\(text)\"\(consumed.isEmpty ? "" : "  (after: \"\(consumed)\")")\(isFinal ? " [final]" : "")")
         case .deciding: break
+        case .taskScope(let app, let visibility): Swift.print("scope: \(app) (\(visibility.rawValue))")
         case .decided(let d, let summary, _):
             let gates = d.reasons.map { "\($0.name)=\($0.value)\($0.pass ? "" : " ✗")" }.joined(separator: "  ")
             Swift.print(String(format: "decision: %@ — %@   (%.0f ms, %d tokens)\n  gates: %@", d.outcome.name, summary, d.latencyMs, d.usage.inputTokens, gates))

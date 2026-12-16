@@ -158,6 +158,7 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
         case .disambiguation(let els):
             guard let els, !els.isEmpty else { return nil }
             return "Which one? Say a number, one to \(els.count)"
+        case .taskScope: return nil   // the panel's scope outline only
         case .transcript, .deciding, .error, .armed, .help, .notice: return nil
         }
     }

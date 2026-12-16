@@ -434,6 +434,7 @@ final class RunUI: NSObject {
             model.statusLine = "cancelled: \(r)"; model.consumed = ""; model.chips = []; model.armed = nil
             badges.show([]); model.badgeCount = 0
         case .error(let m): model.statusLine = "error: \(m)"
+        case .taskScope: break   // the panel's scope outline; the notch UI has none
         case .offline(let why): model.offline = why
         case .help(let phrases): show(help: phrases)
         case .notice(let m): show(notice: m)

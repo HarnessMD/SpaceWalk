@@ -34,6 +34,10 @@ public struct TranscriptRevision: Sendable, Equatable, Codable {
     }
 }
 
+/// Whether the task's app is in front where SpaceWalk acts. `covered`: another app's window is
+/// over the point (the executor's hit test). `unknown`: the point could not be read.
+public enum WindowVisibility: String, Sendable, Equatable, Codable { case front, covered, unknown }
+
 /// What the session tells the outside world (overlay, spoken feedback, tests).
 public enum SessionEvent: Sendable, Equatable {
     case transcript(utteranceId: String, text: String, consumed: String, isFinal: Bool)
@@ -46,6 +50,10 @@ public enum SessionEvent: Sendable, Equatable {
     case disambiguation([Element]?)
     case cancelled(reason: String)
     case error(String)
+    /// The app the task works in (the pinned `AppIdentity.name`) and whether its window is in
+    /// front. Sent at task start, when the pin or the visibility changes, and just before a
+    /// refusal because the app is covered. The panel uses it for its scope outline; never spoken.
+    case taskScope(app: String, visibility: WindowVisibility)
     /// The action a clause will run once the words stop, shown while it waits (a ghost chip);
     /// nil clears it. Sent when the previewed action changes, not on every revision.
     case armed(Candidate?)
