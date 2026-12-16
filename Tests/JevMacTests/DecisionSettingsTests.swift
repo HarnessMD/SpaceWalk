@@ -51,3 +51,53 @@ struct ProviderSelectionTests {
         #expect(DecisionChoice.luna.cost.contains("Estimated"))
     }
 }
+
+@MainActor private final class KeyHost: DecisionSettingsCommands {
+    var calls: [DecisionChoice] = []
+    var canSwitch = true
+    var canRemove = true
+    func test(_ choice: DecisionChoice, key: String) async -> Bool { false }
+    func apply(_ choice: DecisionChoice, key: String?, dailyCapCents: Int?) async -> Bool {
+        calls.append(choice)
+        return canSwitch
+    }
+    func removeKey(_ choice: DecisionChoice) async -> Bool {
+        calls.append(choice)
+        return canRemove
+    }
+}
+
+extension DecisionSettingsTests {
+    @MainActor @Test func onlyStoredHostedKeysOfferRemovalEvenOnEos() async {
+        let host = KeyHost()
+        let keys = StoredKeys(active: .eos, saved: [.eos, .jev])
+        #expect(keys.removable == [.jev])
+        #expect(await keys.remove(.luna, using: host) == false)
+        #expect(await keys.remove(.jev, using: host))
+        #expect(keys.removable.isEmpty)
+        #expect(host.calls == [.jev])
+    }
+
+    @MainActor @Test func switchBeforeRemovingActiveKey() async {
+        let host = KeyHost()
+        let keys = StoredKeys(active: .luna, saved: [.luna, .jev])
+        #expect(await keys.remove(.luna, using: host))
+        #expect(host.calls == [.eos, .luna])
+        #expect(keys.active == .eos)
+        #expect(keys.removable == [.jev])
+    }
+
+    @MainActor @Test func failuresKeepTheKeyAndReflectActualSelection() async {
+        let host = KeyHost()
+        let keys = StoredKeys(active: .jev, saved: [.jev])
+        host.canSwitch = false
+        #expect(await keys.remove(.jev, using: host) == false)
+        #expect(host.calls == [.eos])
+        #expect(keys.active == .jev)
+        host.canSwitch = true
+        host.canRemove = false
+        #expect(await keys.remove(.jev, using: host) == false)
+        #expect(keys.active == .eos)
+        #expect(keys.removable == [.jev])
+    }
+}
