@@ -98,6 +98,12 @@ public struct Decision2BatchResult: Codable, Sendable, Equatable {
 public protocol Decision2Serving: Sendable {
     var modelName: String { get }
     func answer(state: JSONValue, questions: [Decision2BatchQuestion]) async throws -> Decision2BatchResult
+    /// Returns `true` iff every question row fits inside a warmed bucket without loading an unwarmed size.
+    func fitsWarmedBudget(state: JSONValue, questions: [Decision2BatchQuestion]) async -> Bool
+}
+
+public extension Decision2Serving {
+    func fitsWarmedBudget(state: JSONValue, questions: [Decision2BatchQuestion]) async -> Bool { true }
 }
 
 // MARK: - Local model preparation lifecycle (for UI "Preparing the local model" state)
@@ -155,9 +161,9 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
     public var calibrationTemperature: Double
     /// Maximum untrusted screen elements serialized into the compact Call B state (keeps `S <= 128` for `S128_C256_N32`).
     public var maxElementsInState: Int
-    /// Maximum ranked candidates passed to Call B's `action` question (keeps `C <= 256` and `N <= 32`
-    /// inside the warmed `S128_C256_N32` bucket, leaving room for `Wait`, `Vision`, `Done`, `risk`,
-    /// and optional `text_span` in one fast call).
+    /// Upper bound on ranked candidates offered in Call B's `action` question (the decider keeps the
+    /// largest ranked prefix up to this cap that actually fits the warmed `S128_C256_N32` bucket,
+    /// leaving room for `Wait`, `Vision`, `Done`, `risk`, and optional `text_span`).
     public var maxCandidatesPerCall: Int
 
     /// Fail-closed capture mode resolution:
@@ -188,7 +194,7 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
         spanConfidenceFloor: Double = 0.50,
         calibrationTemperature: Double = 1.0,
         maxElementsInState: Int = 6,
-        maxCandidatesPerCall: Int = 4
+        maxCandidatesPerCall: Int = 20
     ) {
         self.backendName = backendName
         self.captureMode = captureMode
@@ -227,7 +233,7 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
             spanConfidenceFloor: try c.decodeIfPresent(Double.self, forKey: .spanConfidenceFloor) ?? 0.50,
             calibrationTemperature: try c.decodeIfPresent(Double.self, forKey: .calibrationTemperature) ?? 1.0,
             maxElementsInState: try c.decodeIfPresent(Int.self, forKey: .maxElementsInState) ?? 6,
-            maxCandidatesPerCall: try c.decodeIfPresent(Int.self, forKey: .maxCandidatesPerCall) ?? 4
+            maxCandidatesPerCall: try c.decodeIfPresent(Int.self, forKey: .maxCandidatesPerCall) ?? 20
         )
     }
 }
@@ -372,15 +378,14 @@ public final class EosDecider: Decider, Sendable {
                 }
             }
 
-            // Rank candidates before Call B by match to the request (AX label + OCR text + action
-            // intent + focused-window/role priors) and keep only the top N that fit `S128_C256_N32`,
-            // leaving room for `Wait`, `Vision`, `Done`, `risk`, and optional `text_span` in one call.
-            let finalBatch = Self.selectCandidatesForSingleCall(for: batch, maxCount: self.config.maxCandidatesPerCall)
+            // Rank candidates by match to the request (AX label + OCR text + action intent +
+            // focused-window/role priors) and keep the largest prefix (up to `maxCandidatesPerCall`,
+            // default 20) that actually fits the warmed `S128_C256_N32` bucket alongside
+            // `Wait`/`Vision`/`Done`/`risk` (and optional `text_span`).
+            let (finalBatch, obsState, obsQuestions) = await self.fitCandidatesToWarmedBudget(for: batch)
 
-            // Call B: Compact observation batch sized for `S128_C256_N32` (1 Core ML call).
+            // Call B: Compact observation batch sized for `S128_C256_N32`.
             // Never includes `for_me` or `request_complete`.
-            let obsState = Self.buildObservationState(for: finalBatch, maxElements: self.config.maxElementsInState)
-            let obsQuestions = Self.buildObservationQuestions(for: finalBatch)
             let obsResult = try await self.backend.answer(state: obsState, questions: obsQuestions)
             try Task.checkCancellation()
 
@@ -612,14 +617,10 @@ public final class EosDecider: Decider, Sendable {
     }
 
     /// Ranks all candidates deterministically against the user's request (AX label & OCR text overlap,
-    /// action-verb intent match, focused-window and role priors) and returns a batch keeping only the
-    /// top `maxCount` candidates that fit inside `S128_C256_N32` alongside `Wait`/`Vision`/`Done`.
-    public static func selectCandidatesForSingleCall(
-        for batch: DecisionBatch,
-        maxCount: Int
-    ) -> DecisionBatch {
-        let limit = max(2, maxCount)
-        guard batch.candidates.count > limit else { return batch }
+    /// action-verb intent match, focused-window and role priors) and returns them ordered best-first
+    /// (ties broken by original reading order).
+    public static func rankCandidates(for batch: DecisionBatch) -> [Candidate] {
+        guard batch.candidates.count > 1 else { return batch.candidates }
 
         let rawWords = rankTokens(batch.utterance.rawText)
         let allWords = Set(rawWords)
@@ -741,19 +742,91 @@ public final class EosDecider: Decider, Sendable {
             return (idx, score, cand)
         }
 
-        // Keep top `limit` by score (ties broken by original reading order), then restore original order.
-        let topIndices = Set(
-            scored
-                .sorted { lhs, rhs in
-                    if lhs.score != rhs.score { return lhs.score > rhs.score }
-                    return lhs.index < rhs.index
-                }
-                .prefix(limit)
-                .map(\.index)
-        )
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.index < rhs.index
+            }
+            .map(\.candidate)
+    }
+
+    /// Returns a batch keeping the top `maxCount` ranked candidates (ordered best-first).
+    public static func selectCandidatesForSingleCall(
+        for batch: DecisionBatch,
+        maxCount: Int
+    ) -> DecisionBatch {
+        let limit = max(2, maxCount)
+        guard batch.candidates.count > limit else { return batch }
         var reduced = batch
-        reduced.candidates = batch.candidates.enumerated().compactMap { topIndices.contains($0.offset) ? $0.element : nil }
+        reduced.candidates = Array(rankCandidates(for: batch).prefix(limit))
         return reduced
+    }
+
+    /// Keeps the largest ranked prefix of candidates (up to `config.maxCandidatesPerCall`, default 20)
+    /// that fits inside the backend's warmed Core ML bucket (`S128_C256_N32`), using binary search
+    /// over `backend.fitsWarmedBudget(state:questions:)` so ranking only orders candidates and never
+    /// drops valid targets that fit in the prepared size.
+    private func fitCandidatesToWarmedBudget(
+        for batch: DecisionBatch
+    ) async -> (DecisionBatch, JSONValue, [Decision2BatchQuestion]) {
+        guard !batch.candidates.isEmpty else {
+            let state = Self.buildObservationState(for: batch, maxElements: config.maxElementsInState)
+            let qs = Self.buildObservationQuestions(for: batch)
+            return (batch, state, qs)
+        }
+
+        let cap = min(batch.candidates.count, max(2, config.maxCandidatesPerCall))
+        let ranked = batch.candidates.count > 1 ? Self.rankCandidates(for: batch) : batch.candidates
+
+        func buildPayload(k: Int, maxElements: Int) -> (DecisionBatch, JSONValue, [Decision2BatchQuestion]) {
+            var sub = batch
+            if k < batch.candidates.count {
+                sub.candidates = Array(ranked.prefix(k))
+            } else if batch.candidates.count > 4 {
+                // Keep ranked ordering on larger screens so top matches appear first in `action` and `ui`.
+                sub.candidates = ranked
+            }
+            let state = Self.buildObservationState(for: sub, maxElements: maxElements)
+            let qs = Self.buildObservationQuestions(for: sub)
+            return (sub, state, qs)
+        }
+
+        // Fast path: try keeping up to `cap` candidates at full `maxElementsInState`.
+        let fullPayload = buildPayload(k: cap, maxElements: config.maxElementsInState)
+        if await backend.fitsWarmedBudget(state: fullPayload.1, questions: fullPayload.2) {
+            return fullPayload
+        }
+
+        // Find the largest `ui` element count (`maxElementsInState`, 2, or 0) that allows at least 1 candidate to fit.
+        var activeMaxElements: Int?
+        for elemLimit in [config.maxElementsInState, min(2, config.maxElementsInState), 0] {
+            let probe = buildPayload(k: 1, maxElements: elemLimit)
+            if await backend.fitsWarmedBudget(state: probe.1, questions: probe.2) {
+                activeMaxElements = elemLimit
+                break
+            }
+        }
+        guard let maxElements = activeMaxElements else {
+            // Even 1 candidate does not fit (or no bucket is warmed yet): return minimal payload so
+            // `backend.answer` fails fast with `"too much on screen, be more specific"` or unwarmed error.
+            return buildPayload(k: 1, maxElements: 0)
+        }
+
+        // Binary search the exact largest `k` in `1...cap` that fits the warmed bucket (`<= 5` fast checks).
+        var lo = 1
+        var hi = cap
+        var best = buildPayload(k: 1, maxElements: maxElements)
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let probe = buildPayload(k: mid, maxElements: maxElements)
+            if await backend.fitsWarmedBudget(state: probe.1, questions: probe.2) {
+                lo = mid
+                best = probe
+            } else {
+                hi = mid - 1
+            }
+        }
+        return best
     }
 
     /// Compact Call B question batch sized to fit `C <= 256` packed suffix tokens (`S128_C256_N32`).

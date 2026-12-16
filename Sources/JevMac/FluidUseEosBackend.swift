@@ -161,6 +161,18 @@ public actor FluidUseDecision2Backend: Decision2Serving {
         return try manager.planSummary(state: orderedState, questions: d2Questions, allowedNames: allowed)
     }
 
+    /// Returns `true` iff every question row fits inside a warmed Core ML bucket without loading an unwarmed size.
+    public func fitsWarmedBudget(state: JSONValue, questions: [Decision2BatchQuestion]) async -> Bool {
+        guard let manager else { return false }
+        let warmed = await manager.warmedFunctions()
+        guard !warmed.isEmpty else { return false }
+        let orderedState = Self.toOrderedJSON(state)
+        let d2Questions: [(id: String, question: Decision2Question)] = questions.map {
+            (id: $0.id, question: Self.toDecision2Question($0.spec))
+        }
+        return (try? manager.planSummary(state: orderedState, questions: d2Questions, allowedNames: Set(warmed))) != nil
+    }
+
     public func answer(state: JSONValue, questions: [Decision2BatchQuestion]) async throws -> Decision2BatchResult {
         try Task.checkCancellation()
         if manager == nil {
