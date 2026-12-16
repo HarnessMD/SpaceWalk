@@ -22,3 +22,9 @@ It also follows the AVAudioConverter usage in Apple's WWDC25 SpeechAnalyzer samp
 ## Screen recordings
 
 `fixtures/screens/` holds pictures and accessibility trees of Apple's macOS apps, recorded as test data. Apple owns the software they show, and they are not covered by this repository's licence.
+
+## FluidUse Decision 2.0 Core ML runtime (Apache-2.0)
+
+`Sources/JevMac/FluidUseDecision2/` (`Decision2Manager.swift`, `Decision2ModelStore.swift`, `Decision2Types.swift`, `QwenBPETokenizer.swift`, `OrderedJSON.swift`) is adapted from [FluidInference/FluidUse](https://github.com/FluidInference/FluidUse) at commit [`b51f7ad`](https://github.com/FluidInference/FluidUse/tree/b51f7adfbade197f0a9c802e34ba8a98cd4ecbc9). Licensed under the Apache License, Version 2.0. Full licence text: [LICENSES/FluidUse-Apache-2.0.txt](LICENSES/FluidUse-Apache-2.0.txt).
+
+Changed here: replaced two `LayaModelStore` helper calls in `Decision2ModelStore.swift` with standalone `defaultCacheDirectory()`, `installedDirectory(for:cacheDirectory:)`, and `installDownloadedFile(_:at:)` helpers so the runtime builds with zero third-party SwiftPM dependencies.
