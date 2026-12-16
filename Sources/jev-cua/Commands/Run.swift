@@ -88,7 +88,8 @@ enum Run {
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
 
         // The agent panel over the typed loop and the real runner (wiring card, item 2). Off unless
-        // --panel: see TypedPanelUI for what stays refused until the VM checks.
+        // --panel: see TypedPanelUI for what stays refused until the VM checks. Without Input
+        // Monitoring it is nil and the voice loop runs alone.
         let typed = args.flag("panel") ? TypedPanelUI(perception: perception, decider: JevDeciderAdapter(client: decider),
                                                       inner: executor, ui: ui) : nil
 

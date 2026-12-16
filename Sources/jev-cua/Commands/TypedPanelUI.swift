@@ -11,6 +11,9 @@ import SwiftUI
 /// - Locked actions are refused: the confirmation card is not wired yet, so the confirmer is
 ///   `DenyingConfirmer`.
 /// - The perception has no ScreenReader, so no frame reaches a model before the frames gate (#54).
+///
+/// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
+/// the kill hotkey, while opening apps, menu commands and searches would still run. So no panel.
 @MainActor
 final class TypedPanelUI {
     let panel: TypedPanel
@@ -18,7 +21,12 @@ final class TypedPanelUI {
     let cursor: AgentCursorOverlay
     let monitor: InputMonitor
 
-    init(perception: MacPerception, decider: any Decider, inner: any Executing, ui: RunUI) {
+    static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
+        + "Turn on the app that runs jev-cua in System Settings > Privacy & Security > Input Monitoring, then run it again.\n"
+
+    /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
+    /// nothing can be submitted.
+    init?(perception: MacPerception, decider: any Decider, inner: any Executing, ui: RunUI) {
         let cursor = AgentCursorOverlay()
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner) { event in
             Task { @MainActor in
@@ -29,8 +37,9 @@ final class TypedPanelUI {
         // The user's input reaches the runner: takeover, Esc twice and the kill-switch hotkey.
         let runner = panel.host.runner
         let monitor = InputMonitor { observation in Task { await runner.observe(observation) } }
-        if !monitor.start() {
-            FileHandle.standardError.write(Data("warning: Input Monitoring not granted; the panel cannot see you take over\n".utf8))
+        guard monitor.start() else {
+            FileHandle.standardError.write(Data(Self.needsInputMonitoring.utf8))
+            return nil
         }
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 260),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
