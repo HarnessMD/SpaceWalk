@@ -15,7 +15,8 @@ public enum ScreenMerger {
     }
 
     public static func merge<Ref>(_ walk: AXWalker.Walk<Ref>, lines: [TextLine], display: Frame) -> [Element] {
-        ElementMerge.merge(walk.elements, withheld: walk.withheld, texts: walk.texts, lines: lines, window: walk.windowFrame ?? display)
+        // Without the whole window there may be a field nobody knows of, so recognised text is not used.
+        ElementMerge.merge(walk.elements, shields: walk.shields, texts: walk.texts, lines: walk.cutShort ? [] : lines, window: walk.windowFrame ?? display)
     }
 }
 

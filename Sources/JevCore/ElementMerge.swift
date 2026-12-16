@@ -15,25 +15,34 @@ public enum ElementMerge {
     /// A control covering more of the window than this is a background, not a label's owner.
     static let backgroundShare = 0.4
 
-    /// - Parameter withheld: controls the walk left out on purpose; text on them is left out too.
-    public static func merge(_ controls: [Element], withheld: [Element], texts: [TextLine] = [], lines: [TextLine], window: Frame, maxElements: Int = Config.maxElements) -> [Element] {
+    /// Whether a recognised line shares its row with `shield` and reaches into it. A line above or below
+    /// may touch the edge, since recognised frames are a little loose.
+    static func runsInto(_ shield: Frame, _ line: Frame) -> Bool {
+        let across = min(shield.x + shield.width, line.x + line.width) - max(shield.x, line.x)
+        let down = min(shield.y + shield.height, line.y + line.height) - max(shield.y, line.y)
+        return across > 3 && down > 0.3 * min(line.height, shield.height)
+    }
+
+    /// - Parameter shields: where the user's own content and the withheld controls are. Text there is left out.
+    public static func merge(_ controls: [Element], shields: [Frame], texts: [TextLine] = [], lines: [TextLine], window: Frame, maxElements: Int = Config.maxElements) -> [Element] {
         var out = controls
         var added: [Element] = []
+        let shields = shields + controls.filter { $0.editable || $0.secure }.map(\.frame)
         let background = window.width * window.height * backgroundShare
         for (line, seen) in texts.map({ ($0, false) }) + lines.map({ ($0, true) }) {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.confidence >= minConfidence, text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
             let (x, y) = line.frame.center
             func holds(_ f: Frame) -> Bool { x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height }
-            guard holds(window), !withheld.contains(where: { holds($0.frame) }), !controls.contains(where: { $0.secure && holds($0.frame) }) else { continue }
+            // Accessibility reports a text apart from the field beside it. Recognition may read both as one line.
+            guard holds(window), !shields.contains(where: { holds($0) || (seen && runsInto($0, line.frame)) }) else { continue }
             // Recognised text that accessibility already reported, word for word.
             if seen, added.contains(where: { $0.fromPixels == nil && holds($0.frame) }) { continue }
             let owner = out.indices
                 .filter { holds(out[$0].frame) && out[$0].frame.width * out[$0].frame.height < background }
                 .min { out[$0].frame.width * out[$0].frame.height < out[$1].frame.width * out[$1].frame.height }
             if let owner {
-                // What is typed in a field is the user's content, not its label.
-                guard !out[owner].editable, out[owner].text.isEmpty || out[owner].fromPixels == true else { continue }
+                guard out[owner].text.isEmpty || out[owner].fromPixels == true else { continue }
                 out[owner].text = String([out[owner].text, text].filter { !$0.isEmpty }.joined(separator: " ").prefix(Config.maxElementTextChars))
                 if seen { out[owner].fromPixels = true }
             } else {

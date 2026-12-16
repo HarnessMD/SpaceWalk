@@ -19,6 +19,11 @@ public enum AXWalker {
         /// Controls left out because their label is on the deny list ("Send", "Delete"). Kept apart
         /// so that text recognition does not offer them again under another name.
         public var withheld: [Element] = []
+        /// Every editable, secure or withheld control on screen, whatever its size and whether or not it
+        /// made the element cap. Recognised text there is never used.
+        public var shields: [Frame] = []
+        /// The walk ran out of nodes or time, so there may be fields it never saw.
+        public var cutShort = false
         /// Visible static text, word for word as the app reports it.
         public var texts: [TextLine] = []
         public var truncated = false
@@ -69,7 +74,7 @@ public enum AXWalker {
 
         while head < queue.count {
             let (el, depth, parentRole, container, inWeb) = queue[head]; head += 1
-            if result.nodes >= Config.walkNodeCap || Mono.now() > deadline { result.truncated = true; break }
+            if result.nodes >= Config.walkNodeCap || Mono.now() > deadline { result.truncated = true; result.cutShort = true; break }
             result.nodes += 1
             guard let (raw, children) = source.read(el) else { continue }
             let node = raw.usable
@@ -79,6 +84,7 @@ public enum AXWalker {
             let onScreen = node.frame.map(isRowVisible) ?? true
             let tooSmall = node.frame.map { $0.width < 4 || $0.height < 4 } ?? false
             let editable = textRoles.contains(node.role) || node.subrole == "AXSearchField" || node.subrole == "AXSecureTextField"
+            if editable, onScreen, let frame = node.frame { result.shields.append(frame) }
             // A row is the selectable unit; its cells are not offered again.
             let selectableRow = (node.role == kAXRowRole || (node.role == kAXCellRole && parentRole != kAXRowRole)) && node.enabled
             // Roles that are pressable by definition skip the action query (one IPC per node);
@@ -106,6 +112,7 @@ public enum AXWalker {
                         var kept = e
                         kept.id = String(format: "w%02d", result.withheld.count + 1)
                         result.withheld.append(kept)
+                        result.shields.append(frame)
                     }
                 }
                 else if onScreen { found.append(f) }
