@@ -140,4 +140,50 @@ struct TypedSessionTests {
         #expect(await sink.events.isEmpty)
         #expect(Self.results(box).map(\.status) == [.failed])
     }
+
+    // MARK: Dry run
+
+    static func dry(_ elements: [Element], _ script: [ScriptedDecider.Choice]) async -> (TypedSession, TypedScreen, Box) {
+        let screen = TypedScreen(elements), box = Box()
+        let runner = ActionRunner(sink: DryRunSink(showMs: 0), perception: screen, inner: DryRunExecutor(), sleep: { _ in })
+        var limits = TypedLoop.Limits(); limits.settleMs = 0; limits.waitMs = 0
+        let session = TypedSession(perception: screen, decider: ScriptedDecider(script), limits: limits, dryRun: true) { e in box.events.withLock { $0.append(e) } }
+        session.attach(runner)
+        return (session, screen, box)
+    }
+
+    @Test func aDryRunEndsWithTheStepsItShowed() async {
+        let words = "make a new note and type olive oil", text = Spans.extract(from: words).payload.first!.text
+        let (session, _, box) = await Self.dry([TypedLoopTests.button, TypedLoopTests.field], [.pick("click_element"), .pick("type_text", span: text), .done])
+        await session.replan(words)
+        #expect(Self.notices(box) == ["Dry run, nothing was sent. 1. Click New Note. 2. Type “\(text)” in Title."])
+    }
+
+    @Test func aDryRunShowsARepeatedStepOnce() async {
+        // The screen never answers, so the decider asks for the same step for ever.
+        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("press_escape")])
+        await session.replan("press escape")
+        #expect(Self.notices(box) == ["Dry run, nothing was sent. 1. Press Escape."])
+    }
+
+    @Test func aDryRunStopsWhereAnotherAppWouldOpen() async {
+        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("open_app"), .pick("click_element")])
+        await session.replan("open safari")
+        #expect(Self.notices(box) == ["Dry run, nothing was sent. 1. Open Safari."], "the next step would be decided on the wrong screen")
+        #expect(box.events.withLock { $0.contains(.agentCursor(AgentCursorState(.acting, label: "Open Safari"))) })
+    }
+
+    @Test func aDryRunNeverSaysYouSaidNo() async {
+        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("click_element", risk: .high)])
+        await session.replan("new note")
+        #expect(Self.results(box).map(\.detail) == [TypedSession.wouldAsk])
+    }
+
+    @Test func aDryRunStopsAtAStepThatNeedsAYes() async {
+        // Return with no field in focus could press any default button, so the gate asks. A dry run keeps the gate.
+        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("press_escape"), .pick("press_enter"), .done])
+        await session.replan("press escape and then enter")
+        #expect(Self.results(box).map(\.status) == [.acknowledged, .failed])
+        #expect(Self.results(box).last?.detail == TypedSession.wouldAsk)
+    }
 }
