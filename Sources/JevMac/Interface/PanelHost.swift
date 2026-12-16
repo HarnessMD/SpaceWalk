@@ -164,6 +164,10 @@ public final class PanelHost: PanelCommands {
                     reason = outcome.result.detail
                     changed = true
                 }
+            case .notice(let sentence):
+                // The loop's sentence when a request ends without being done (TypedSession).
+                // Shown like the last failure; a takeover or stop has already said why.
+                if !interrupted { notice = sentence }
             case .taskScope(let app, let v):
                 taskApp = app; visibility = v
             case .cancelled(let why):
