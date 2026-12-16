@@ -180,6 +180,9 @@ public actor ActionRunner {
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
     private var lastPoint: ScreenPoint?
+    /// Why a step was cut off: Stop (or the kill switch) or the user's own input.
+    private var cutBefore: String { state == .stopped ? Self.stoppedBefore : Self.tookOverBefore }
+    private var cutDuring: String { state == .stopped ? Self.stoppedDuring : Self.tookOverDuring }
     /// False after a cursor state with no position, until one with a position.
     private var cursorShown = true
     /// The last step left the cursor `.showing` a target (the Drive-off offer).
@@ -312,7 +315,7 @@ public actor ActionRunner {
                 guard let again = fresh.element(id: id), let t = target,
                       again.role == t.role, again.text == t.text, again.secure == t.secure else {
                     return epoch == started ? .refused(Self.screenChanged(plain))
-                                            : .cancelled(Self.tookOverBefore)
+                                            : .cancelled(cutBefore)
                 }
             }
             // The Yes answered one request. Judge again on the fresh screen: anything the
@@ -322,7 +325,7 @@ public actor ActionRunner {
             case .deny(let why): return .refused(why)
             case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
                 return epoch == started ? .refused(Self.changedWhileAnswering)
-                                        : .cancelled(Self.tookOverBefore)
+                                        : .cancelled(cutBefore)
             default: break
             }
         case .allow: break
@@ -330,7 +333,7 @@ public actor ActionRunner {
 
         // 2. The interruption check runs after the safety decision (Freefall B2): a takeover
         // while the card was open cancels the step even if the answer was Yes.
-        guard epoch == started, state == .running else { return .cancelled(Self.tookOverBefore) }
+        guard epoch == started, state == .running else { return .cancelled(cutBefore) }
 
         switch step.action {
         case .holdModifiers(let m): held.formUnion(m); return .done
@@ -347,7 +350,7 @@ public actor ActionRunner {
                 lastPoint = to
                 cursor(AgentCursorState(.acting, at: to, travelMs: travel, label: plain))
                 await sleep(travel + timing.restMs)
-                guard epoch == started else { return .cancelled(Self.tookOverBefore) }
+                guard epoch == started else { return .cancelled(cutBefore) }
             }
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
@@ -495,6 +498,9 @@ public actor ActionRunner {
     /// Panel sentences for cancels, pauses and answers (Pam; wireframe 04-stop-and-pause).
     public static let tookOverBefore = "You took over, so nothing was done."
     public static let tookOverDuring = "You took over partway through, so the step wasn't finished."
+    /// A step cut off by Stop or the kill switch, not by the user's input (Pam).
+    public static let stoppedBefore = "You stopped SpaceWalk, so nothing was done."
+    public static let stoppedDuring = "You stopped SpaceWalk partway through, so the step wasn't finished."
     public static let pausedByYou = "You took over."
     public static let stoppedNotice = "Stopped."
     public static let isPaused = "SpaceWalk is paused, so nothing was done."
@@ -592,7 +598,7 @@ public actor ActionRunner {
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
-            guard epoch == started else { return .outcome(.cancelled(Self.tookOverBefore)) }
+            guard epoch == started else { return .outcome(.cancelled(cutBefore)) }
         }
 
         // 3. The events, a whole group at a time, checking for a takeover before each group.
@@ -600,7 +606,7 @@ public actor ActionRunner {
         for group in plan.groups {
             guard epoch == started else {
                 if posted > 0 { note(.posted(action: label, events: posted)) }
-                return .outcome(.cancelled(Self.tookOverDuring))
+                return .outcome(.cancelled(cutDuring))
             }
             for event in group {
                 do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
@@ -729,7 +735,7 @@ public struct GatedExecutor: Executing {
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.
         guard let last = results.first(where: { $0.1 != .done })?.1 ?? (results.count == steps.count ? results.last?.1 : nil) else {
-            return out(.failed, ActionRunner.tookOverBefore)
+            return out(.failed, await runner.state == .stopped ? ActionRunner.stoppedBefore : ActionRunner.tookOverBefore)
         }
         switch last {
         case .done: return out(.acknowledged, "Done.")

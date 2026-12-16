@@ -103,6 +103,25 @@ struct ActionRunnerTests {
         #expect(await r.state == .paused)
     }
 
+    @Test func aStepCutOffByStopSaysYouStoppedSpaceWalk() async {
+        // Pam: after Stop the panel must not say "You took over".
+        let sink = RecordingEventSink()
+        let confirmer = ScriptedConfirmer(.yes)
+        let r = Self.runner(sink, confirmer: confirmer)
+        await confirmer.setWhileOpen { await r.stop() }
+        await r.enqueue([.init(.click(elementId: "e03"))])
+        #expect(await r.run().map(\.1) == [.cancelled(ActionRunner.stoppedBefore)])
+        #expect(await sink.events.isEmpty)
+    }
+
+    @Test func longTypingCutOffByStopSaysSoToo() async {
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink)
+        await sink.onBeforePost { _ in await r.stop() }
+        await r.enqueue([.init(.type(text: String(repeating: "a", count: 45), elementId: nil))])
+        #expect(await r.run().map(\.1) == [.cancelled(ActionRunner.stoppedDuring)])
+    }
+
     @Test func takeoverMidQueueCancelsEveryQueuedAction() async {
         let sink = RecordingEventSink()
         let events = EventLog()
