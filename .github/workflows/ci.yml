@@ -43,15 +43,59 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Code changed: $code"
 
-  test:
-    name: Build and test
+  # Where the macOS job runs. Our own Mac (self-hosted, label spacewalk-local) when its watcher
+  # says it is idle with room on disk, otherwise GitHub's macos-26. The watcher on that Mac
+  # (scripts/local-runner/watch.sh) sets the repo variable LOCAL_RUNNER to "<epoch> <state>" every
+  # minute. A job from a fork, or a heartbeat older than 3 minutes, never goes to our Mac.
+  pick:
+    name: Pick runner
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: macos-26
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+      local: ${{ steps.pick.outputs.local }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          LOCAL: ${{ vars.LOCAL_RUNNER }}
+        run: |
+          read -r at state <<< "${LOCAL:-0 unset}"
+          age=$(( $(date +%s) - ${at:-0} ))
+          own=false
+          if [ "$EVENT" = push ] || { [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" = "$REPO" ]; }; then own=true; fi
+          if [ "$own" != true ]; then why="not from this repository"
+          elif [ "$age" -gt 180 ]; then why="our Mac is off or asleep (last seen ${age}s ago)"
+          elif [ "$state" = lowdisk ]; then why="our Mac has under 6 GB free"
+          elif [ "$state" != ready ]; then why="our Mac is $state"
+          else why=""; fi
+          if [ -z "$why" ]; then
+            echo 'runs_on=["self-hosted","spacewalk-local"]' >> "$GITHUB_OUTPUT"; echo "local=true" >> "$GITHUB_OUTPUT"
+            echo "Runner: spacewalk-local"
+          else
+            echo 'runs_on="macos-26"' >> "$GITHUB_OUTPUT"; echo "local=false" >> "$GITHUB_OUTPUT"
+            echo "Runner: GitHub macos-26, because $why"
+          fi
+
+  test:
+    name: Build and test
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.runs_on) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # On our Mac, local builds share one lock with the agents (hive build lock).
+      - name: Take the build lock
+        if: needs.pick.outputs.local == 'true'
+        run: scripts/local-runner/lock.sh take
       - run: swift --version
       - run: scripts/test.sh
+      - name: Wipe .build and release the lock
+        if: always() && needs.pick.outputs.local == 'true'
+        run: rm -rf .build; scripts/local-runner/lock.sh release
