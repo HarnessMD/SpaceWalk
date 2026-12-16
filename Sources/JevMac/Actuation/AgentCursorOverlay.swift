@@ -95,6 +95,11 @@ public final class AgentCursorOverlay {
                     ? Flight(from: start, target: target, started: Date(), travelMs: state.travelMs)
                     : Flight(from: target, target: target, started: Date(), travelMs: 0)
                 tip = target
+            } else {
+                // No position (the target app is behind another window): nothing is drawn, and
+                // the next flight starts beside the user's pointer, not at a hidden old tip.
+                flight = nil
+                tip = nil
             }
         case .paused:
             // Freeze where the tip is drawn now; the next flight starts there.
