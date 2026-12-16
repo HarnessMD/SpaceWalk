@@ -7,8 +7,8 @@ public enum PermissionState: String, Sendable {
     case authorized, denied, restricted, notDetermined, unknown
 }
 
-/// The three grants the app needs: Microphone, Speech Recognition, Accessibility. Screen
-/// Recording is not requested in v1 (no screenshots, no OCR).
+/// The grants the app needs: Microphone, Speech Recognition, Accessibility, and Screen Recording
+/// for screen capture. Screen Recording is only checked here, never requested.
 public enum Permissions {
     public static func microphone() -> PermissionState {
         map(AVCaptureDevice.authorizationStatus(for: .audio))
@@ -46,6 +46,8 @@ public enum Permissions {
         }
         return AXIsProcessTrusted() ? .authorized : .denied
     }
+
+    public static func screenRecording() -> PermissionState { CGPreflightScreenCaptureAccess() ? .authorized : .denied }
 
     private static func map(_ s: AVAuthorizationStatus) -> PermissionState {
         switch s {
