@@ -68,6 +68,13 @@ enum Usage {
                                       --walk --json writes a target-fixture skeleton for lab --targets
                                       run one typed command through perception, Jev, policy, executor,
                                       verification, and the run log; --step pauses before each action
+      perceive [--seconds N] [--json]
+                                      read-only: capture, accessibility and text recognition merged into one
+                                      element list, with time and memory; nothing is saved or sent
+      perceive --fixtures <dir>       the same over recorded screens, with list quality; needs no permissions
+      perceive --record <dir> [--app <name>]
+                                      save one app's window (tree and picture) as a fixture. It holds whatever is on
+                                      screen: record on a clean Mac only
       lab [--fixtures F] [--heldout H] [--cache C] [--no-live] [--installed-apps] [--targets <file|dir>]
                                       Phase 1 decision lab: every word prefix of every fixture through
                                       the questions and the policy; answers cached in C

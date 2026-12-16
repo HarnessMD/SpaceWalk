@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+@testable import JevCore
+
+struct ElementMergeTests {
+    static let window = Frame(x: 100, y: 100, width: 800, height: 600)
+
+    static func control(_ text: String, role: String = "button", secure: Bool = false, editable: Bool = false, _ x: Double, _ y: Double, _ w: Double = 100, _ h: Double = 24) -> Element {
+        Element(id: "", role: role, text: text, where: "center", editable: editable, secure: secure, frame: Frame(x: x, y: y, width: w, height: h))
+    }
+    static func line(_ text: String, confidence: Double = 1, _ x: Double, _ y: Double, _ w: Double = 60, _ h: Double = 14) -> TextLine {
+        TextLine(text: text, confidence: confidence, frame: Frame(x: x, y: y, width: w, height: h))
+    }
+    static func merge(_ c: [Element], withheld: [Element] = [], _ l: [TextLine], max: Int = 100) -> [Element] {
+        ElementMerge.merge(c, withheld: withheld, lines: l, window: window, maxElements: max)
+    }
+
+    @Test func textOnAControlIsNotListedTwice() {
+        let out = Self.merge([Self.control("Save", 200, 200)], [Self.line("Save", 210, 205), Self.line("Total: 42", 200, 300)])
+        #expect(out.map(\.text) == ["Save", "Total: 42"])
+        #expect(out.map(\.role) == ["button", "text"])
+        #expect(out[0].fromPixels == nil && out[1].fromPixels == true)
+    }
+
+    @Test func textFillsInAMissingLabel() {
+        let out = Self.merge([Self.control("", 200, 200, 100, 60)], [Self.line("Export", 210, 205), Self.line("as PDF", 210, 230)])
+        #expect(out.map(\.text) == ["Export as PDF"])
+        #expect(out[0].fromPixels == true)
+    }
+
+    @Test func privateAndWithheldTextStaysOut() {
+        let password = Self.control("Password", role: "securetextfield", secure: true, editable: true, 200, 200, 200)
+        let note = Self.control("", role: "textarea", editable: true, 200, 300, 200, 100)
+        let out = Self.merge([password, note], withheld: [Self.control("Send", 600, 600)],
+                             [Self.line("hunter2", 210, 205), Self.line("dear diary", 210, 320), Self.line("Send", 610, 605)])
+        #expect(out.map(\.text) == ["Password", ""], "no field content, and no denied control under another name")
+    }
+
+    @Test func exactTextFromAccessibilityBeatsRecognisedText() {
+        let out = ElementMerge.merge([], withheld: [], texts: [Self.line("Olive oil", 200, 200)], lines: [Self.line("0live oll", 201, 201), Self.line("Bread", 200, 260)], window: Self.window)
+        #expect(out.map(\.text) == ["Olive oil", "Bread"])
+        #expect(out.map(\.fromPixels) == [nil, true])
+    }
+
+    @Test func noiseAndOtherWindowsAreLeftOut() {
+        let out = Self.merge([], [Self.line("blurry", confidence: 0.1, 200, 200), Self.line("•••", 200, 220), Self.line("Behind", 20, 20)])
+        #expect(out.isEmpty)
+    }
+
+    @Test func aBackgroundControlDoesNotSwallowText() {
+        let out = Self.merge([Self.control("", role: "group", 100, 100, 800, 600)], [Self.line("Heading", 200, 200)])
+        #expect(out.map(\.text) == ["", "Heading"])
+    }
+
+    @Test func controlsWinWhenTheListIsFull() {
+        let out = Self.merge([Self.control("A", 200, 400), Self.control("B", 200, 500)], [Self.line("one", 200, 200), Self.line("two", 200, 250)], max: 3)
+        #expect(out.map(\.text) == ["one", "A", "B"])
+    }
+
+    @Test func idsStayWithTheirElements() {
+        var t = ElementTracker()
+        let first = t.assignIds([Self.control("A", 200, 200), Self.control("B", 200, 300)], window: "w")
+        #expect(first.map(\.id) == ["e01", "e02"])
+        let second = t.assignIds([Self.control("New", 200, 100), Self.control("A", 204, 206), Self.control("B", 200, 300)], window: "w")
+        #expect(second.map(\.id) == ["e03", "e01", "e02"], "a new control does not shift the others")
+        let moved = t.assignIds([Self.control("A", 260, 206), Self.control("C", 200, 300)], window: "w")
+        #expect(moved.map(\.id) == ["e04", "e05"], "moved too far, or renamed: a new id")
+        let other = t.assignIds([Self.control("C", 200, 300)], window: "other")
+        #expect(other.map(\.id) == ["e06"], "ids are not reused in another window")
+    }
+
+    @Test func twinsKeepTheirOwnIds() {
+        var t = ElementTracker()
+        _ = t.assignIds([Self.control("Edit", 200, 200), Self.control("Edit", 200, 208)], window: "w")
+        let again = t.assignIds([Self.control("Edit", 200, 208)], window: "w")
+        #expect(again.map(\.id) == ["e02"])
+    }
+}

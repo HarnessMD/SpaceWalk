@@ -25,9 +25,16 @@ public actor MacPerception: Perceiving, ElementResolving {
     private let log: RunLog?
     private let walk: Bool
     private var warming: Task<Void, Never>?
+    private var screen: ScreenReader?
+    /// How long reading the pixels took; nil when they were not read.
+    public private(set) var lastTextMs: Double?
     public private(set) var lastWalk: (nodes: Int, elements: Int, offscreen: Int, collapsed: Int, truncated: Bool, tookMs: Double)?
 
-    public init(log: RunLog? = nil, walkElements: Bool = true) {
+    /// - Parameter screen: adds text read from the screen to the element list, and applies its blackout
+    ///   rules to the accessibility walk too. Off by default: the decision loop sends elements to a
+    ///   hosted model, so recognised text stays out of it until the local decider is in place.
+    public init(log: RunLog? = nil, walkElements: Bool = true, screen: ScreenReader? = nil) {
+        self.screen = screen
         self.log = log
         self.walk = walkElements && AXIsProcessTrusted()
     }
@@ -41,12 +48,22 @@ public actor MacPerception: Perceiving, ElementResolving {
         let t0 = Mono.now()
         AX.callCount = 0
         let app = Apps.frontmost()
+        let title = screen == nil || app.pid <= 0 ? nil : AX.focusedWindow(AX.app(app.pid)).flatMap { AX.string($0, kAXTitleAttribute) }
+        if let screen, screen.blackout.covers(bundleId: app.bundleId, title: title) {
+            // Blacked out: say which app is in front, and nothing about what it shows.
+            let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
+            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil
+            return obs
+        }
         let field = app.pid > 0 ? AX.focusedField(pid: app.pid) : nil
         var elements: [Element] = [], offscreen: [Element] = [], truncated = false
         var newRefs: [String: AXUIElement] = [:]
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             let r = AXWalker.walk(pid: app.pid)
             elements = r.elements; offscreen = r.offscreen; truncated = r.truncated; newRefs = r.refs
+            if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")") {
+                elements = merged.elements; newRefs = merged.refs; lastTextMs = merged.ocrMs
+            }
             lastWalk = (r.nodes, r.elements.count, r.offscreen.count, r.collapsed, r.truncated, r.tookMs)
             log?.log("walk", ["nodes": .number(Double(r.nodes)), "elements": .number(Double(r.elements.count)), "offscreen": .number(Double(r.offscreen.count)),
                               "collapsed": .number(Double(r.collapsed)), "truncated": .bool(r.truncated), "took_ms": .number(r.tookMs)])

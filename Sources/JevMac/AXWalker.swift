@@ -19,6 +19,8 @@ public enum AXWalker {
         /// Controls left out because their label is on the deny list ("Send", "Delete"). Kept apart
         /// so that text recognition does not offer them again under another name.
         public var withheld: [Element] = []
+        /// Visible static text, word for word as the app reports it.
+        public var texts: [TextLine] = []
         public var truncated = false
         public var nodes = 0
         public var collapsed = 0
@@ -102,6 +104,10 @@ public enum AXWalker {
                 if Config.isDenied(text: text) { if onScreen { result.withheld.append(e) } }
                 else if onScreen { found.append(f) }
                 else if pressable, !text.isEmpty { offscreen.append(f) }
+            }
+            if node.role == kAXStaticTextRole, onScreen, !tooSmall, let frame = node.frame, let text = node.value ?? node.title, !text.isEmpty,
+               result.texts.count < Config.maxElements * 2 {
+                result.texts.append(TextLine(text: clean(text), confidence: 1, frame: frame))
             }
             // Children: a container is never a candidate, but what is inside it is. Off-screen
             // subtrees are not walked (their pressables surface through the off-screen list only
@@ -197,7 +203,7 @@ public enum AXWalker {
     static let emailPattern = try! NSRegularExpression(pattern: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
 
     /// Whitespace folded; email addresses never leave the machine (plan section 5).
-    private static func clean(_ s: String) -> String {
+    static func clean(_ s: String) -> String {
         let folded = s.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "  ", with: " ")
         return emailPattern.stringByReplacingMatches(in: folded, range: NSRange(folded.startIndex..., in: folded), withTemplate: "email")
     }
@@ -230,11 +236,6 @@ public enum AXWalker {
 
     /// 3x3 grid word for a frame's centre inside `container`.
     public static func gridWord(_ f: Frame, in container: Frame) -> String {
-        let (cx, cy) = f.center
-        let col = container.width > 0 ? min(2, max(0, Int((cx - container.x) / container.width * 3))) : 1
-        let row = container.height > 0 ? min(2, max(0, Int((cy - container.y) / container.height * 3))) : 1
-        let rows = ["top", "middle", "bottom"], cols = ["left", "center", "right"]
-        if row == 1 && col == 1 { return "center" }
-        return "\(rows[row])-\(cols[col])"
+        ScreenGrid.word(f, in: container)
     }
 }
