@@ -28,6 +28,8 @@ public actor TypedLoop {
         case stuck
         /// The decider failed, or answered with something that was not on offer.
         case undecided
+        /// The task's app could not be read: it has quit, or the perception cannot see it behind another.
+        case unreadable(app: String)
         /// A step was refused, declined or failed. One sentence for the panel.
         case failed(String)
         case tooManySteps
@@ -47,14 +49,16 @@ public actor TypedLoop {
     private let limits: Limits
     private let customInstructions: String
     private let mark: @Sendable () async -> Int
+    private let app: @Sendable () async -> AppIdentity?
     private let run: Run
     private var epoch = 0
     /// The user's words of the latest request, for `resume`.
     private var words: String?
 
+    /// - Parameter app: the app the task is pinned to, asked before every look. nil means the one in front.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(),
-                mark: @escaping @Sendable () async -> Int = { 0 }, run: @escaping Run) {
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.run = run
+                mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.app = app; self.run = run
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
@@ -80,8 +84,10 @@ public actor TypedLoop {
         while true {
             let mark = await mark()
             await perception.invalidate()
-            let seen = await perception.observe()
+            let seen = await perception.observe(app: await app())
             guard mine == epoch else { return .cancelled }
+            // An empty look is never put to the decider.
+            if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
 
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,

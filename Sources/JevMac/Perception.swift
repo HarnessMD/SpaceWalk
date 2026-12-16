@@ -75,7 +75,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         AX.callCount = 0
         let front = apps.frontmost()
         // A pid can be used again by another app, so the bundle must match too.
-        if let pinned, apps.running(pinned.pid)?.bundleId != pinned.bundleId {
+        if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true {
             let obs = Observation.unavailable(pinned)
             cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil
             return obs

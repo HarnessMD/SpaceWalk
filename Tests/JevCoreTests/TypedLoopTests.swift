@@ -5,14 +5,21 @@ import Testing
 
 /// A notes app with one button and one field: typing fills the field, the button opens a new note.
 final class TypedScreen: Perceiving {
-    struct State { var elements: [Element]; var field = ""; var looks = 0; var ran: [String] = []; var risks: [Bool] = []; var spans: [Range<Int>?] = []; var dead = false }
+    struct State { var elements: [Element]; var field = ""; var looks = 0; var ran: [String] = []; var risks: [Bool] = []; var spans: [Range<Int>?] = []; var dead = false
+        /// The app in front, and whether Notes can still be read when it is behind.
+        var front = TypedScreen.notes; var quit = false }
+    static let notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1), mail = AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 2)
     let state: Mutex<State>
     init(_ elements: [Element]) { state = Mutex(State(elements: elements)) }
     func invalidate() async {}
-    func observe() async -> Observation {
+    func observe() async -> Observation { await observe(app: nil) }
+    /// Both apps show the same list, so only the app tells them apart.
+    func observe(app pinned: AppIdentity?) async -> Observation {
         state.withLock { s in
             s.looks += 1
-            return Observation(snapshotId: "s\(s.looks)", takenAt: Double(s.looks), app: AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1),
+            let app = pinned ?? s.front
+            if s.quit, app == Self.notes { return .unavailable(app) }
+            return Observation(snapshotId: "s\(s.looks)", takenAt: Double(s.looks), app: app,
                                focusedField: s.field.isEmpty ? nil : FocusedField(role: "textbox", valuePreview: s.field), elements: s.elements, truncated: false, tookMs: Double(s.looks))
         }
     }
@@ -104,6 +111,23 @@ struct TypedLoopTests {
             let end = await Self.loop(screen, ScriptedDecider([choice])).start("type hello")
             #expect(end != .done && screen.state.withLock { $0.ran.isEmpty })
         }
+    }
+
+    @Test func anAppThatCannotBeReadEndsTheRequestUndecided() async {
+        // Pinned to Notes after the first step; then Notes is gone.
+        let screen = TypedScreen([Self.button]), looks = Mutex(0), asked = Mutex(0)
+        let decider = ScriptedDecider([.pick("click_element"), .wait, .done]) { asked.withLock { $0 += 1 } }
+        var limits = TypedLoop.Limits(); limits.settleMs = 0; limits.waitMs = 0
+        let loop = TypedLoop(perception: screen, decider: decider, limits: limits, app: {
+            let n = looks.withLock { $0 += 1; return $0 }
+            if n == 3 { screen.state.withLock { $0.quit = true } }
+            return n == 1 ? nil : TypedScreen.notes
+        }) { screen.run($0.candidate, $0.span, $0.riskHigh) }
+        let end = await loop.start("new note")
+        #expect(end == .unreadable(app: "Notes"))
+        #expect(asked.withLock { $0 } == 2, "the empty look never reaches the decider")
+        #expect(screen.state.withLock { $0.ran.count } == 1)
+        #expect(TypedSession.sentence(for: end) == "I can't read Notes right now, so I stopped.")
     }
 
     @Test func itStopsAfterTooManySteps() async {
