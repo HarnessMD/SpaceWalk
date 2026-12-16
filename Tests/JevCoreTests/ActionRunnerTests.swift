@@ -328,7 +328,7 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let ex = GatedExecutorTests.exec(sink, perception: ScreenFake(later))
         let o = await ex.execute(GatedExecutorTests.cand(.clickElement(elementId: "e02"), target: "e02"), observation: Self.notesScreen)
-        #expect(o.result.detail == "refused: The screen changed before I could click Bold, so nothing was clicked.")
+        #expect(o.result.detail == "The screen changed before I could click Bold, so nothing was clicked.")
         #expect(await sink.events.isEmpty)
     }
 
@@ -442,7 +442,7 @@ struct ActionRunnerTests {
         let confirmer = ScriptedConfirmer(.yes)
         let r = Self.runner(sink, confirmer: confirmer, perception: ScreenFake(before, afterInvalidate: after))
         await r.enqueue([.init(.click(elementId: "e03"))])
-        #expect(await r.run().map(\.1) == [.refused("the screen changed while waiting for your answer")])
+        #expect(await r.run().map(\.1) == [.refused(ActionRunner.changedWhileAnswering)])
         #expect(await confirmer.asked.count == 1)
         #expect(await sink.events.isEmpty)
     }

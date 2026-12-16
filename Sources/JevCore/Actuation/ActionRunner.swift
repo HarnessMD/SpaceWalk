@@ -312,7 +312,7 @@ public actor ActionRunner {
             switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh)) {
             case .deny(let why): return .refused(why)
             case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
-                return epoch == started ? .refused("the screen changed while waiting for your answer")
+                return epoch == started ? .refused(Self.changedWhileAnswering)
                                         : .cancelled("you took over before it ran")
             default: break
             }
@@ -461,6 +461,9 @@ public actor ActionRunner {
         case .key, .scroll, .holdModifiers, .releaseModifiers: return .other
         }
     }
+
+    /// After a Yes, the fresh screen raised something the card did not show.
+    public static let changedWhileAnswering = "The screen changed while you were answering, so nothing was done."
 
     public static let notYourWords = "the text to type is not in your words, so it was not typed"
 
@@ -686,7 +689,8 @@ public struct GatedExecutor: Executing {
         switch last {
         case .done: return out(.acknowledged, "sent")
         case .delegated(let o): return o
-        case .refused(let why): return out(.failed, "refused: \(why)")
+        // A refusal is one sentence for the panel (Pam): no "refused:" in front of it.
+        case .refused(let why): return out(.failed, why)
         case .declined(let a): return out(.failed, a == .timedOut ? "no answer in time; not done" : "you said no; not done")
         case .cancelled(let why): return out(.failed, "cancelled: \(why)")
         case .failed(let why): return out(.failed, why)
