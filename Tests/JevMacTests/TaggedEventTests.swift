@@ -120,6 +120,16 @@ struct TaggedEventTests {
         #expect(f.position(at: Date(timeIntervalSince1970: 0.5)) == ScreenPoint(x: 50, y: 25), "a pause mid-flight freezes here")
         #expect(f.position(at: Date(timeIntervalSince1970: 9)) == ScreenPoint(x: 100, y: 50))
         #expect(AgentCursorOverlay.levelRawValue < Int(CGWindowLevelForKey(.statusWindow)))
+        // Darrell: Clear follows the display that reported it; a late nil from another is ignored.
+        var c = ClearTracker()
+        let x = CGRect(x: 10, y: 10, width: 16, height: 16)
+        #expect(c.report(x, display: 1, phase: .paused) == .show(x))
+        #expect(c.report(x, display: 2, phase: .paused) == .show(x), "the tip crossed to display 2")
+        #expect(c.report(nil, display: 1, phase: .paused) == .ignore, "late nil from display 1")
+        #expect(c.owner == 2)
+        #expect(c.report(nil, display: 2, phase: .paused) == .hide)
+        #expect(c.report(x, display: 1, phase: .showing) == .show(x))
+        #expect(c.report(x, display: 1, phase: .acting) == .hide)
         // Darrell's measured Clear x: 24 pt square centred on it, in AppKit's bottom-left space.
         let r = AgentCursorOverlay.clearPanelFrame(CGRect(x: 100, y: 40, width: 16, height: 16),
                                                    displayOrigin: ScreenPoint(x: 1440, y: 0), primaryHeight: 900)

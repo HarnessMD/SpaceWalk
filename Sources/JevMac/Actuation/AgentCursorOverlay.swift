@@ -53,6 +53,7 @@ public final class AgentCursorOverlay {
     private var tip: ScreenPoint?
     private var phase: AgentCursorState.Phase = .hidden
     private var clearPanel: NSPanel?
+    private var clear = ClearTracker()
 
     /// - Parameter onClear: the person clicked Clear on a paused cursor.
     public init(content: @escaping Content = AgentCursorOverlay.placeholder, onClear: @escaping @MainActor () -> Void = {}) {
@@ -69,7 +70,7 @@ public final class AgentCursorOverlay {
 
     public func apply(_ state: AgentCursorState, pointer: ScreenPoint? = AgentCursorOverlay.userPointer()) {
         phase = state.phase
-        if state.phase != .paused { clearPanel?.orderOut(nil) }
+        if !ClearTracker.clickable(state.phase) { clear.reset(); clearPanel?.orderOut(nil) }
         // Hidden and idle draw nothing (idle hides, Darrell's ui/showing). The next flight starts
         // beside the user's pointer, not at a stale target.
         guard state.phase != .hidden, state.phase != .idle else {
@@ -112,19 +113,20 @@ public final class AgentCursorOverlay {
         }
     }
 
-    /// Darrell's view measured its Clear button. Clickable only while paused, and only on the
-    /// display that holds the frozen tip. (Show-me mode joins when it has a cursor phase.)
+    /// Darrell's view measured its Clear button. Clickable while paused or showing, on the
+    /// display whose view reported it (the one holding the sampled tip, which after a
+    /// mid-flight pause need not be the destination's).
     func clearMoved(_ rect: CGRect?, display: CGDirectDisplayID, origin: ScreenPoint) {
-        guard let rect, phase == .paused, let tip,
-              CGDisplayBounds(display).contains(CGPoint(x: tip.x, y: tip.y)) else {
-            if rect == nil || phase != .paused { clearPanel?.orderOut(nil) }
-            return
+        switch clear.report(rect, display: display, phase: phase) {
+        case .ignore: return
+        case .hide: clearPanel?.orderOut(nil)
+        case .show(let rect):
+            let primary = NSScreen.screens.first?.frame.height ?? 0
+            let panel = clearPanel ?? makeClearPanel()
+            panel.setFrame(Self.clearPanelFrame(rect, displayOrigin: origin, primaryHeight: primary), display: true)
+            panel.orderFrontRegardless()
+            clearPanel = panel
         }
-        let primary = NSScreen.screens.first?.frame.height ?? 0
-        let panel = clearPanel ?? makeClearPanel()
-        panel.setFrame(Self.clearPanelFrame(rect, displayOrigin: origin, primaryHeight: primary), display: true)
-        panel.orderFrontRegardless()
-        clearPanel = panel
     }
 
     /// A display-local top-left rect to the AppKit frame (global, bottom-left) of a
@@ -206,4 +208,23 @@ final class ClearHitView: NSView {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { action() }
     }
     override func mouseDown(with event: NSEvent) {}
+}
+
+/// Which display owns the Clear square. A display's view reports its x rect, or nil when the
+/// x disappears; a late nil from the display that no longer owns it is ignored.
+struct ClearTracker: Equatable {
+    enum Step: Equatable { case show(CGRect), hide, ignore }
+    private(set) var owner: CGDirectDisplayID?
+
+    static func clickable(_ phase: AgentCursorState.Phase) -> Bool { phase == .paused || phase == .showing }
+
+    mutating func report(_ rect: CGRect?, display: CGDirectDisplayID, phase: AgentCursorState.Phase) -> Step {
+        guard Self.clickable(phase) else { owner = nil; return .hide }
+        if let rect { owner = display; return .show(rect) }
+        guard owner == display else { return .ignore }
+        owner = nil
+        return .hide
+    }
+
+    mutating func reset() { owner = nil }
 }
