@@ -61,7 +61,7 @@ final class TypedPanelUI {
     /// The mouse corner while voice is paused: voice has nothing to cancel, but a panel request
     /// may be running.
     func stopIfActing() async {
-        if lock.holder == .panel { await panel.host.runner.stop() }
+        await panel.host.stopIfActing()
     }
 
     func close() {

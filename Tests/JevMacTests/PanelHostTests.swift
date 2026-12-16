@@ -283,4 +283,17 @@ struct PanelHostTests {
         await host.sync()
         #expect(host.runState == .stopped)
     }
+
+    /// #75 review: the corner while voice is paused stops the panel mid-step, with the lock free.
+    @Test func theCornerStopsAPanelStepWhileVoiceIsPaused() async {
+        let lock = ActingLock()
+        let host = PanelHost(replanner: RecordingReplanner(), lock: lock) { events in
+            ActionRunner(sink: RecordingEventSink(), perception: StillScreen(Self.notes), onEvent: events, sleep: { _ in })
+        }
+        await host.runner.enqueue([.init(.click(elementId: "e02"))])
+        #expect(lock.holder == nil)
+        await host.stopIfActing()
+        await host.sync()
+        #expect(host.runState == .stopped)
+    }
 }

@@ -412,6 +412,26 @@ struct ActionRunnerTests {
         return r
     }
 
+    /// #75 review: the corner while voice is paused stops a step still queued after the request
+    /// gave the lock back, and leaves an idle runner alone (no stop notice).
+    @Test func theCornerStopsAQueuedStepEvenWithTheLockFree() async {
+        let r = await Self.queued()
+        await r.stopIfActing(requestOpen: false)
+        #expect(await r.state == .stopped)
+        #expect(await r.queue.isEmpty)
+    }
+
+    @Test func theCornerLeavesAnIdleRunnerAlone() async {
+        let events = EventLog()
+        let r = Self.runner(RecordingEventSink(), events: events)
+        await r.stopIfActing(requestOpen: false)
+        #expect(await r.state == .ready)
+        #expect(events.all.isEmpty)
+        await r.taskStarted()
+        await r.stopIfActing(requestOpen: false)
+        #expect(await r.state == .stopped, "a request still being decided counts")
+    }
+
     @Test func inBackgroundModeMouseMovesNeverCancel() async {
         let r = await Self.queued()
         await r.observe(InputObservation(.mouseMove, targetPid: 1))

@@ -119,6 +119,12 @@ public final class PanelHost: PanelCommands {
         }
     }
 
+    /// The mouse corner while voice is paused (#69): stop the task if a request is open or the
+    /// runner has anything queued or running.
+    public func stopIfActing() async {
+        await runner.stopIfActing(requestOpen: lock?.holder == .panel)
+    }
+
     /// Takes the shared lock for one request. Refused while the voice side is acting: nothing is
     /// resumed or planned, and the panel says why.
     private func take() -> Bool {

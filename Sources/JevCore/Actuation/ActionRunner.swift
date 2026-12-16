@@ -854,6 +854,14 @@ public actor ActionRunner {
         onEvent(.cancelled(reason: Self.stoppedNotice))
     }
 
+    /// The mouse corner while voice is paused (#69). The physical panic path stops the task if
+    /// the panel holds the shared lock (`requestOpen`), or if anything is queued, running or still
+    /// being decided, read here rather than trusted to the lock alone. An idle runner gets no stop
+    /// notice.
+    public func stopIfActing(requestOpen: Bool) {
+        if requestOpen || state == .running || !queue.isEmpty || openTasks > 0 { stop() }
+    }
+
     /// The only way back after a takeover or a stop. Cancelled steps stay cancelled.
     public func resume() {
         guard state == .paused || state == .stopped else { return }
