@@ -1,34 +1,60 @@
 import SwiftUI
+import struct JevCore.ConfirmationRequest
+import enum JevCore.ConfirmationAnswer
+import enum JevCore.LockedCategory
+import enum JevCore.Mono
+import enum JevCore.Transcript
 
-public enum RequestOrigin: Equatable {
-    /// The optional range counts Characters in the original, unmodified request.
-    case user(words: String, span: Range<Int>?)
-    case screen(app: String)
+private extension LockedCategory {
+    var title: String {
+        switch self {
+        case .send: "Send"
+        case .delete: "Delete"
+        case .pay: "Payment"
+        case .post: "Post"
+        case .sharing: "Sharing"
+        case .system: "System change"
+        case .shell: "Terminal or script"
+        case .highRisk: "High risk"
+        }
+    }
+}
 
+extension ConfirmationRequest.Origin {
     var fromScreen: Bool {
         if case .screen = self { return true }
         return false
     }
 
-    func matches(_ preview: String) -> Bool {
-        guard case let .user(words, .some(span)) = self else { return true }
-        guard !span.isEmpty, span.lowerBound >= 0, span.upperBound <= words.count else { return false }
-        return words.dropFirst(span.lowerBound).prefix(span.count).utf8.elementsEqual(preview.utf8)
+    /// Walk raw transcript tokens, preserving whitespace, repeated words and glued domains.
+    func verifiedSpan(for preview: String) -> Range<String.Index>? {
+        guard case let .userWords(words, span) = self, !preview.isEmpty else { return nil }
+        let tokens = Transcript.tokens(words)
+        guard !span.isEmpty, span.lowerBound >= 0, span.upperBound <= tokens.count else { return nil }
+        var end = words.startIndex
+        var start = end
+        for i in 0..<span.upperBound {
+            while end < words.endIndex && words[end].isWhitespace { end = words.index(after: end) }
+            if i == span.lowerBound { start = end }
+            guard let next = words.index(end, offsetBy: tokens[i].count, limitedBy: words.endIndex) else { return nil }
+            end = next
+        }
+        return words[start..<end].utf8.elementsEqual(preview.utf8) ? start..<end : nil
     }
-}
 
-public enum CardDecision: Equatable {
-    case yes, deny, timedOut
+    func matches(_ preview: String) -> Bool {
+        !preview.isEmpty && (fromScreen || verifiedSpan(for: preview) != nil)
+    }
 }
 
 /// The gate must independently reject expired, stale and already consumed IDs.
 @MainActor public protocol ConfirmationCommands {
-    func resolve(id: UUID, decision: CardDecision)
+    func resolve(id: UUID, decision: ConfirmationAnswer)
     func stopAll()
 }
 
 /// Create once when the gate issues the request. Reuse across view updates.
-@MainActor @Observable public final class ConfirmationRequest: Identifiable {
+@MainActor @Observable public final class ConfirmationCardModel: Identifiable {
     public let id: UUID
     let category: String
     let reason: String
@@ -36,39 +62,41 @@ public enum CardDecision: Equatable {
     let decline: String
     let question: String
     let preview: String
-    let origin: RequestOrigin
+    let origin: ConfirmationRequest.Origin
     private let commands: any ConfirmationCommands
-    private let deadline: ContinuousClock.Instant
-    private(set) var decision: CardDecision?
+    private let timeout: TimeInterval
+    private let deadline: TimeInterval
+    private(set) var decision: ConfirmationAnswer?
 
-    public init(id: UUID, question: String, preview: String, origin: RequestOrigin,
-                issued: ContinuousClock.Instant, commands: any ConfirmationCommands,
-                category: String, reason: String, approve: String = "Yes", decline: String = "No") {
-        self.category = category
-        self.reason = reason
-        self.approve = origin.fromScreen ? "Do it anyway" : approve
-        self.decline = origin.fromScreen ? "Don’t do it, continue my task" : decline
-        self.id = id
-        self.question = question
-        self.preview = preview
-        self.origin = origin
-        self.deadline = issued + .seconds(30)
+    init(request: ConfirmationRequest, commands: any ConfirmationCommands, timeoutMs: Int) {
+        category = request.category.title
+        reason = request.reason
+        let wording = request.cardWording
+        question = wording.question
+        approve = request.origin.fromScreen ? wording.accept + " anyway" : wording.accept
+        decline = request.origin.fromScreen ? wording.decline + ", continue my task" : wording.decline
+        id = request.id
+        preview = request.preview
+        origin = request.origin
+        let seconds = TimeInterval(max(0, timeoutMs)) / 1000
+        timeout = seconds
+        deadline = request.issuedAt + seconds
         self.commands = commands
     }
 
-    func remaining(at now: ContinuousClock.Instant = .now) -> Int {
-        let delta = (deadline - now).components
-        return min(30, max(0, Int(delta.seconds) + (delta.attoseconds > 0 ? 1 : 0)))
+    func remaining(at now: TimeInterval = Mono.now()) -> Int {
+        guard deadline.isFinite else { return 0 }
+        return Int(ceil(min(timeout, max(0, deadline - now))))
     }
 
-    var ticks: [Date] {
-        let end = Date.now.addingTimeInterval(TimeInterval((deadline - ContinuousClock.now) / .seconds(1)))
-        return (0...30).map { end.addingTimeInterval(Double($0 - 30)) }
+    var tickStart: Date {
+        let left = deadline.isFinite ? max(0, deadline - Mono.now()) : 0
+        return Date.now.addingTimeInterval(left - ceil(left))
     }
 
-    func finish(yes: Bool = false, at now: ContinuousClock.Instant = .now) {
+    func finish(yes: Bool = false, at now: TimeInterval = Mono.now()) {
         guard decision == nil else { return }
-        let result: CardDecision = now >= deadline ? .timedOut : (yes && origin.matches(preview) ? .yes : .deny)
+        let result: ConfirmationAnswer = remaining(at: now) == 0 ? .timedOut : (yes && origin.matches(preview) ? .yes : .no)
         decision = result
         commands.resolve(id: id, decision: result)
     }
@@ -79,16 +107,21 @@ public enum CardDecision: Equatable {
     }
 
     func awaitTimeout() async {
-        do { try await Task.sleep(until: deadline, clock: .continuous) }
-        catch { return }
+        while decision == nil {
+            let delay = deadline - Mono.now()
+            guard delay.isFinite, delay > 0 else { break }
+            do { try await Task.sleep(for: .seconds(delay)) }
+            catch { return }
+        }
         finish()
     }
 }
 
+/// Host in a nonactivating panel at the overlay’s aboveLevelRawValue or higher.
 public struct ConfirmationCard: View {
-    let request: ConfirmationRequest
+    let request: ConfirmationCardModel
 
-    public init(request: ConfirmationRequest) { self.request = request }
+    public init(request: ConfirmationCardModel) { self.request = request }
 
     private var previewText: some View {
         Text(verbatim: request.preview)
@@ -104,17 +137,22 @@ public struct ConfirmationCard: View {
                 Text("Came from: screen text in \(app)")
             }
             .padding(10).background(.orange.opacity(0.24), in: RoundedRectangle(cornerRadius: 8))
-        case let .user(words, span):
-            if !request.origin.matches(request.preview) {
-                Text("Came from: unverified text. Approval is disabled.")
-            } else if let span {
-                let before = String(words.prefix(span.lowerBound))
-                let after = String(words.dropFirst(span.upperBound))
+        case let .userWords(words, _):
+            if let span = request.origin.verifiedSpan(for: request.preview) {
+                let before = String(words[..<span.lowerBound])
+                let after = String(words[span.upperBound...])
                 Text("Came from: your words “\(before)\(Text(verbatim: request.preview).underline())\(after)”")
             } else {
-                Text("Came from: your words “\(words)”")
+                Text("Came from: unverified text. Approval is disabled.")
             }
         }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
+        Button(request.approve) { request.finish(yes: true) }
+            .accessibilityHint("Approve this action once")
+            .disabled(!request.origin.matches(request.preview))
     }
 
     public var body: some View {
@@ -128,33 +166,35 @@ public struct ConfirmationCard: View {
             Text(verbatim: request.category).font(.headline)
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(.orange.opacity(0.18), in: Capsule())
+            if request.origin.fromScreen { source.fixedSize(horizontal: false, vertical: true) }
             Text(verbatim: request.question).font(.title2.bold())
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .vertical) {
                 previewText.fixedSize(horizontal: false, vertical: true)
                 ScrollView { previewText }
             }
-            .frame(maxHeight: 112).padding(12)
+            .frame(maxHeight: 112).fixedSize(horizontal: false, vertical: true).padding(12)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-            source.fixedSize(horizontal: false, vertical: true)
+            if !request.origin.fromScreen { source.fixedSize(horizontal: false, vertical: true) }
             Text("Why: \(request.reason)").fixedSize(horizontal: false, vertical: true)
             Divider()
             if let decision = request.decision {
                 switch decision {
                 case .yes: Text("Approved once").bold()
-                case .deny: Text("Denied").bold()
+                case .no: Text("Denied").bold()
                 case .timedOut: Text("Timed out · Action cancelled").bold()
                 }
             } else {
-                TimelineView(.explicit(request.ticks)) { _ in
+                TimelineView(.periodic(from: request.tickStart, by: 1)) { _ in
                     Label("Denies in \(request.remaining()) s", systemImage: "timer").monospacedDigit()
                 }
-                HStack {
-                    Spacer()
-                    Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
-                    Button(request.approve) { request.finish(yes: true) }
-                        .accessibilityHint("Approve this action once")
-                        .disabled(!request.origin.matches(request.preview))
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Spacer()
+                        choices
+                    }
+                    VStack(alignment: .trailing) { choices }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }.controlSize(.large)
             }
         }
@@ -169,17 +209,17 @@ public struct ConfirmationCard: View {
 
 #if DEBUG
 struct SampleConfirmation: ConfirmationCommands {
-    func resolve(id: UUID, decision: CardDecision) {}
+    func resolve(id: UUID, decision: ConfirmationAnswer) {}
     func stopAll() {}
 }
 
 struct ConfirmationPreviews: PreviewProvider {
     static var previews: some View {
-        ConfirmationCard(request: ConfirmationRequest(
-            id: UUID(), question: "Send this message to Priya?",
-            preview: "Running ten minutes late. Please start without me.",
-            origin: .user(words: "Text Priya Running ten minutes late. Please start without me.", span: 11..<61), issued: .now, commands: SampleConfirmation(),
-            category: "Send message", reason: "Sending cannot be undone.", approve: "Yes, send", decline: "Don’t send"))
+        let text = "Running ten minutes late. Please start without me."
+        let request = ConfirmationRequest(category: .send, reason: "Sending cannot be undone.",
+            preview: text, origin: .userWords(text: "Text Priya " + text, span: 2..<10), issuedAt: Mono.now(),
+            app: "Messages", actionKind: .type)
+        return ConfirmationCard(request: ConfirmationCardModel(request: request, commands: SampleConfirmation()))
     }
 }
 #endif
