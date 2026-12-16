@@ -67,6 +67,7 @@ enum Entry {
     static func runUI(_ body: @escaping @MainActor () async throws -> Void) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        DecisionSettingsWindow.installStandardEditMenuIfNeeded()
         Task { @MainActor in
             do { try await body() } catch {
                 FileHandle.standardError.write(Data("error: \(error)\n".utf8))
@@ -106,10 +107,11 @@ enum BundleLaunch {
         return own
     }
 
-    /// Explains Accessibility if it is off (the switch is the user's).
+    /// Requests Input Monitoring and explains Accessibility if it is off (the switch is the user's).
     @MainActor
     static func checkGrants() async {
         NSApplication.shared.setActivationPolicy(.accessory)
+        _ = Permissions.requestInputMonitoring()
         if Permissions.accessibility(prompt: true) != .authorized {
             await alert(title: "SpaceWalk can't read your screen yet",
                         text: "Turn on Accessibility for SpaceWalk in System Settings > Privacy & Security > Accessibility, then quit and open it again. SpaceWalk uses it to read the buttons and fields in the app you're using.\n\n\(Bundle.main.bundleURL.path)")

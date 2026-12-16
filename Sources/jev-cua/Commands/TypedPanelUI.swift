@@ -37,13 +37,17 @@ final class TypedPanelUI {
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted. A dry run does not need it.
     init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
-          startup: LocalModelStartupHost? = nil, dryRun: Bool) {
+          startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil,
+          onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, dryRun: dryRun) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
+                if case .executed = event {
+                    await settings?.syncFallbackNotice()
+                }
             }
         }
         // The user's input reaches the runner: takeover, Esc twice and the kill-switch hotkey.
@@ -68,7 +72,12 @@ final class TypedPanelUI {
                 Text(Self.dryRunLine).font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
             }
-            PanelHostView(host: panel.host, startup: startup)
+            PanelHostView(
+                host: panel.host,
+                startup: startup,
+                settings: settings,
+                onOpenDecisionSettings: onOpenDecisionSettings
+            )
         })
         window.center()
         window.orderFrontRegardless()

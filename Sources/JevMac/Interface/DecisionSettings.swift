@@ -4,6 +4,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
     case eos = "Eos 0.8B"
     case jev = "Jev"
     case luna = "gpt-6-luna"
+    case gemini = "Gemini Decision 2"
 
     /// Match Decider.name from JevCore. Display labels are not backend identifiers.
     public var deciderName: String {
@@ -11,6 +12,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
         case .eos: "eos-0.8b"
         case .jev: "jev"
         case .luna: "gpt-6-luna"
+        case .gemini: "gemini-decision-2"
         }
     }
 
@@ -24,6 +26,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
         case .eos: "Local"
         case .jev: "TypeSafe"
         case .luna: "OpenAI"
+        case .gemini: "Google"
         }
     }
 
@@ -41,7 +44,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
         switch self {
         case .eos: "On this Mac · Free"
         case .jev: "Hosted · Estimated $0.011 per active hour"
-        case .luna: "Hosted · Estimated $0.027 per active hour"
+        case .luna, .gemini: "Hosted · Estimated $0.027 per active hour"
         }
     }
 
@@ -141,7 +144,8 @@ public struct DecisionSettings: View {
         if saving { return "Waiting…" }
         if unchanged { return "In use" }
         if selected == .eos { return "Use Eos" }
-        return selected == active && reuse ? "Save cap" : "Review hosted use"
+        if selected == active && reuse { return "Save cap" }
+        return reuse ? "Use \(selected.rawValue)" : "Save & use \(selected.rawValue)"
     }
     private var valid: Bool {
         if unchanged { return false }
@@ -155,12 +159,13 @@ public struct DecisionSettings: View {
     @State private var message = ""
     private let commands: any DecisionSettingsCommands
 
-    public init(active: DecisionChoice = .eos, dailyCapCents: Int? = nil,
-                saved: Set<DecisionChoice> = [], fallback: String? = nil, commands: any DecisionSettingsCommands) {
+    public init(active: DecisionChoice = .eos, initialSelection: DecisionChoice? = nil,
+                dailyCapCents: Int? = nil, saved: Set<DecisionChoice> = [], fallback: String? = nil,
+                commands: any DecisionSettingsCommands) {
         self.fallback = fallback
         _keys = State(initialValue: StoredKeys(active: active, saved: saved))
         self.commands = commands
-        _selected = State(initialValue: active)
+        _selected = State(initialValue: initialSelection ?? active)
         let cap = dailyCapCents ?? 50
         _savedCap = State(initialValue: cap)
         _dollars = State(initialValue: "\(cap / 100)." + String(format: "%02d", cap % 100))
@@ -249,7 +254,7 @@ public struct DecisionSettings: View {
         .onChange(of: key) { if !saving { cancelTest(); message = "" } }
         .onDisappear { cancelTest(); key = "" }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(24).frame(width: 500, alignment: .leading)
+        .padding(24).frame(width: 560, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 18))
     }
 
@@ -260,6 +265,11 @@ public struct DecisionSettings: View {
 
     @ViewBuilder private var hosted: some View {
         Text("Each step sends \(selected.provider) your words, your custom instructions, and the text and button names in the window SpaceWalk sees. No pictures.")
+        if selected == .gemini {
+            Text("Use a billing-enabled (paid tier) Google AI key so submitted text isn’t used to improve Google products.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
         Text("Costs vary. If the service fails or times out, Eos takes that step and SpaceWalk logs the fallback.")
         HStack {
             if reuse {
@@ -292,7 +302,7 @@ public struct DecisionSettings: View {
             Text("Enter a positive dollar amount with up to two decimal places.")
         }
         if !reuse {
-            Text("Test sends only the key. After approval SpaceWalk checks the key and saves it in Keychain.")
+            Text("Test checks only the key. Saving validates the key with \(selected.provider) and stores it in Keychain.")
                 .foregroundStyle(.secondary)
         }
     }
