@@ -97,6 +97,31 @@ struct KeyCheck: Equatable {
     }
 }
 
+struct KeyRemovalDialog: View {
+    let choice: DecisionChoice
+    let inUse: Bool
+    let cancel: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Remove your \(choice.rawValue) key?", systemImage: "key").font(.title2.bold())
+            Text(inUse
+                ? "SpaceWalk will switch to Eos, then delete the \(choice.rawValue) key from this Mac’s Keychain."
+                : "This deletes the \(choice.rawValue) key from this Mac’s Keychain. Other saved keys stay.")
+            Text("To use \(choice.rawValue) again, you’ll need to paste the key again.")
+            HStack {
+                Spacer()
+                Button("Remove key", role: .destructive, action: remove)
+                    .accessibilityLabel("Remove key for \(choice.rawValue)")
+                Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22).frame(width: 400, alignment: .leading)
+        .background(.background)
+    }
+}
+
 public struct DecisionSettings: View {
     @State private var selected: DecisionChoice
     @State private var keys: StoredKeys
@@ -183,12 +208,17 @@ public struct DecisionSettings: View {
             } else {
                 hosted
             }
-            ForEach(keys.removable, id: \.self) { choice in
-                HStack {
-                    Label("\(choice.rawValue) · Keychain", systemImage: "key")
-                    Spacer()
-                    Button("Remove key", role: .destructive) { pendingRemoval = choice }
-                        .accessibilityLabel("Remove key for \(choice.rawValue)")
+            if selected == .eos && !keys.removable.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Saved keys").font(.headline)
+                    Text("Kept on this Mac so you can switch back.")
+                    ForEach(keys.removable, id: \.self) { choice in
+                        HStack {
+                            Label(choice.rawValue, systemImage: "key")
+                            Spacer()
+                            removeButton(choice)
+                        }
+                    }
                 }
             }
             Divider()
@@ -202,22 +232,29 @@ public struct DecisionSettings: View {
             }
         }
         .disabled(saving)
-        .confirmationDialog("Remove key from Keychain?", isPresented: Binding(
+        .sheet(isPresented: Binding(
             get: { pendingRemoval != nil },
             set: { if !$0 { pendingRemoval = nil } }
-        ), presenting: pendingRemoval) { choice in
-            Button("Remove key", role: .destructive) { remove(choice) }
-            Button("Cancel", role: .cancel) {}
-        } message: { choice in
-            Text(choice == active
-                 ? "Switch to Eos first, then remove the \(choice.rawValue) key from this Mac."
-                 : "Remove the \(choice.rawValue) key from this Mac. Other keys will stay saved.")
+        )) {
+            if let choice = pendingRemoval {
+                KeyRemovalDialog(choice: choice, inUse: choice == active, cancel: {
+                    pendingRemoval = nil
+                }, remove: {
+                    pendingRemoval = nil
+                    remove(choice)
+                })
+            }
         }
         .onChange(of: key) { if !saving { cancelTest(); message = "" } }
         .onDisappear { cancelTest(); key = "" }
         .fixedSize(horizontal: false, vertical: true)
         .padding(24).frame(width: 500, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func removeButton(_ choice: DecisionChoice) -> some View {
+        Button("Remove key", role: .destructive) { pendingRemoval = choice }
+            .accessibilityLabel("Remove key for \(choice.rawValue)")
     }
 
     @ViewBuilder private var hosted: some View {
@@ -228,6 +265,7 @@ public struct DecisionSettings: View {
                 Label("Key saved in Keychain", systemImage: "key")
                 Spacer()
                 Button("Replace") { replacing = true }
+                removeButton(selected)
             } else {
                 Text("\(selected.provider) key")
                 SecureField("Enter key", text: $key)
@@ -239,6 +277,7 @@ public struct DecisionSettings: View {
                 .accessibilityLabel("Test key with \(selected.provider)")
             }
         }
+        if replacing && keys.saved.contains(selected) { removeButton(selected) }
         HStack {
             Text("Daily cap · US $")
             TextField("0.50", text: $dollars).textFieldStyle(.plain)
@@ -287,8 +326,15 @@ public struct DecisionSettings: View {
             replacing = false
         }
         Task {
+            let wasActive = choice == active
             let removed = await keys.remove(choice, using: commands)
-            message = removed ? "\(choice.rawValue) key removed." : "Key not removed. Try again."
+            if removed {
+                message = "\(choice.rawValue) key removed."
+            } else if wasActive && active == .eos {
+                message = "Switched to Eos, but the \(choice.rawValue) key wasn’t removed. Try again."
+            } else {
+                message = "Key not removed. Try again."
+            }
             saving = false
         }
     }
