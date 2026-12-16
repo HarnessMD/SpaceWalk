@@ -1,0 +1,83 @@
+import Foundation
+
+/// The actions a decider may pick from for one step, built by code from the screen and the user's
+/// words. The decider picks an id and, for typed text, one of the user's own spans; it adds nothing.
+///
+/// What is never offered: a withheld or denied control, a password field, a control without a label
+/// (nobody could say what it does), and anything inside an app on the deny list. The safety gate still
+/// judges whatever is picked.
+public enum StepCandidates {
+    /// Small enough for a local model's prompt. Clicks are cut first, the least related to the words.
+    public static let cap = 40
+    static let maxMenus = 8
+    static let maxQueries = 3
+
+    public static func build(from o: Observation, words raw: String, spans: SpanSet, cap: Int = cap) -> [Candidate] {
+        let said = Set(tokens(raw)), phrase = " " + tokens(raw).joined(separator: " ") + " "
+        var actions: [(action: Action, target: Element?, payload: String?, post: String)] = []
+        func add(_ action: Action, target: Element? = nil, payload: String? = nil, post: String) { actions.append((action, target, payload, post)) }
+
+        for app in Config.apps where app.bundleId != o.app.bundleId && app.bundleId != "com.apple.systempreferences" {
+            let names = app.spoken.components(separatedBy: ", ") + [app.name]
+            if names.contains(where: { phrase.contains(" " + tokens($0).joined(separator: " ") + " ") }) {
+                add(.openApp(bundleId: app.bundleId, name: app.name), post: "frontmost app is \(app.bundleId)")
+            }
+        }
+        for url in spans.urls.prefix(maxQueries) {
+            if let address = Spans.toHttpURL(url.text) { add(.openSite(url: address, label: url.text), payload: url.text, post: "active tab host matches") }
+        }
+        if !said.isDisjoint(with: ["search", "google", "look", "find", "youtube", "wikipedia"]) {
+            let named = Config.sites.filter { said.contains($0.option) }
+            let site = named.first ?? Config.site(option: Config.defaultSearchSite)
+            if let site, let template = site.search {
+                for q in spans.payload.prefix(maxQueries) {
+                    guard let encoded = q.text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { continue }
+                    add(.webSearch(url: template.replacingOccurrences(of: "%s", with: encoded), query: q.text, site: site.option), payload: q.text,
+                        post: "active tab URL contains \(site.option) search for the query")
+                }
+            }
+        }
+
+        var clicks: [(element: Element, score: Int)] = []
+        if !o.unreadable {
+            if let text = spans.payload.first?.text {
+                // One per field: which words go in is the decider's separate pick among the spans.
+                let fields = o.elements.filter { $0.editable && !$0.secure }
+                for f in fields { add(.typeText(text: text), target: f, payload: text, post: "the field contains the text") }
+                if let focused = o.focusedField, !focused.secure { add(.typeText(text: text), payload: text, post: "the focused field contains the text") }
+            }
+            let menus = o.menus.filter { !Config.isMenuDenied(path: $0.path) }.map { ($0, overlap($0.path, said)) }.filter { $0.1 > 0 }
+            for (menu, _) in menus.sorted(by: { $0.1 > $1.1 }).prefix(maxMenus) { add(.menuItem(id: menu.id, path: menu.path), post: "the menu command ran") }
+            if o.focusedField?.secure != true { add(.pressEnter, post: "the screen changed") }
+            add(.pressEscape, post: "the screen changed")
+            for d in [ScrollDirection.down, .up] { add(.scroll(direction: d, amount: .page), post: "the view scrolled \(d.rawValue)") }
+            if Config.browserBundleIds.contains(o.app.bundleId) { add(.goBack, post: "the previous page is shown") }
+            for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && !Config.isDenied(text: e.text) {
+                // Static text does nothing when clicked, unless it was only seen as pixels: then it may be a button.
+                if e.role == "text", e.fromPixels != true { continue }
+                if Policy.closesMoreThanATab(e, transcript: raw) { continue }
+                clicks.append((e, overlap(e.text, said)))
+            }
+        }
+        // The best matches keep their reading order, so the same screen gives the same list.
+        let room = max(0, cap - actions.count)
+        let chosen = Set(clicks.enumerated().sorted { ($1.element.score, $0.offset) < ($0.element.score, $1.offset) }.prefix(room).map(\.offset))
+        for (i, c) in clicks.enumerated() where chosen.contains(i) { add(.clickElement(elementId: c.element.id), target: c.element, post: "the screen changed") }
+
+        return actions.prefix(cap).enumerated().map { i, a in
+            Candidate(id: String(format: "c%02d", i + 1), snapshotId: o.snapshotId, action: a.action, targetElementId: a.target?.id, payload: a.payload,
+                      expectedPostcondition: a.post, label: a.target.map(\.text))
+        }
+    }
+
+    static func tokens(_ s: String) -> [String] {
+        s.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.lowercased() }
+    }
+
+    static func overlap(_ label: String, _ said: Set<String>) -> Int { Set(tokens(label)).intersection(said).count }
+}
+
+extension Observation {
+    /// Nothing inside this app may be clicked or typed into. Opening another app is still fine.
+    var unreadable: Bool { Config.denyApps.contains(app.bundleId) }
+}
