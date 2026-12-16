@@ -195,10 +195,12 @@ public actor ActionRunner {
     /// never act in an app it was not decided for. Moves only when SpaceWalk itself opened or
     /// activated an app (a delegated step); cleared by `beginTask()`, `resume()` and `stop()`.
     public private(set) var pinnedApp: AppIdentity?
-    private var repinNext = false
+    /// After a step that opens an app: the app the pin may move to at the next step. Any other
+    /// app in front then is the user's doing, and a takeover.
+    private var repinTo: (@Sendable (AppIdentity) -> Bool)?
 
     /// A new user request starts: the next step pins whatever app it finds in front.
-    public func beginTask() { pinnedApp = nil; repinNext = false }
+    public func beginTask() { pinnedApp = nil; repinTo = nil }
     public static let ownActivationGrace = 1.0
 
     /// - Parameters:
@@ -260,14 +262,18 @@ public actor ActionRunner {
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
 
         // 0. The step must act in the task's app, on the element it was decided for.
-        if pinnedApp == nil || repinNext { pinnedApp = observation.app; repinNext = false }
+        if pinnedApp == nil { pinnedApp = observation.app }
+        if let expected = repinTo {
+            repinTo = nil
+            if expected(observation.app) { pinnedApp = observation.app }
+        }
         if let pin = pinnedApp, pin.pid != observation.app.pid {
             takeOver(reason: "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name).")
             return .cancelled("the front app is \(observation.app.name), not \(pin.name)")
         }
         targetApp = observation.app.pid
         if let d = step.decided, target?.role != d.role || target?.text != d.text {
-            return .refused("\(d.id) is not the element this step was decided for")
+            return .refused(Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField)))
         }
 
         // 1. The safety decision, on the fresh screen.
@@ -296,7 +302,7 @@ public actor ActionRunner {
             if let id = step.action.elementId {
                 guard let again = fresh.element(id: id), let t = target,
                       again.role == t.role, again.text == t.text, again.secure == t.secure else {
-                    return epoch == started ? .refused("element \(id) changed while waiting for your answer")
+                    return epoch == started ? .refused(Self.screenChanged(plain))
                                             : .cancelled("you took over before it ran")
                 }
             }
@@ -334,8 +340,8 @@ public actor ActionRunner {
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
             ownActivationUntil = now() + Self.ownActivationGrace
-            // SpaceWalk itself may have brought another app forward: the pin follows it.
-            repinNext = true
+            // SpaceWalk itself opened an app: the pin may follow it, and only to that app.
+            repinTo = Self.openedApp(by: c.action)
             return .delegated(out)
         default: break
         }
@@ -421,6 +427,28 @@ public actor ActionRunner {
         case .delegate(let c) where c.payload != nil: return step.span.map { .userWords(text: c.payload!, span: $0) }
         default: return .screen(app: app)
         }
+    }
+
+    /// The app a delegated action brings to the front, if it opens one. Menu commands, scrolls
+    /// and going back keep the pin.
+    static func openedApp(by action: Action) -> (@Sendable (AppIdentity) -> Bool)? {
+        switch action {
+        case .openApp(let id, _): let id = id.lowercased(); return { $0.bundleId.lowercased() == id }
+        case .openSite, .webSearch: return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
+        case .newNote: return { $0.bundleId.lowercased() == "com.apple.notes" }
+        default: return nil
+        }
+    }
+
+    /// "The screen changed before I could click Bold, so nothing was clicked." No element ids.
+    static func screenChanged(_ plain: String?) -> String {
+        guard let plain, let space = plain.firstIndex(of: " ") else {
+            return "The screen changed before I could do that, so nothing was done."
+        }
+        let verb = plain[..<space].lowercased()
+        let done = ["click": "clicked", "type": "typed", "press": "pressed", "scroll": "scrolled",
+                    "open": "opened", "choose": "chosen"][verb] ?? "done"
+        return "The screen changed before I could \(verb)\(plain[space...]), so nothing was \(done)."
     }
 
     /// The card's verb, from the action's type only.

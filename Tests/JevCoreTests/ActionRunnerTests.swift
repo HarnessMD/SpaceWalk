@@ -288,6 +288,30 @@ struct ActionRunnerTests {
         #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)])
     }
 
+    @Test func theUserSwitchingAppsWhileSpaceWalkOpensOneIsStillATakeover() async {
+        // Pam's race: "open Notes" is launching, the user clicks into Mail; the pin must not follow.
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, perception: ScreenSequence([Self.notesScreen, Self.mailScreen]), inner: FakeInner())
+        let open = Candidate(id: "c7", snapshotId: "s1", action: .openApp(bundleId: "com.apple.Notes", name: "Notes"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open)), .init(.type(text: "milk", elementId: nil))])
+        let results = await r.run()
+        #expect(results.last?.1 == .cancelled("the front app is Mail, not Notes"))
+        #expect(await sink.events.isEmpty, "nothing typed in Mail")
+    }
+
+    @Test func menuCommandsKeepThePin() {
+        #expect(ActionRunner.openedApp(by: .menuItem(id: "m1", path: "File › New")) == nil)
+        #expect(ActionRunner.openedApp(by: .goBack) == nil)
+        #expect(ActionRunner.openedApp(by: .openApp(bundleId: "com.apple.mail", name: "Mail"))?(Self.mail) == true)
+        #expect(ActionRunner.openedApp(by: .openSite(url: "https://example.com", label: "Example"))?(Self.mail) == false)
+    }
+
+    @Test func refusalsUsePlainWords() {
+        #expect(ActionRunner.screenChanged("Click Bold") == "The screen changed before I could click Bold, so nothing was clicked.")
+        #expect(ActionRunner.screenChanged("Type in Search") == "The screen changed before I could type in Search, so nothing was typed.")
+        #expect(ActionRunner.screenChanged(nil) == "The screen changed before I could do that, so nothing was done.")
+    }
+
     @Test func aNewRequestPinsTheAppInFront() async {
         let r = Self.runner(RecordingEventSink(), perception: ScreenSequence([Self.notesScreen, Self.mailScreen]))
         await r.enqueue([.init(.key(.named(.tab)))])
@@ -304,7 +328,7 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let ex = GatedExecutorTests.exec(sink, perception: ScreenFake(later))
         let o = await ex.execute(GatedExecutorTests.cand(.clickElement(elementId: "e02"), target: "e02"), observation: Self.notesScreen)
-        #expect(o.result.detail == "refused: e02 is not the element this step was decided for")
+        #expect(o.result.detail == "refused: The screen changed before I could click Bold, so nothing was clicked.")
         #expect(await sink.events.isEmpty)
     }
 
@@ -405,7 +429,7 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let r = Self.runner(sink, confirmer: ScriptedConfirmer(.yes), perception: ScreenFake(before, afterInvalidate: after))
         await r.enqueue([.init(.click(elementId: "e03"))])
-        #expect(await r.run().map(\.1) == [.refused("element e03 changed while waiting for your answer")])
+        #expect(await r.run().map(\.1) == [.refused("The screen changed before I could click Delete draft, so nothing was clicked.")])
         #expect(await sink.events.isEmpty)
     }
 

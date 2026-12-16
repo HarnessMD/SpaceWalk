@@ -23,7 +23,7 @@ Code: `Sources/JevCore/Actuation/` (gate, runner, events), `Sources/JevMac/Actua
 ### The task's app is pinned (Pam's guard)
 Observation and keys follow the front app, and element ids are per-walk indices. So:
 - The first step of a task pins its app (`beginTask()` starts a new one).
-- If the front app at any later step is another app, that is a takeover: "You switched to Mail, so SpaceWalk stopped working in Notes." The pin moves only after a delegated step, when SpaceWalk itself may have opened or activated an app.
+- If the front app at any later step is another app, that is a takeover: "You switched to Mail, so SpaceWalk stopped working in Notes." The pin moves only after a step that opens an app (open app, open a site, new note), and only to that app. Any other app in front then is a takeover. Menu commands, scrolls and going back keep the pin. Until Jim's pinned-pid Perceiving seam lands, this applies in Drive mode too.
 - A step built from a candidate also refuses if the fresh element's role or text differs from the element it was decided on.
 
 The proper fix is to observe the pinned app by pid and post to its pid while it is in the background. That changes the Perceiving seam, so it waits for Kevin.
