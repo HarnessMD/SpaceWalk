@@ -20,16 +20,17 @@ final class TypedPanelUI {
     let window: NSPanel
     let cursor: AgentCursorOverlay
     let monitor: InputMonitor
+    let lock: ActingLock
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
         + "Turn on the app that runs jev-cua in System Settings > Privacy & Security > Input Monitoring, then run it again.\n"
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted.
-    init?(perception: MacPerception, decider: any Decider, inner: any Executing, ui: RunUI,
+    init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
           startup: LocalModelStartupHost? = nil) {
         let cursor = AgentCursorOverlay()
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner) { event in
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
@@ -54,11 +55,14 @@ final class TypedPanelUI {
         window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host, startup: startup))
         window.center()
         window.orderFrontRegardless()
-        self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor
+        self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
     }
 
-    /// The panic path (mouse to the corner) stops the panel's task too.
-    func stop() async { await panel.host.runner.stop() }
+    /// The mouse corner while voice is paused: voice has nothing to cancel, but a panel request
+    /// may be running.
+    func stopIfActing() async {
+        await panel.host.stopIfActing()
+    }
 
     func close() {
         monitor.stop()

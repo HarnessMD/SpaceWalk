@@ -138,7 +138,10 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
         case .dispatched: return nil
         case .executed(_, let o):
             switch o.verification.outcome {
-            case .failed: return o.result.detail == Browser.profilePickerDetail ? "Close Chrome's profile picker, then try again" : "That did not work"
+            case .failed:
+                if o.result.detail == Browser.profilePickerDetail { return "Close Chrome's profile picker, then try again" }
+                if o.result.detail == ActingLock.refusal(.voice) { return o.result.detail }   // the panel is acting (#69)
+                return "That did not work"
             default: return nil
             }
         case .pendingConfirmation(let c):

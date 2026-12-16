@@ -20,11 +20,12 @@ public struct TypedPanel {
     /// - Parameters:
     ///   - inner: runs the steps the runner delegates once they pass the gate: opening an app,
     ///     menu commands, searches, scrolling.
+    ///   - lock: shared with the voice session when both run (#69): one acts at a time.
     ///   - sink: the event sink. Leave it nil in the app for the live sink, which refuses
     ///     everything without SPACEWALK_LIVE_INPUT=vm-only. Tests pass a recording sink.
     ///   - dryRun: show every step and send nothing. `sink` and `inner` are not used at all then.
     public init(perception base: any Perceiving & ElementResolving, decider: any Decider, inner: (any Executing)?,
-                confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false,
+                confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false, lock: ActingLock? = nil,
                 sink: (any EventSink)? = nil, dryRun: Bool = false, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         let live = LiveElements(base)
         // The session is made before the host, and calls in off the main actor.
@@ -35,7 +36,7 @@ public struct TypedPanel {
         }
         let sink: any EventSink = dryRun ? DryRunSink() : sink ?? live.sink()
         let inner: (any Executing)? = dryRun ? DryRunExecutor() : inner
-        host = PanelHost(replanner: session) { events in
+        host = PanelHost(replanner: session, lock: lock) { events in
             let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer && !dryRun,
                                       ownPid: ProcessInfo.processInfo.processIdentifier,
                                       onEvent: { events($0); onEvent($0) })
