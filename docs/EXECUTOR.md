@@ -20,4 +20,12 @@ Code: `Sources/JevCore/Actuation/` (gate, runner, events), `Sources/JevMac/Actua
 - **Esc twice and the kill-switch hotkey** (ctrl+opt+cmd+period) stop everything in every mode.
 - **A takeover** cancels every queued step and pauses. Nothing resumes by itself; only `resume()` does.
 
+### The task's app is pinned (Pam's guard)
+Observation and keys follow the front app, and element ids are per-walk indices. So:
+- The first step of a task pins its app (`beginTask()` starts a new one).
+- If the front app at any later step is another app, that is a takeover: "You switched to Mail, so SpaceWalk stopped working in Notes." The pin moves only after a delegated step, when SpaceWalk itself may have opened or activated an app.
+- A step built from a candidate also refuses if the fresh element's role or text differs from the element it was decided on.
+
+The proper fix is to observe the pinned app by pid and post to its pid while it is in the background. That changes the Perceiving seam, so it waits for Kevin.
+
 Rule in code: `InputObservation.cancels(targetApp:pointerBorrowed:)`. Tests: `ActionRunnerTests` (takeover rule section).

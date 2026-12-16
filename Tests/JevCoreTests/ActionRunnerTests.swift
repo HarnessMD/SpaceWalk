@@ -25,6 +25,15 @@ actor ScreenFake: Perceiving {
     func invalidate() async { if let afterInvalidate { current = afterInvalidate } }
 }
 
+/// The element-list seam, faked as a sequence: each observe() returns the next screen, the
+/// last one repeating. For "the user clicked into another app between steps".
+actor ScreenSequence: Perceiving {
+    private var screens: [Observation]
+    init(_ s: [Observation]) { screens = s }
+    func observe() async -> Observation { screens.count > 1 ? screens.removeFirst() : screens[0] }
+    func invalidate() async {}
+}
+
 /// The executor seam, faked, for delegated candidates.
 actor FakeInner: Executing {
     var ran: [Candidate] = []
@@ -243,6 +252,55 @@ struct ActionRunnerTests {
         #expect(q?.preview == "Send to Alex")
         #expect(q?.reason.contains("Alex") == false && q?.reason.contains("Send to") == false)
         #expect(q?.origin == .screen(app: "Messages"))
+    }
+
+    // MARK: Pam's guard: the task's app is pinned
+
+    static let mail = AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 5)
+    static let mailScreen = screen([el("e01", "Inbox", role: "row", x: 0), el("e02", "Archive"), el("e03", "Delete")], app: mail)
+
+    @Test func aStepNeverActsInAnAppTheUserSwitchedTo() async {
+        // A Dock click to Mail is not a takeover in background mode, but "e02" in Mail is not
+        // the e02 that was decided in Notes.
+        let sink = RecordingEventSink()
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, perception: ScreenSequence([Self.notesScreen, Self.mailScreen]))
+        await r.enqueue([.init(.click(elementId: "e02")), .init(.click(elementId: "e02")), .init(.key(.named(.tab)))])
+        let results = await r.run()
+        #expect(results.map(\.1) == [.done, .cancelled("the front app is Mail, not Notes")])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)], "nothing in Mail")
+        #expect(await r.state == .paused && r.queue.isEmpty)
+        #expect(events.all.contains { if case .cancelled(let why) = $0 { return why == "You switched to Mail, so SpaceWalk stopped working in Notes." }; return false })
+    }
+
+    @Test func thePinFollowsAnAppSpaceWalkOpenedItself() async {
+        let sink = RecordingEventSink()
+        let r = Self.runner(sink, perception: ScreenSequence([Self.notesScreen, Self.mailScreen]), inner: FakeInner())
+        let open = Candidate(id: "c6", snapshotId: "s1", action: .openApp(bundleId: "com.apple.mail", name: "Mail"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open)), .init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1).count == 2)
+        #expect(await r.pinnedApp == Self.mail)
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)])
+    }
+
+    @Test func aNewRequestPinsTheAppInFront() async {
+        let r = Self.runner(RecordingEventSink(), perception: ScreenSequence([Self.notesScreen, Self.mailScreen]))
+        await r.enqueue([.init(.key(.named(.tab)))])
+        _ = await r.run()
+        await r.beginTask()
+        await r.enqueue([.init(.key(.named(.tab)))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await r.pinnedApp == Self.mail)
+    }
+
+    @Test func theFreshElementMustBeTheDecidedOne() async {
+        // Decided on "Bold"; by the time it runs, e02 is "Delete" in the same app.
+        let later = Self.screen([Self.el("e01", "Body", role: "textarea", x: 0), Self.el("e02", "Delete")])
+        let sink = RecordingEventSink()
+        let ex = GatedExecutorTests.exec(sink, perception: ScreenFake(later))
+        let o = await ex.execute(GatedExecutorTests.cand(.clickElement(elementId: "e02"), target: "e02"), observation: Self.notesScreen)
+        #expect(o.result.detail == "refused: e02 is not the element this step was decided for")
+        #expect(await sink.events.isEmpty)
     }
 
     @Test func idleInputIsNotATakeover() async {

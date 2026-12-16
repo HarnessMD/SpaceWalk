@@ -101,8 +101,13 @@ public actor ActionRunner {
         /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
         /// that needs a Yes and has no span is refused: its text is not the user's words.
         public var span: Range<Int>?
-        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil) {
+        /// The target element as it was when the step was decided. Element ids are per-walk
+        /// indices, so the fresh element must still have the same role and text.
+        public var decided: Element?
+        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
+                    decided: Element? = nil) {
             self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
+            self.decided = decided
         }
     }
 
@@ -185,6 +190,15 @@ public actor ActionRunner {
     /// A delegated step (open an app) brings its app to the front itself: activations until
     /// this time are ours, not the user's.
     private var ownActivationUntil: Double = -.infinity
+    /// The task's app, pinned at its first step (Pam's guard). Background mode lets the user
+    /// click into other apps, but observation and keys follow the front app, so a step must
+    /// never act in an app it was not decided for. Moves only when SpaceWalk itself opened or
+    /// activated an app (a delegated step); cleared by `beginTask()`, `resume()` and `stop()`.
+    public private(set) var pinnedApp: AppIdentity?
+    private var repinNext = false
+
+    /// A new user request starts: the next step pins whatever app it finds in front.
+    public func beginTask() { pinnedApp = nil; repinNext = false }
     public static let ownActivationGrace = 1.0
 
     /// - Parameters:
@@ -244,7 +258,17 @@ public actor ActionRunner {
         let observation = await perception.observe()
         let target = step.action.elementId.flatMap { observation.element(id: $0) }
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
+
+        // 0. The step must act in the task's app, on the element it was decided for.
+        if pinnedApp == nil || repinNext { pinnedApp = observation.app; repinNext = false }
+        if let pin = pinnedApp, pin.pid != observation.app.pid {
+            takeOver(reason: "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name).")
+            return .cancelled("the front app is \(observation.app.name), not \(pin.name)")
+        }
         targetApp = observation.app.pid
+        if let d = step.decided, target?.role != d.role || target?.text != d.text {
+            return .refused("\(d.id) is not the element this step was decided for")
+        }
 
         // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
@@ -310,6 +334,8 @@ public actor ActionRunner {
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
             ownActivationUntil = now() + Self.ownActivationGrace
+            // SpaceWalk itself may have brought another app forward: the pin follows it.
+            repinNext = true
             return .delegated(out)
         default: break
         }
@@ -547,19 +573,20 @@ public actor ActionRunner {
     }
 
     /// The user took over (see `InputObservation.cancels`): cancel every queued action and pause.
-    public func takeOver() {
+    public func takeOver(reason: String? = nil) {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
         state = .paused
         note(.tookOver(dropped: dropped))
         cursor(AgentCursorState(.paused, at: lastPoint))
-        onEvent(.cancelled(reason: dropped > 0 ? "you took over; \(dropped) queued steps cancelled" : "you took over"))
+        onEvent(.cancelled(reason: reason ?? (dropped > 0 ? "you took over; \(dropped) queued steps cancelled" : "you took over")))
     }
 
     /// The kill switch or the Stop button: cancel everything and stop the task.
     public func stop() {
         let dropped = cancelAll()
         state = .stopped
+        beginTask()
         note(.stopped(dropped: dropped))
         cursor(.hidden)
         onEvent(.cancelled(reason: "stopped"))
@@ -569,6 +596,7 @@ public actor ActionRunner {
     public func resume() {
         guard state == .paused || state == .stopped else { return }
         state = .ready
+        beginTask()
         note(.resumed)
         cursor(AgentCursorState(.idle, at: lastPoint))
     }
@@ -600,8 +628,8 @@ public struct GatedExecutor: Executing {
 
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c, span: span) }
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c, span: span, decided: decided) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -619,7 +647,8 @@ public struct GatedExecutor: Executing {
                              verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
-        let steps = Self.steps(for: candidate, span: span(candidate))
+        let steps = Self.steps(for: candidate, span: span(candidate),
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) })
         guard await runner.enqueue(steps) else { return out(.failed, "paused: you took over or stopped; resume first") }
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.
