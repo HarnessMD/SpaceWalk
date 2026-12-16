@@ -12,9 +12,15 @@ struct LockedListGateTests {
     static let notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 1)
     static let textField = FocusedField(role: "textarea", label: "Note body")
 
+    static let chrome = AppIdentity(name: "Google Chrome", bundleId: "com.google.Chrome", pid: 1)
+    static let vscode = AppIdentity(name: "Code", bundleId: "com.microsoft.VSCode", pid: 1)
+
     static func judge(_ a: AgentAction, held: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
-                      app: AppIdentity? = finder, risky: Bool = false) -> GateVerdict {
-        LockedListGate.judge(GateRequest(action: a, heldModifiers: held, target: target, focused: focused, app: app, modelRiskHigh: risky))
+                      app: AppIdentity? = finder, risky: Bool = false, defaultButton: Element? = nil,
+                      focusedControl: Element? = nil, recognised: String? = nil, dialog: String? = nil) -> GateVerdict {
+        LockedListGate.judge(GateRequest(action: a, heldModifiers: held, target: target, focused: focused, app: app, modelRiskHigh: risky,
+                                         defaultButton: defaultButton, focusedControl: focusedControl,
+                                         recognisedText: recognised, dialogText: dialog))
     }
 
     // MARK: B1. The gate judges key combinations, not single keys.
@@ -137,5 +143,99 @@ struct LockedListGateTests {
         #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: Self.el("e01", "Send")).categories == [.send])
         #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: nil).isDenied)
         #expect(Self.judge(Self.candidate(.openSite(url: "https://example.com", label: "Example"))) == .allow)
+    }
+
+    // MARK: Kevin's review of #6: the bypasses
+
+    @Test func returnOutsideATextFieldJudgesTheDefaultButton() {
+        let ret = AgentAction.key(.named(.return))
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Delete")).categories == [.delete])
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Send")).categories == [.send])
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Save")) == .allow)
+        // Not readable: ask.
+        #expect(Self.judge(ret).categories == [.send])
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "")).categories == [.send])
+        #expect(Self.judge(Self.candidate(.pressEnter), defaultButton: Self.el("e05", "Move to Trash")).categories == [.delete])
+        // In a text field Return is a line, not the default button.
+        #expect(Self.judge(ret, focused: Self.textField, app: Self.notes) == .allow)
+    }
+
+    @Test func spaceOutsideATextFieldJudgesTheFocusedControl() {
+        let space = AgentAction.key(.named(.space))
+        #expect(Self.judge(space, focusedControl: Self.el("e06", "Empty Trash")).categories == [.delete])
+        #expect(Self.judge(space, focusedControl: Self.el("e06", "Show more")) == .allow)
+        #expect(Self.judge(space).categories == [.send])
+        #expect(Self.judge(.key(.char(" ")), focusedControl: Self.el("e06", "Publish")).categories == [.post])
+        #expect(Self.judge(space, focused: Self.textField, app: Self.notes) == .allow)
+    }
+
+    @Test func typingNeedsAnEditableTextField() {
+        // In Gmail on the web `#` deletes and `e` archives: letters without a text field are shortcuts.
+        #expect(Self.judge(.type(text: "#", elementId: nil), focused: nil, app: Self.chrome).isDenied)
+        #expect(Self.judge(.type(text: "e", elementId: "e01"), target: Self.el("e01", "Inbox", role: "row")).isDenied)
+        #expect(Self.judge(.type(text: "milk", elementId: "e01"), target: Self.el("e01", "Body", role: "textarea", editable: true)) == .allow)
+        #expect(Self.judge(.type(text: "milk", elementId: nil), focused: Self.textField, app: Self.notes) == .allow)
+        #expect(Self.judge(Self.candidate(.typeText(text: "e")), focused: nil).isDenied)
+    }
+
+    @Test func returnInAWebPageTextFieldNeedsAYes() {
+        let compose = FocusedField(role: "textarea", label: "Message")
+        let search = FocusedField(role: "textfield", label: "Address and search bar")
+        #expect(Self.judge(.key(.named(.return)), focused: compose, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(.type(text: "hi\n", elementId: nil), focused: compose, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(Self.candidate(.pressEnter), focused: compose, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(.key(.named(.return)), focused: search, app: Self.chrome) == .allow)
+        #expect(Self.judge(.key(.named(.return)), focused: FocusedField(role: "searchfield"), app: Self.chrome) == .allow)
+        #expect(Self.judge(.type(text: "cats\n", elementId: nil), focused: search, app: Self.chrome) == .allow)
+        #expect(Self.judge(.type(text: "hi", elementId: nil), focused: compose, app: Self.chrome) == .allow)
+    }
+
+    @Test func unlabelledButtonsInSendingAppsNeedAYes() {
+        let icon = Self.el("e07", "")
+        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.messages).categories == [.send])
+        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e07"), target: "e07"), target: icon, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.notes) == .allow)
+        #expect(Self.judge(.click(elementId: "e07"), target: Self.el("e07", "", role: "row"), app: Self.chrome) == .allow)
+    }
+
+    @Test func recognisedTextIsJudgedWithTheLabel() {
+        // A page labels its Send button "Next" for accessibility; the pixels say Send.
+        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", "Next"), app: Self.chrome, recognised: "Send").categories == [.send])
+        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", ""), app: Self.chrome, recognised: "Delete").categories == [.delete])
+        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", "Next"), app: Self.chrome, recognised: "Next") == .allow)
+    }
+
+    @Test func assentButtonsTakeTheirDialogsCategory() {
+        let dialog = "Are you sure you want to delete 3 messages?"
+        for label in ["OK", "Continue", "Yes", "Confirm"] {
+            #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", label), dialog: dialog).categories == [.delete], "\(label)")
+        }
+        #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", "OK"), dialog: "Saved.") == .allow)
+        #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", "Cancel"), dialog: dialog) == .allow)
+        // Return presses an OK default button the same way.
+        #expect(Self.judge(.key(.named(.return)), defaultButton: Self.el("e09", "OK"), dialog: "Sign out of iCloud?").categories == [.system])
+    }
+
+    @Test func addedWords() {
+        let cases: [(String, LockedCategory)] = [
+            ("Forward", .send), ("Don't Save", .delete), ("Don’t Save", .delete), ("Replace", .delete), ("Overwrite", .delete),
+            ("Log Out", .system), ("Sign out", .system), ("Restart", .system), ("Shut Down", .system), ("Force Quit", .system),
+            ("Block", .system), ("Order", .pay), ("Book", .pay), ("Reserve", .pay), ("Sell", .pay), ("Confirm purchase", .pay),
+        ]
+        for (label, cat) in cases {
+            #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", label)).categories.contains(cat), "\(label)")
+        }
+    }
+
+    @Test func activityMonitorAndEditorTerminals() {
+        let am = AppIdentity(name: "Activity Monitor", bundleId: "com.apple.ActivityMonitor", pid: 1)
+        #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Inspect"), app: am).categories == [.system])
+        let term = FocusedField(role: "textarea", label: "Terminal 1")
+        #expect(Self.judge(.key(.named(.return)), focused: term, app: Self.vscode).categories == [.shell])
+        #expect(Self.judge(.type(text: "rm -rf build\n", elementId: nil), focused: term, app: Self.vscode).categories == [.shell])
+        let idea = AppIdentity(name: "IntelliJ IDEA", bundleId: "com.jetbrains.intellij", pid: 1)
+        #expect(Self.judge(.key(.named(.return)), focused: term, app: idea).categories == [.shell])
+        #expect(Self.judge(.type(text: "let x = 1", elementId: nil), focused: term, app: Self.vscode) == .allow)
     }
 }

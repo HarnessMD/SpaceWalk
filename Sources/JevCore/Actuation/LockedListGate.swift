@@ -43,11 +43,27 @@ public struct GateRequest: Sendable, Equatable {
     public var app: AppIdentity?
     /// True when the decision model rated this step high or critical risk.
     public var modelRiskHigh: Bool
+    /// The window's default button (`AXDefaultButton`): what Return presses outside a text field.
+    /// Nil when it could not be read, which makes Return need a Yes.
+    public var defaultButton: Element?
+    /// The focused control when it is not a text field: what Space presses. Nil when unknown.
+    public var focusedControl: Element?
+    /// Text recognised on screen inside the target's frame. A page can label a Send button
+    /// "Next" for accessibility, so the gate judges both together.
+    public var recognisedText: String?
+    /// The text of the dialog or sheet the target sits in, for the OK/Continue/Yes rule.
+    public var dialogText: String?
+    /// The front tab's host in a browser, from `Observation.pageHost`. Not used yet: a list of
+    /// safe hosts can relax the browser Return rule later.
+    public var pageHost: String?
 
     public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
-                app: AppIdentity? = nil, modelRiskHigh: Bool = false) {
+                app: AppIdentity? = nil, modelRiskHigh: Bool = false, defaultButton: Element? = nil,
+                focusedControl: Element? = nil, recognisedText: String? = nil, dialogText: String? = nil, pageHost: String? = nil) {
         self.action = action; self.heldModifiers = heldModifiers; self.target = target
         self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh
+        self.defaultButton = defaultButton; self.focusedControl = focusedControl
+        self.recognisedText = recognisedText; self.dialogText = dialogText; self.pageHost = pageHost
     }
 }
 
@@ -66,21 +82,75 @@ public enum LockedListGate {
     ]
     public static let systemApps: Set<String> = [
         "com.apple.systempreferences", "com.apple.settings", "com.apple.keychainaccess", "com.apple.passwords",
-        "com.apple.installer", "com.apple.diskutility",
+        "com.apple.installer", "com.apple.diskutility", "com.apple.activitymonitor",
     ]
+    /// Browsers: web chat and web mail live here, so Return in a page's text field can send.
+    public static let browserApps: Set<String> = [
+        "com.apple.safari", "com.apple.safaritechnologypreview", "com.google.chrome", "com.google.chrome.canary",
+        "org.mozilla.firefox", "com.microsoft.edgemac", "company.thebrowser.browser", "com.brave.browser",
+        "com.operasoftware.opera", "com.vivaldi.vivaldi", "com.kagi.kagimacos", "org.chromium.chromium",
+        "app.zen-browser.zen", "com.duckduckgo.macos.browser",
+    ]
+    /// Editors with a built-in terminal: Return or a typed line break there can run a command.
+    public static let editorsWithTerminal: Set<String> = [
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.vscodium", "com.todesktop.230313mzl4w4u92",
+        "dev.zed.zed", "dev.zed.zed-preview", "com.exafunction.windsurf",
+    ]
+    static func isEditorWithTerminal(_ bundle: String) -> Bool {
+        editorsWithTerminal.contains(bundle) || bundle.hasPrefix("com.jetbrains.")
+    }
+
+    // MARK: fields
+
+    /// Roles a person types into.
+    static let textRoles: Set<String> = ["textfield", "textarea", "textbox", "searchfield", "combobox", "securetextfield"]
+
+    /// True when keyboard focus is in a text field, so letters are text rather than shortcuts.
+    static func isTextEntry(_ f: FocusedField?) -> Bool {
+        guard let f else { return false }
+        return textRoles.contains(f.role.lowercased())
+    }
+
+    static func isSearch(_ f: FocusedField?) -> Bool {
+        guard let f else { return false }
+        if f.role.lowercased() == "searchfield" { return true }
+        return words([f.label, f.placeholder].compactMap { $0 }.joined(separator: " ")).contains("search")
+    }
+
+    static func isSearch(_ e: Element) -> Bool { e.role.lowercased() == "searchfield" || words(e.text).contains("search") }
 
     // MARK: labels. Matched as whole words or whole phrases in the element's text, case ignored.
 
     static let labelWords: [(LockedCategory, [String])] = [
-        (.send, ["send", "submit", "send now", "reply all"]),
+        (.send, ["send", "submit", "send now", "reply all", "forward"]),
         (.delete, ["delete", "remove", "trash", "erase", "discard", "uninstall", "move to trash", "move to bin",
-                   "empty trash", "empty bin", "clear history", "clear all", "deactivate", "close account"]),
+                   "empty trash", "empty bin", "clear history", "clear all", "deactivate", "close account",
+                   "don't save", "replace", "overwrite"]),
         (.pay, ["pay", "buy", "purchase", "checkout", "check out", "place order", "confirm order", "subscribe",
-                "donate", "transfer", "add card", "upgrade", "pay now", "buy now"]),
+                "donate", "transfer", "add card", "upgrade", "pay now", "buy now", "order", "book", "reserve",
+                "sell", "confirm purchase"]),
         (.post, ["post", "publish", "tweet", "repost", "go live", "comment", "reply"]),
         (.sharing, ["share", "invite", "permissions", "permission", "grant access", "give access", "allow",
                     "make public", "change access", "add people", "collaborate", "unlock", "approve"]),
+        (.system, ["log out", "sign out", "restart", "shut down", "force quit", "block"]),
     ]
+
+    /// Buttons that only agree to what their dialog says.
+    static let assentWords: Set<[String]> = [["ok"], ["okay"], ["continue"], ["yes"], ["confirm"]]
+
+    /// The findings for pressing one button: its label and any text recognised inside it, judged
+    /// together, plus the dialog rule (OK in a dialog that mentions deleting is a delete).
+    static func buttonFindings(label: String, recognised: String?, dialog: String?) -> [GateFinding] {
+        let all = [label, recognised ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        var out = labelCategories(all)
+        if assentWords.contains(words(label)), let dialog, !dialog.isEmpty {
+            let quoted = dialog.count > 80 ? String(dialog.prefix(80)) + "…" : dialog
+            out += labelCategories(dialog).map {
+                GateFinding($0.category, "\"\(label)\" agrees to a dialog that says \"\(quoted)\"")
+            }
+        }
+        return out
+    }
 
     /// The words of a label, lowercased, split on anything that is not a letter or digit.
     static func words(_ text: String) -> [String] {
@@ -112,7 +182,7 @@ public enum LockedListGate {
     public static func comboFindings(_ combo: KeyCombo, focused: FocusedField?, app: AppIdentity?) -> [GateFinding] {
         let m = combo.modifiers
         let bundle = app?.bundleId.lowercased() ?? ""
-        let editingText = focused.map { !$0.secure } ?? false
+        let editingText = isTextEntry(focused) && focused?.secure != true
         var out: [GateFinding] = []
         switch combo.key {
         case .named(.delete), .named(.forwardDelete):
@@ -126,6 +196,11 @@ public enum LockedListGate {
                 out.append(GateFinding(.send, "\(combo.label) sends or submits in many apps"))
             } else if messagingApps.contains(bundle) {
                 out.append(GateFinding(.send, "\(combo.label) sends in \(app?.name ?? bundle)"))
+            } else if browserApps.contains(bundle), isTextEntry(focused), !isSearch(focused) {
+                out.append(GateFinding(.send, "\(combo.label) in a web page's text field can send (web chat or mail)"))
+            }
+            if !m.contains(.command), isEditorWithTerminal(bundle) {
+                out.append(GateFinding(.shell, "\(combo.label) can run a command in \(app?.name ?? bundle)'s terminal"))
             }
         case .named(.escape) where m.contains(.command) && m.contains(.option):
             out.append(GateFinding(.system, "\(combo.label) opens Force Quit"))
@@ -151,13 +226,55 @@ public enum LockedListGate {
         }
         // Held modifiers would turn the letters into shortcuts that no one judged.
         if !r.heldModifiers.isEmpty { return "typing while holding \(r.heldModifiers.label): release the keys first" }
+        // Without a text field, letters are single-key shortcuts (in Gmail `#` deletes, `e` archives).
+        if let t = r.target {
+            if !t.editable { return "\(t.id) is not a text field: the letters would act as shortcuts" }
+        } else if !isTextEntry(r.focused) {
+            return "no text field has focus: the letters would act as shortcuts"
+        }
         return nil
     }
 
     private static func typingFindings(_ text: String, _ r: GateRequest) -> [GateFinding] {
         let bundle = r.app?.bundleId.lowercased() ?? ""
-        guard text.contains(where: { $0 == "\n" || $0 == "\r" }), messagingApps.contains(bundle) else { return [] }
-        return [GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)")]
+        guard text.contains(where: { $0 == "\n" || $0 == "\r" }) else { return [] }
+        var out: [GateFinding] = []
+        if messagingApps.contains(bundle) {
+            out.append(GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)"))
+        } else if browserApps.contains(bundle), !(r.target.map(isSearch) ?? isSearch(r.focused)) {
+            out.append(GateFinding(.send, "a line break in a web page's text field can send (web chat or mail)"))
+        }
+        if isEditorWithTerminal(bundle) {
+            out.append(GateFinding(.shell, "a line break can run a command in \(r.app?.name ?? bundle)'s terminal"))
+        }
+        return out
+    }
+
+    /// Return and Space outside a text field press a button: the window's default button for
+    /// Return, the focused control for Space. That button is judged; if it can't be read, ask.
+    private static func buttonKeyFindings(_ combo: KeyCombo, _ r: GateRequest) -> [GateFinding] {
+        guard !combo.modifiers.contains(.command), !isTextEntry(r.focused) else { return [] }
+        let pressed: Element?, what: String
+        switch combo.key {
+        case .named(.return), .named(.enter): pressed = r.defaultButton; what = "the window's default button"
+        case .named(.space), .character(" "): pressed = r.focusedControl; what = "the focused control"
+        default: return []
+        }
+        guard let pressed, !words(pressed.text).isEmpty else {
+            return [GateFinding(.send, "\(combo.label) presses \(what), which can't be read")]
+        }
+        return buttonFindings(label: pressed.text, recognised: nil, dialog: r.dialogText)
+    }
+
+    /// A click on a button. In apps that send or delete, a button with no readable label asks.
+    private static func clickFindings(_ t: Element, _ r: GateRequest) -> [GateFinding] {
+        var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText)
+        let bundle = r.app?.bundleId.lowercased() ?? ""
+        let unlabelled = words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
+        if unlabelled, t.role.lowercased() == "button", messagingApps.contains(bundle) || browserApps.contains(bundle) {
+            out.append(GateFinding(.send, "an unlabelled button in \(r.app?.name ?? bundle) could send or delete"))
+        }
+        return out
     }
 
     public static func judge(_ r: GateRequest) -> GateVerdict {
@@ -178,10 +295,11 @@ public enum LockedListGate {
 
         switch r.action {
         case .click:
-            if let t = r.target { findings += labelCategories(t.text) }
+            if let t = r.target { findings += clickFindings(t, r) }
         case .key(let combo):
             let full = KeyCombo(combo.key, combo.modifiers.union(r.heldModifiers))
             findings += comboFindings(full, focused: r.focused, app: r.app)
+            findings += buttonKeyFindings(full, r)
         case .type(let text, _):
             if let deny = typingDenial(r) { return .deny(deny) }
             findings += typingFindings(text, r)
@@ -193,12 +311,14 @@ public enum LockedListGate {
             case .menuItem(_, let path):
                 findings += labelCategories(path)
             case .clickElement:
-                if let t = r.target { findings += labelCategories(t.text) }
+                if let t = r.target { findings += clickFindings(t, r) }
             case .typeText(let text, _):
                 if let deny = typingDenial(r) { return .deny(deny) }
                 findings += typingFindings(c.payload ?? text, r)
             case .pressEnter:
-                findings += comboFindings(KeyCombo(.named(.return), r.heldModifiers), focused: r.focused, app: r.app)
+                let combo = KeyCombo(.named(.return), r.heldModifiers)
+                findings += comboFindings(combo, focused: r.focused, app: r.app)
+                findings += buttonKeyFindings(combo, r)
             case .pressEscape:
                 findings += comboFindings(KeyCombo(.named(.escape), r.heldModifiers), focused: r.focused, app: r.app)
             case .newNote, .webSearch, .openSite, .takePhoto, .scroll, .goBack:
