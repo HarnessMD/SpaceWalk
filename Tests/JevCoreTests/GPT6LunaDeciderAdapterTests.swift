@@ -126,6 +126,7 @@ import Testing
         #expect(adapter.name == "gpt-6-luna")
         #expect(adapter.capabilities.hosted == true)
         #expect(adapter.capabilities.nativeMultiQuestion == true)
+        #expect(adapter.capabilities.acceptsImages == false, "Frames gate keeps image sending off")
 
         let batch = Self.makeBatch()
         let out = try await adapter.decide(batch)

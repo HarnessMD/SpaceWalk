@@ -8,7 +8,8 @@ import Foundation
 /// and records token spend against `HostedCostTracker` ($0.10 / 1M input, $0.50 / 1M output).
 public final class GPT6LunaDeciderAdapter: Decider, Sendable {
     public let name = DeciderBackendID.gpt6Luna.rawValue
-    public let capabilities = DeciderCapabilities(nativeMultiQuestion: true, acceptsImages: true, hosted: true)
+    /// `acceptsImages` stays `false` until the Phase 1 browser private-window Frames gate passes.
+    public let capabilities = DeciderCapabilities(nativeMultiQuestion: true, acceptsImages: false, hosted: true)
 
     private let client: GPT6LunaClient
     private let costTracker: HostedCostTracker?
