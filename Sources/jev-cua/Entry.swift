@@ -14,20 +14,21 @@ enum Entry {
     static func main() {
         let argv = Array(CommandLine.arguments.dropFirst())
 
-        // Launched by double-click or `open JevCUA.app`: no arguments, bundled. That is the voice
-        // app (`run`). Missing grants are requested on the way; if Accessibility is still off, a
-        // dialog says where to turn it on, and the app runs anyway (verifications degrade to unknown).
+        // Launched by double-click or `open SpaceWalk.app`: no arguments, bundled. That is the app:
+        // `run` with the agent panel. Without Accessibility it can read no screen, so a dialog says where
+        // to turn it on, and the app opens anyway. The microphone is asked for at the first push-to-talk.
         if argv.isEmpty, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
-            let cwd = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()   // dist/JevCUA.app -> project
-            FileManager.default.changeCurrentDirectoryPath(cwd.path)
+            let home = BundleLaunch.home()
+            FileManager.default.changeCurrentDirectoryPath(home.path)
+            Env.confine(to: home)
             runUI {
                 await BundleLaunch.checkGrants()
-                try await Run.setup(Args(["run"]))
+                try await Run.setup(Args(["run", "--panel"]))
             }
         }
 
         let args = Args(argv)
-        // `open JevCUA.app --args ... --cwd <dir>`: LaunchServices starts the app at `/`, so the
+        // `open SpaceWalk.app --args ... --cwd <dir>`: LaunchServices starts the app at `/`, so the
         // project directory (dotenv, fixtures, runs) is passed explicitly (scripts/app-run.sh).
         if let cwd = args.string("cwd") { FileManager.default.changeCurrentDirectoryPath(cwd) }
         // `--jev-endpoint gateway|typesafe`: this run only, over JEV_ENDPOINT in .env (dotenv never
@@ -69,7 +70,7 @@ enum Entry {
         Task { @MainActor in
             do { try await body() } catch {
                 FileHandle.standardError.write(Data("error: \(error)\n".utf8))
-                await BundleLaunch.alert(title: "jev-cua could not start", text: "\(error)")
+                await BundleLaunch.alert(title: "SpaceWalk could not start", text: "\(error)")
                 exit(1)
             }
         }
@@ -95,15 +96,23 @@ enum Entry {
 enum BundleLaunch {
     static let bundleId = "io.github.harnessmd.spacewalk"
 
-    /// Requests Microphone and Speech; explains Accessibility if it is off (the switch is the user's).
+    /// Where a double-clicked app keeps `.env` and `runs`: the project for `dist/SpaceWalk.app`, else its own
+    /// folder in Application Support, so a copy in /Applications does not try to write to the disk's root.
+    static func home(bundle: URL = Bundle.main.bundleURL) -> URL {
+        let project = bundle.deletingLastPathComponent().deletingLastPathComponent(), files = FileManager.default
+        if files.fileExists(atPath: project.appending(path: "Package.swift").path) { return project }
+        let own = URL.applicationSupportDirectory.appending(path: "SpaceWalk")
+        try? files.createDirectory(at: own, withIntermediateDirectories: true)
+        return own
+    }
+
+    /// Explains Accessibility if it is off (the switch is the user's).
     @MainActor
     static func checkGrants() async {
         NSApplication.shared.setActivationPolicy(.accessory)
-        _ = await Permissions.requestMicrophone()
-        _ = await Permissions.requestSpeech()
         if Permissions.accessibility(prompt: true) != .authorized {
-            await alert(title: "Accessibility is off for JevCUA",
-                        text: "jev-cua reads the front window's controls and verifies its actions through Accessibility. Turn it on in System Settings → Privacy & Security → Accessibility for:\n\n\(Bundle.main.bundleURL.path)\n\nIt keeps running meanwhile; verifications will be unknown.")
+            await alert(title: "SpaceWalk can't read your screen yet",
+                        text: "Turn on Accessibility for SpaceWalk in System Settings > Privacy & Security > Accessibility, then quit and open it again. SpaceWalk uses it to read the buttons and fields in the app you're using.\n\n\(Bundle.main.bundleURL.path)")
         }
     }
 

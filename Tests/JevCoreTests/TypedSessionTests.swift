@@ -143,9 +143,9 @@ struct TypedSessionTests {
 
     // MARK: Dry run
 
-    static func dry(_ elements: [Element], _ script: [ScriptedDecider.Choice]) async -> (TypedSession, TypedScreen, Box) {
+    static func dry(_ elements: [Element], _ script: [ScriptedDecider.Choice], answer: ConfirmationAnswer = .no) async -> (TypedSession, TypedScreen, Box) {
         let screen = TypedScreen(elements), box = Box()
-        let runner = ActionRunner(sink: DryRunSink(showMs: 0), perception: screen, inner: DryRunExecutor(), sleep: { _ in })
+        let runner = ActionRunner(sink: DryRunSink(showMs: 0), perception: screen, confirmer: ScriptedConfirmer(answer), inner: DryRunExecutor(), sleep: { _ in })
         var limits = TypedLoop.Limits(); limits.settleMs = 0; limits.waitMs = 0
         let session = TypedSession(perception: screen, decider: ScriptedDecider(script), limits: limits, dryRun: true) { e in box.events.withLock { $0.append(e) } }
         session.attach(runner)
@@ -173,17 +173,15 @@ struct TypedSessionTests {
         #expect(box.events.withLock { $0.contains(.agentCursor(AgentCursorState(.acting, label: "Open Safari"))) })
     }
 
-    @Test func aDryRunNeverSaysYouSaidNo() async {
-        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("click_element", risk: .high)])
-        await session.replan("new note")
-        #expect(Self.results(box).map(\.detail) == [TypedSession.wouldAsk])
-    }
-
-    @Test func aDryRunStopsAtAStepThatNeedsAYes() async {
+    @Test func aDryRunStillAsksAndAYesOnlyShowsTheStep() async {
         // Return with no field in focus could press any default button, so the gate asks. A dry run keeps the gate.
-        let (session, _, box) = await Self.dry([TypedLoopTests.button], [.pick("press_escape"), .pick("press_enter"), .done])
-        await session.replan("press escape and then enter")
-        #expect(Self.results(box).map(\.status) == [.acknowledged, .failed])
-        #expect(Self.results(box).last?.detail == TypedSession.wouldAsk)
+        let script: [ScriptedDecider.Choice] = [.pick("press_escape"), .pick("press_enter"), .done]
+        let (no, _, refused) = await Self.dry([TypedLoopTests.button], script)
+        await no.replan("press escape and then enter")
+        #expect(Self.results(refused).map(\.status) == [.acknowledged, .failed])
+        #expect(Self.results(refused).last?.detail == ActionRunner.saidNo)
+        let (yes, _, approved) = await Self.dry([TypedLoopTests.button], script, answer: .yes)
+        await yes.replan("press escape and then enter")
+        #expect(Self.notices(approved) == ["Dry run, nothing was sent. 1. Press Escape. 2. Press Return."])
     }
 }

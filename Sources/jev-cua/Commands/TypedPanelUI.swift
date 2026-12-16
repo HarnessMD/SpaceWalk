@@ -14,26 +14,33 @@ import SwiftUI
 ///
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
 /// the kill hotkey, while opening apps, menu commands and searches would still run. So no panel.
+///
+/// A dry run (always, outside a VM with live input on) sends nothing, so there is nothing to take over:
+/// it opens without watching the keyboard and mouse, and without that permission. A line says it is one.
+/// The confirmation card still asks, and a Yes there only lets the dry run show that step.
 @MainActor
 final class TypedPanelUI {
     let panel: TypedPanel
     let window: NSPanel
     let cursor: AgentCursorOverlay
-    let monitor: InputMonitor
+    let monitor: InputMonitor?
     let lock: ActingLock
     let cards: CardConfirmer
     let cardWindow: CardWindow
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
-        + "Turn on the app that runs jev-cua in System Settings > Privacy & Security > Input Monitoring, then run it again.\n"
+        + "Turn on SpaceWalk (or Terminal, if you started it there) in System Settings > Privacy & Security > Input Monitoring, then open it again.\n"
+
+    static let notOpen = "The panel isn't open, so I didn't start that."
+    static let dryRunLine = "Dry run: SpaceWalk shows each step and does none of them."
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
-    /// nothing can be submitted.
+    /// nothing can be submitted. A dry run does not need it.
     init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
-          startup: LocalModelStartupHost? = nil) {
+          startup: LocalModelStartupHost? = nil, dryRun: Bool) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock) { event in
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, dryRun: dryRun) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
@@ -41,8 +48,8 @@ final class TypedPanelUI {
         }
         // The user's input reaches the runner: takeover, Esc twice and the kill-switch hotkey.
         let runner = panel.host.runner
-        let monitor = InputMonitor { observation in Task { await runner.observe(observation) } }
-        guard monitor.start() else {
+        let monitor = dryRun ? nil : InputMonitor { observation in Task { await runner.observe(observation) } }
+        guard monitor?.start() ?? true else {
             FileHandle.standardError.write(Data(Self.needsInputMonitoring.utf8))
             return nil
         }
@@ -56,7 +63,13 @@ final class TypedPanelUI {
         window.level = NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: PanelHostView(host: panel.host, startup: startup))
+        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            if dryRun {
+                Text(Self.dryRunLine).font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
+            }
+            PanelHostView(host: panel.host, startup: startup)
+        })
         window.center()
         window.orderFrontRegardless()
         let host = panel.host
@@ -72,8 +85,16 @@ final class TypedPanelUI {
         await panel.host.stopIfActing()
     }
 
+    func show() { window.orderFrontRegardless() }
+
+    /// A spoken request. The panel shows it, also after it was closed: nothing runs out of sight.
+    func submit(_ words: String) {
+        show()
+        panel.host.submit(words)
+    }
+
     func close() {
-        monitor.stop()
+        monitor?.stop()
         cardWindow.close()
         window.orderOut(nil)
     }

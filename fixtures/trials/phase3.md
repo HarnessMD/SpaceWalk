@@ -1,6 +1,6 @@
 # Phase 3 trials: read these aloud, one at a time, leaving about two seconds between them
 
-Start `jev-cua run` (or open JevCUA.app), note the run folder name, then read. Say each line naturally.
+Start `jev-cua run` (or open SpaceWalk.app), note the run folder name, then read. Say each line naturally.
 For 'stop' lines, say the first part, pause half a second, then the stop word. Afterwards:
 `scripts/jev-cua trials runs/<ts>`.
 

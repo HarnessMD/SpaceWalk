@@ -1,13 +1,11 @@
 #!/bin/bash
-# Assemble dist/JevCUA.app from a release build and ad-hoc sign it. Permissions (Microphone,
-# Speech Recognition, Accessibility) attach to the bundle id io.github.harnessmd.spacewalk and survive
-# rebuilds as long as the id and the ad-hoc signature stay the same.
+# Assemble dist/SpaceWalk.app from a release build and sign it. What to do with it: TESTING.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
 
 "$SWIFT" build -c release
-APP=dist/JevCUA.app
+APP=dist/SpaceWalk.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/jev-cua "$APP/Contents/MacOS/jev-cua"
@@ -17,7 +15,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # every build and resets Microphone, Speech, and Accessibility). Preference: the Developer ID
 # Application certificate in the keychain, else ad-hoc. No hardened runtime: local builds are not notarized
 # and the hardened runtime would need the audio-input entitlement for the microphone.
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"' || true)   # none is not an error
 if [ -n "$IDENTITY" ]; then
   codesign --force --sign "$IDENTITY" --identifier io.github.harnessmd.spacewalk --timestamp=none "$APP"
   echo "signed with $IDENTITY"
@@ -27,5 +25,5 @@ else
 fi
 
 echo "built $APP"
-echo "  open $APP                                   # first launch: doctor with permission prompts"
+echo "  open $APP                                   # the agent panel; a dry run on a normal Mac (TESTING.md)"
 echo "  $APP/Contents/MacOS/jev-cua speech-probe    # any subcommand, with the bundle's permissions"

@@ -9,11 +9,30 @@ public enum Env {
 
     /// The path that was loaded, if any. Set once per process.
     nonisolated(unsafe) private static var loadedFrom: URL?
+    nonisolated(unsafe) private static var only: URL?
+
+    /// From now on only this folder's `.env` counts, for every load in the process. A double-clicked app
+    /// calls it first, so it never takes keys or an endpoint from a `.env` that belongs to something else.
+    public static func confine(to folder: URL) { only = folder }
 
     @discardableResult
     public static func loadDotEnv(startingAt start: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
                                   maxDepth: Int = 6) -> URL? {
         if let loadedFrom { return loadedFrom }
+        for url in candidates(startingAt: start, maxDepth: maxDepth, only: only) {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            for (k, v) in parse(text) where ProcessInfo.processInfo.environment[k] == nil {
+                setenv(k, v, 0)
+            }
+            loadedFrom = url
+            return url
+        }
+        return nil
+    }
+
+    /// Where a `.env` may be, the first one found wins. With `only` set, there and nowhere else.
+    static func candidates(startingAt start: URL, maxDepth: Int, only: URL?) -> [URL] {
+        if let only { return [only.appending(path: dotenvName)] }
         var candidates: [URL] = []
         if let home = ProcessInfo.processInfo.environment["JEV_CUA_HOME"] {
             candidates.append(URL(fileURLWithPath: home).appending(path: dotenvName))
@@ -29,16 +48,7 @@ public enum Env {
         let exe = Bundle.main.bundleURL.deletingLastPathComponent()
         candidates.append(exe.appending(path: dotenvName))
         candidates.append(exe.deletingLastPathComponent().appending(path: dotenvName))
-
-        for url in candidates {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            for (k, v) in parse(text) where ProcessInfo.processInfo.environment[k] == nil {
-                setenv(k, v, 0)
-            }
-            loadedFrom = url
-            return url
-        }
-        return nil
+        return candidates
     }
 
     public static func parse(_ text: String) -> [String: String] {

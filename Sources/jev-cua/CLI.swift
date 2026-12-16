@@ -58,7 +58,7 @@ enum Usage {
                                       live voice control: notch overlay (or pill), status-bar item, spoken feedback;
                                       holds ⌃⇧Space by default to talk (or pauses with --always-on);
                                       mouse to the top-left corner stops, "stop" cancels, "what can I say?" shows examples
-                                      --panel: the agent panel for typed requests (live input still needs SPACEWALK_LIVE_INPUT=vm-only)
+                                      --panel: the agent panel, for typed and spoken requests; the app opens this way (TESTING.md)
       ui-preview [--ui notch|pill] [--out D] [--hold S]
                                       drive the overlay through scripted states and write a PNG per state
       replay runs/<ts> [--json]       re-run the policy over a run's logged answers with the current
