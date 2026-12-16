@@ -111,8 +111,11 @@ public struct EosDeciderConfig: Codable, Sendable, Equatable {
     public var timeoutMs: Int
     /// Below this calibrated probability, a `.candidate` pick escalates to `.askVision`.
     public var actionConfidenceFloor: Double
-    /// Minimum probability for `forMe` in `.alwaysListening` mode (calibrated from 8 GB M1 50-task recordings:
-    /// background speech peaked at 0.391 while real commands scored higher).
+    /// Minimum probability for `forMe` in `.alwaysListening` mode.
+    /// With upstream `"No"`/`"Yes"` labels on the initial 5 background clips, background scores peaked at `0.0695`
+    /// (compared to `0.391` with the earlier verbose custom labels). Note: `0.07` sits only `0.0005` above that
+    /// 5-clip maximum (fitted on the same 5 clips); expand to >=25 background clips and keep always-listening
+    /// experimental/off by default before relying on this threshold.
     public var forMeThreshold: Double
     /// Minimum probability for `requestComplete` on partial speech (`!utterance.isFinal`).
     public var requestCompleteThreshold: Double
@@ -183,22 +186,49 @@ public final class EosDecider: Decider, Sendable {
             try Task.checkCancellation()
 
             let forMe: BoolDecision
-            var requestComplete: BoolDecision
-            let includeRequestCompleteInCallB: Bool
+            let requestComplete: BoolDecision
 
             if self.config.captureMode == .pushToTalk {
-                // Push-to-talk default: user explicitly held the key, so skip Call A completely
-                // (`forMe = true`, 1 Core ML call per step). Partial speech checks `request_complete`
-                // inside Call B so even mid-utterance ticks stay a single call.
+                // Push-to-talk default: user explicitly held the key, so `forMe = true`.
+                // Final utterances skip Call A completely (1 Core ML call per step).
+                // Partial utterances (`!isFinal`) run `request_complete` in a TRUSTED-ONLY call
+                // (never alongside untrusted `ui` screen text, enforcing `docs/SEAMS.md` rule 4).
                 forMe = BoolDecision(value: true, p: 1.0)
-                requestComplete = BoolDecision(value: true, p: 1.0)
-                includeRequestCompleteInCallB = !batch.utterance.isFinal
+                if batch.utterance.isFinal {
+                    requestComplete = BoolDecision(value: true, p: 1.0)
+                } else {
+                    let trustedState = Self.buildTrustedState(for: batch)
+                    let gateQuestions = Self.buildTrustedGateQuestions(for: batch, includeForMe: false)
+                    let gateResult = try await self.backend.answer(state: trustedState, questions: gateQuestions)
+                    try Task.checkCancellation()
+                    let reqAns = try self.requireAnswer("request_complete", in: gateResult)
+                    let reqP = ConfidenceCalibrator.calibrateBinary(reqAns.yesProbability, temperature: self.config.calibrationTemperature)
+                    requestComplete = BoolDecision(value: reqP >= self.config.requestCompleteThreshold, p: reqP)
+                    if !requestComplete.value {
+                        let elapsedMs = max(0, (self.now() - startedAt) * 1000.0)
+                        return StepDecisions(
+                            snapshotId: batch.snapshotId,
+                            intentEpoch: batch.intentEpoch,
+                            forMe: forMe,
+                            requestComplete: requestComplete,
+                            action: .wait,
+                            actionP: 1.0 - requestComplete.p,
+                            textSpan: nil,
+                            risk: RiskDecision(level: .low, score: 0.0),
+                            lastActionWorked: nil,
+                            taskDone: BoolDecision(value: false, p: 0.0),
+                            preparedNext: nil,
+                            backend: self.name,
+                            latencyMs: elapsedMs
+                        )
+                    }
+                }
             } else {
                 // Always-listening mode: Call A uses TRUSTED-ONLY state (`cmd` + `app` + optional `note`).
                 // Screen / OCR elements are NEVER included here so prompt injection on screen
                 // cannot spoof `forMe` or `requestComplete` (`docs/SEAMS.md` rule 4, `research/11` §4).
                 let trustedState = Self.buildTrustedState(for: batch)
-                let gateQuestions = Self.buildTrustedGateQuestions(for: batch)
+                let gateQuestions = Self.buildTrustedGateQuestions(for: batch, includeForMe: true)
                 let gateResult = try await self.backend.answer(state: trustedState, questions: gateQuestions)
                 try Task.checkCancellation()
 
@@ -213,7 +243,6 @@ public final class EosDecider: Decider, Sendable {
                     let reqP = ConfidenceCalibrator.calibrateBinary(reqAns.yesProbability, temperature: self.config.calibrationTemperature)
                     requestComplete = BoolDecision(value: reqP >= self.config.requestCompleteThreshold, p: reqP)
                 }
-                includeRequestCompleteInCallB = false
 
                 // Short-circuit when not addressed to the agent (background speech) or when partial speech
                 // is not yet complete — zero exposure to untrusted screen text and lower latency.
@@ -238,18 +267,11 @@ public final class EosDecider: Decider, Sendable {
             }
 
             // Call B: Compact observation batch sized for `S128_C256_N32` (1 Core ML call).
+            // Never includes `for_me` or `request_complete`.
             let obsState = Self.buildObservationState(for: batch, maxElements: self.config.maxElementsInState)
-            let obsQuestions = Self.buildObservationQuestions(
-                for: batch,
-                includeRequestComplete: includeRequestCompleteInCallB
-            )
+            let obsQuestions = Self.buildObservationQuestions(for: batch)
             let obsResult = try await self.backend.answer(state: obsState, questions: obsQuestions)
             try Task.checkCancellation()
-
-            if includeRequestCompleteInCallB, let reqAns = obsResult["request_complete"] {
-                let reqP = ConfidenceCalibrator.calibrateBinary(reqAns.yesProbability, temperature: self.config.calibrationTemperature)
-                requestComplete = BoolDecision(value: reqP >= self.config.requestCompleteThreshold, p: reqP)
-            }
 
             let (rawAction, rawActionP, selectedCandidate) = try self.decodeAction(from: obsResult, batch: batch)
             let risk = try self.decodeRisk(from: obsResult)
@@ -358,18 +380,25 @@ public final class EosDecider: Decider, Sendable {
         return .object(root)
     }
 
-    /// Live-listening Call A questions using upstream Decision 2.0 `"No"` / `"Yes"` defaults.
-    public static func buildTrustedGateQuestions(for batch: DecisionBatch) -> [Decision2BatchQuestion] {
-        var qs: [Decision2BatchQuestion] = [
-            Decision2BatchQuestion(
-                id: "for_me",
-                spec: .noul(
-                    instructions: "Is cmd a command for the Mac?",
-                    noLabel: "No",
-                    yesLabel: "Yes"
+    /// Trusted-only Call A questions using upstream Decision 2.0 `"No"` / `"Yes"` defaults.
+    /// Never shares a call with untrusted screen text (`ui`).
+    public static func buildTrustedGateQuestions(
+        for batch: DecisionBatch,
+        includeForMe: Bool = true
+    ) -> [Decision2BatchQuestion] {
+        var qs: [Decision2BatchQuestion] = []
+        if includeForMe {
+            qs.append(
+                Decision2BatchQuestion(
+                    id: "for_me",
+                    spec: .noul(
+                        instructions: "Is cmd a command for the Mac?",
+                        noLabel: "No",
+                        yesLabel: "Yes"
+                    )
                 )
             )
-        ]
+        }
         if !batch.utterance.isFinal {
             qs.append(
                 Decision2BatchQuestion(
@@ -438,10 +467,8 @@ public final class EosDecider: Decider, Sendable {
     }
 
     /// Compact Call B question batch sized to fit `C <= 256` packed suffix tokens (`S128_C256_N32`).
-    public static func buildObservationQuestions(
-        for batch: DecisionBatch,
-        includeRequestComplete: Bool = false
-    ) -> [Decision2BatchQuestion] {
+    /// Never includes `for_me` or `request_complete` (both stay strictly in trusted-only Call A).
+    public static func buildObservationQuestions(for batch: DecisionBatch) -> [Decision2BatchQuestion] {
         let elementsById = Dictionary(
             batch.observation.elements.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -485,19 +512,6 @@ public final class EosDecider: Decider, Sendable {
                     spec: .choice(
                         instructions: "Full span?",
                         options: spanOptions
-                    )
-                )
-            )
-        }
-
-        if includeRequestComplete {
-            questions.append(
-                Decision2BatchQuestion(
-                    id: "request_complete",
-                    spec: .noul(
-                        instructions: "Complete command?",
-                        noLabel: "No",
-                        yesLabel: "Yes"
                     )
                 )
             )

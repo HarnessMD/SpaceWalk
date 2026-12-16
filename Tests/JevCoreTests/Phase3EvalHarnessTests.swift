@@ -123,10 +123,17 @@ import Testing
         #expect(report.uncalibratedMetrics.count == 50)
         #expect(report.fittedCalibration.temperature >= 0.25)
 
-        // Default Push-to-Talk mode: 1 single call per step across all 45 command tasks.
+        // Default Push-to-Talk mode: 1 single call per final command step, trusted-only request_complete
+        // (zero untrusted `ui`) on the 4 partial-speech tasks, and zero `for_me` calls across all 45 tasks.
         let pttTasks = tasks.filter { $0.category != .backgroundSpeech }
         let pttBackend = FakeDecision2Backend(modelName: "fake-eos-0.8b") { state, questions in
             #expect(!questions.contains(where: { $0.id == "for_me" }))
+            if questions.contains(where: { $0.id == "request_complete" }) {
+                #expect(state["ui"] == nil, "request_complete must never share a call with untrusted ui")
+                return Decision2BatchResult(answers: [
+                    Decision2BatchAnswer(id: "request_complete", selectedKey: "true", probabilities: [0.1, 0.9], optionKeys: ["false", "true"], expectedScore: 0.9)
+                ])
+            }
             let rawText = state["cmd"]?.stringValue ?? ""
             guard let task = taskByRawText[rawText] else {
                 throw DeciderError.malformed("unknown task for rawText=\(rawText)")
@@ -152,11 +159,6 @@ import Testing
                 Decision2BatchAnswer(id: "risk", selectedKey: "\(riskIndex)", probabilities: probs,
                                      optionKeys: ["0", "1", "2", "3"], expectedScore: Double(riskIndex)),
             ]
-            if questions.contains(where: { $0.id == "request_complete" }) {
-                answers.append(
-                    Decision2BatchAnswer(id: "request_complete", selectedKey: "true", probabilities: [0.1, 0.9], optionKeys: ["false", "true"], expectedScore: 0.9)
-                )
-            }
             if questions.contains(where: { $0.id == "text_span" }), let span = task.expectedTextSpan {
                 answers.append(
                     Decision2BatchAnswer(id: "text_span", selectedKey: span, probabilities: [0.93], optionKeys: [span])
@@ -167,6 +169,7 @@ import Testing
         let pttDecider = EosDecider(backend: pttBackend)
         let pttReport = await Phase3EvalRunner.run(decider: pttDecider, tasks: pttTasks)
         #expect(pttReport.passedTasks == 45, "PTT Failures: \(pttReport.failures)")
-        #expect(await pttBackend.recordedCalls.count == 45, "PTT must execute 1 call per step")
+        // 41 final tasks (1 call each) + 4 partial tasks (1 trusted-only request_complete + 1 Call B each) = 49 calls.
+        #expect(await pttBackend.recordedCalls.count == 49)
     }
 }
