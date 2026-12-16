@@ -54,9 +54,9 @@ enum Usage {
                                       writer escalate to ANTHROPIC_API_KEY's model behind a budget (Phase 6)
       goals <suite.json> [--runs N] [--only <text>] [--no-escalation]
                                       Phase 6 acceptance: every workflow and phrasing N times, evidence checked after each run
-      run [--provider dictation|sfspeech] [--ui notch|pill] [--hotkey ctrl+alt+j] [--hold-to-talk|--always-on] [--dry-run] [--speak|--no-speak] [--no-overlay] [--redact] [--no-cache] [--quiet] [--panel]
+      run [--provider dictation|sfspeech] [--ui notch|pill] [--hotkey ctrl+shift+space] [--hold-to-talk|--always-on] [--dry-run] [--speak|--no-speak] [--no-overlay] [--redact] [--no-cache] [--quiet] [--panel]
                                       live voice control: notch overlay (or pill), status-bar item, spoken feedback;
-                                      the hot key pauses (default ⌃⌥J) or, with --hold-to-talk, listens while held;
+                                      holds ⌃⇧Space by default to talk (or pauses with --always-on);
                                       mouse to the top-left corner stops, "stop" cancels, "what can I say?" shows examples
                                       --panel: the agent panel for typed requests (live input still needs SPACEWALK_LIVE_INPUT=vm-only)
       ui-preview [--ui notch|pill] [--out D] [--hold S]
