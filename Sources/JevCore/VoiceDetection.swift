@@ -247,6 +247,16 @@ public struct TurnEndInput: Codable, Sendable, Equatable {
         audioFramesCount = try c.decode(Int.self, forKey: .audioFramesCount)
         audioSamples = try c.decodeIfPresent([Float].self, forKey: .audioSamples) ?? []
     }
+
+    /// Intentionally omits `audioSamples` when encoding so raw microphone PCM audio never
+    /// serializes into run logs or fixture files on disk.
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(transcript, forKey: .transcript)
+        try c.encode(silenceMs, forKey: .silenceMs)
+        try c.encode(speechDurationMs, forKey: .speechDurationMs)
+        try c.encode(audioFramesCount, forKey: .audioFramesCount)
+    }
 }
 
 public struct TurnEndDecision: Codable, Sendable, Equatable {
