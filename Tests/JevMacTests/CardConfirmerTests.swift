@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import JevCore
 @testable import JevMac
@@ -77,21 +79,39 @@ struct CardConfirmerTests {
     @Test func closingAnswersAnOpenQuestionNo() async {
         let host = CardConfirmer(timeoutMs: 30_000)
         let t = await asking(host)
-        host.dismissAll()
+        host.retire()
         #expect(await t.value == .no)
         #expect(host.card == nil)
     }
 
     /// Darrell's teardown case: a card change that runs after `close` (one queued before it,
-    /// or a new question) shows nothing. No window is ever made.
-    @Test func aClosedWindowShowsNothingLater() async {
+    /// or a new question) shows nothing, and a question asked after close is No at once.
+    /// No window is ever made.
+    @Test func aClosedWindowShowsNothingAndLaterQuestionsAreNo() async {
         let host = CardConfirmer(timeoutMs: 30_000)
         let window = CardWindow(cards: host, below: nil)   // armed; nothing to show yet
         window.close()
-        let t = await asking(host)   // the change's queued re-watch finds the window closed
+        #expect(await host.asker.confirm(Self.request()) == .no, "no window: never wait invisibly")
+        #expect(host.card == nil)
         for _ in 0..<20 { await Task.yield() }
         #expect(window.shown == 0)
-        t.cancel()
-        #expect(await t.value == .timedOut)
+    }
+
+    /// CardWindow measures each card with a host that is never put in a window. Making and
+    /// dropping that host must not answer the question (Darrell, #84).
+    @Test func measuringTheCardDoesNotAnswerIt() async {
+        let host = CardConfirmer(timeoutMs: 30_000)
+        let r = Self.request()
+        let t = await asking(host, r)
+        guard let card = host.card else { Issue.record("no card"); return }
+        do {
+            let measure = NSHostingView(rootView: ConfirmationCard(request: card).frame(width: CardWindow.width))
+            #expect(measure.fittingSize.height > 0)
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(card.decision == nil)
+        #expect(host.card?.id == r.id, "the same question is still open")
+        card.finish(yes: true)
+        #expect(await t.value == .yes)
     }
 }

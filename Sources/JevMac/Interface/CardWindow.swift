@@ -57,11 +57,11 @@ public final class CardWindow {
         window?.contentView = nil
     }
 
-    /// Teardown: nothing shows again, and a question still open is answered No.
+    /// Teardown: nothing shows again, a question still open is answered No, and so is any later one.
     public func close() {
         closed = true
         hide()
-        cards.dismissAll()
+        cards.retire()
     }
 
     private static func makeWindow() -> NSPanel {

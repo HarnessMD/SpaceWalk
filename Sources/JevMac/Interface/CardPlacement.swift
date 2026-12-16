@@ -5,7 +5,9 @@ import CoreGraphics
 /// 1. below the panel when it fits;
 /// 2. else above it;
 /// 3. else the pair moves: the panel docks at the top of the visible frame, the card under it.
-/// A card taller than the room left beside the panel is capped and scrolls.
+/// A card taller than the room left beside the panel is capped to that room and scrolls. Only a
+/// visible frame shorter than the panel itself leaves no room; then the card gets
+/// `minimumHeight` and may cover the panel.
 public enum CardPlacement {
     public struct Layout: Equatable, Sendable {
         public var card: CGRect
@@ -16,14 +18,15 @@ public enum CardPlacement {
     }
 
     public static let gap: CGFloat = 8
-    /// The least a capped card is given, on a screen too short for anything better.
+    /// The card's height when the visible frame leaves no room beside the panel at all.
     public static let minimumHeight: CGFloat = 120
 
     public static func layout(cardHeight: CGFloat, width: CGFloat, anchor: CGRect, visible v: CGRect) -> Layout {
         var a = anchor
         a.origin.x = clamp(a.minX, v.minX, v.maxX - a.width)
         a.origin.y = clamp(a.minY, v.minY, v.maxY - a.height)
-        let cap = max(v.height - a.height - gap, minimumHeight)
+        let room = v.height - a.height - gap
+        let cap = room > 0 ? room : minimumHeight
         let h = min(cardHeight, cap)
         let x = clamp(a.midX - width / 2, v.minX, v.maxX - width)
         let scrolls = cardHeight > h
