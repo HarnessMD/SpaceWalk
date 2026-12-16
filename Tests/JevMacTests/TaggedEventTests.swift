@@ -120,7 +120,8 @@ struct TaggedEventTests {
                                           started: Date(timeIntervalSince1970: 0), travelMs: 1000)
         #expect(f.position(at: Date(timeIntervalSince1970: 0.5)) == ScreenPoint(x: 50, y: 25), "a pause mid-flight freezes here")
         #expect(f.position(at: Date(timeIntervalSince1970: 9)) == ScreenPoint(x: 100, y: 50))
-        #expect(AgentCursorOverlay.levelRawValue < Int(CGWindowLevelForKey(.statusWindow)))
+        #expect(AgentCursorOverlay.levelRawValue > Int(CGWindowLevelForKey(.popUpMenuWindow)), "above open menus")
+        #expect(AgentCursorOverlay.aboveLevelRawValue > AgentCursorOverlay.levelRawValue)
         // Darrell: Clear follows the display that reported it; a late nil from another is ignored.
         var c = ClearTracker()
         let x = CGRect(x: 10, y: 10, width: 16, height: 16)

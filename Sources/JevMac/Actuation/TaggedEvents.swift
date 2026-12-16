@@ -152,8 +152,9 @@ public enum CGEventFactory {
         let raw = Int32(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
         let keyish = kind == .keyDown || kind == .keyUp || kind == .flagsChanged
         let target: Int32? = raw > 0 ? raw : (keyish ? frontmostPid : nil)
+        let mouse = kind == .mouseDown || kind == .mouseUp || kind == .mouseMove || kind == .scroll
         return InputObservation(kind, key: key, modifiers: modifiers(event.flags), isOurs: SpaceWalkEvent.isOurs(event),
-                                targetPid: target)
+                                targetPid: target, location: mouse ? ScreenPoint(x: event.location.x, y: event.location.y) : nil)
     }
 }
 

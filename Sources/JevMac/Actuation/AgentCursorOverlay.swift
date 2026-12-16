@@ -15,8 +15,8 @@ public final class AgentCursorOverlay {
         public var started: Date
         public var travelMs: Int
 
-        /// Where the tip is at a moment, moving in a straight line at an even speed. The overlay
-        /// uses it to freeze the tip on pause; a view that eases should sample the same way.
+        /// Where the tip is at a moment on a straight line at an even speed: the default
+        /// `Sampler`. Darrell's eased arc replaces it through the init.
         public func position(at t: Date) -> ScreenPoint {
             guard travelMs > 0 else { return target }
             let k = min(1, max(0, t.timeIntervalSince(started) * 1000 / Double(travelMs)))
@@ -56,8 +56,15 @@ public final class AgentCursorOverlay {
     private var clear = ClearTracker()
 
     /// - Parameter onClear: the person clicked Clear on a paused cursor.
-    public init(content: @escaping Content = AgentCursorOverlay.placeholder, onClear: @escaping @MainActor () -> Void = {}) {
-        self.content = content; self.onClear = onClear
+    /// Where a flight's tip is at a moment. One function owns the path for drawing and for
+    /// freezing on pause, so the frozen tip and the next flight's start match what was drawn.
+    /// Darrell's view passes its eased arc (with Reduce Motion); the default is a straight line.
+    public typealias Sampler = @MainActor @Sendable (Flight, Date) -> ScreenPoint
+    private let sampler: Sampler
+
+    public init(content: @escaping Content = AgentCursorOverlay.placeholder, onClear: @escaping @MainActor () -> Void = {},
+                sampler: @escaping Sampler = { flight, t in flight.position(at: t) }) {
+        self.content = content; self.onClear = onClear; self.sampler = sampler
     }
 
     /// The side of the clickable Clear square, in points.
@@ -93,7 +100,7 @@ public final class AgentCursorOverlay {
             // Freeze where the tip is drawn now; the next flight starts there.
             let now = Date()
             pausedAt = now
-            if let f = flight { tip = f.position(at: now) }
+            if let f = flight { tip = sampler(f, now) }
         default: if let p = state.position { tip = p }
         }
         let screens = NSScreen.screens.compactMap { s -> (CGDirectDisplayID, NSScreen)? in
@@ -143,7 +150,7 @@ public final class AgentCursorOverlay {
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.level = NSWindow.Level(rawValue: Self.levelRawValue + 1)
+        panel.level = NSWindow.Level(rawValue: Self.aboveLevelRawValue)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let onClear = self.onClear
         panel.contentView = ClearHitView { onClear() }
@@ -173,9 +180,11 @@ public final class AgentCursorOverlay {
         CGEvent(source: nil).map { ScreenPoint(x: $0.location.x, y: $0.location.y) }
     }
 
-    /// Below the status-bar level, so the pill and the number badges stay on top; the
-    /// confirmation card must sit at that level or above. The Clear square is one above.
-    public nonisolated static let levelRawValue = Int(CGWindowLevelForKey(.statusWindow)) - 2
+    /// Just above open menus (`popUpMenu` + 1), so the cursor can point at a menu title or an
+    /// item in an open or context menu. The pill, badges, the Clear square and the confirmation
+    /// card sit above it, at `popUpMenu` + 2 (`aboveLevelRawValue`).
+    public nonisolated static let levelRawValue = Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1
+    public nonisolated static let aboveLevelRawValue = levelRawValue + 1
     static var level: NSWindow.Level { NSWindow.Level(rawValue: levelRawValue) }
 
     /// Global top-left coordinates (CGEvent) to a display's own top-left coordinates.
