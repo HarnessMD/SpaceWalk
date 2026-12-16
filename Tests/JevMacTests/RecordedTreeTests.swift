@@ -33,6 +33,7 @@ struct RecordedTreeTests {
         #expect(r.elements[2].secure)
         #expect(r.offscreen.map(\.text) == ["Below"])
         #expect(r.refs["e04"] == 1)
+        #expect(r.withheld.map(\.id) == ["w01"] && r.refs["w01"] == nil, "named for the card, but the executor cannot resolve it")
         #expect(r.withheld.map(\.text) == ["Send"], "denied controls are reported, never offered")
         #expect(!r.truncated)
     }
