@@ -199,6 +199,29 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         }
     }
 
+    @Test func aFailureAfterAnEarlierStepSaysItStoppedNotThatNothingWasDone() async {
+        /// Answers like FakeJev until the first step has run, then returns garbage.
+        final class FailsAfterFirst: JevDeciding, @unchecked Sendable {
+            let inner = FakeJev()
+            let executor: FakeExecutor
+            init(executor: FakeExecutor) { self.executor = executor }
+            func systemOne(state: JSONValue, questions: [String: Question], model: String?) async throws -> JevResponse {
+                if !executor.summaries.isEmpty { throw JevError.decoding("<screen text>") }
+                return try await inner.systemOne(state: state, questions: questions, model: model)
+            }
+        }
+        let perception = FakePerception(field: FocusedField(role: "textarea"))
+        let executor = FakeExecutor(perception: perception)
+        let events = Collector()
+        let session = CommandSession(decider: FailsAfterFirst(executor: executor), perception: perception, executor: executor,
+                                     log: RunLog.discarding(), clock: ManualClock(), onEvent: { events.add($0) })
+        await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "open the notes app and create a new note", isFinal: true, at: 0))
+        for _ in 0..<40 { _ = await session.pendingCandidate; await Task.yield() }
+        #expect(executor.summaries == ["open_app Notes"])
+        let errors = events.all.compactMap { if case .error(let m) = $0 { m } else { nil } }
+        #expect(errors == ["I didn't understand the model's answer, so I stopped there. Try again."])
+    }
+
     @Test func jevErrorProducesNoActionAndNoCrash() async {
         struct Failing: JevDeciding {
             func systemOne(state: JSONValue, questions: [String: Question], model: String?) async throws -> JevResponse { throw JevError.http(status: 500, body: "boom") }

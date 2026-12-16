@@ -35,18 +35,6 @@ public struct TranscriptRevision: Sendable, Equatable, Codable {
 }
 
 /// What the session tells the outside world (overlay, spoken feedback, tests).
-extension CommandSession {
-    /// What the panel shows when a decision fails before anything was done. Plain words only:
-    /// the raw error can quote the model's answer or screen text, so the detail goes to the log
-    /// (`jev_error`), never to the panel.
-    static func plainMessage(for error: any Error) -> String {
-        switch error as? JevError {
-        case .malformed?, .decoding?: "I didn't understand the model's answer, so nothing was done. Try again."
-        default: "Something went wrong inside SpaceWalk, so nothing was done."
-        }
-    }
-}
-
 public enum SessionEvent: Sendable, Equatable {
     case transcript(utteranceId: String, text: String, consumed: String, isFinal: Bool)
     case deciding(utteranceId: String, revision: Int, text: String)
@@ -68,6 +56,20 @@ public enum SessionEvent: Sendable, Equatable {
     /// A short line for the user that is not a decision: a lapsed confirmation, an undo that
     /// cannot run.
     case notice(String)
+}
+
+extension CommandSession {
+    /// What the panel shows when a decision fails. Plain words only: the raw error can quote the
+    /// model's answer or screen text, so the detail goes to the log (`jev_error`), never to the
+    /// panel. After an earlier part of the same utterance already ran ("open notes and type
+    /// hello": Notes opened), "nothing was done" would be untrue, so the sentence says it stopped.
+    static func plainMessage(for error: any Error, afterEarlierStep: Bool = false) -> String {
+        let outcome = afterEarlierStep ? "so I stopped there" : "so nothing was done"
+        switch error as? JevError {
+        case .malformed?, .decoding?: return "I didn't understand the model's answer, \(outcome). Try again."
+        default: return "Something went wrong inside SpaceWalk, \(outcome)."
+        }
+    }
 }
 
 /// Time source, injectable so replay tests can run instantly.
@@ -450,12 +452,12 @@ public actor CommandSession {
                 stallsInARow += 1
                 if !e.isTransient || stallsInARow >= 2 { noteOutage(e.outageSummary) }
             } else {
-                onEvent(.error(Self.plainMessage(for: e)))
+                onEvent(.error(Self.plainMessage(for: e, afterEarlierStep: !consumedPrefix.isEmpty)))
             }
             return
         } catch {
             log.log("jev_error", ["error": .string("\(error)")])
-            onEvent(.error(Self.plainMessage(for: error))); return
+            onEvent(.error(Self.plainMessage(for: error, afterEarlierStep: !consumedPrefix.isEmpty))); return
         }
         if Task.isCancelled { log.recordJevCancelled(); return }
         log.recordJev(resp)
