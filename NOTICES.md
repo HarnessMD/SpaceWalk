@@ -22,3 +22,16 @@ It also follows the AVAudioConverter usage in Apple's WWDC25 SpeechAnalyzer samp
 ## Screen recordings
 
 `fixtures/screens/` holds pictures and accessibility trees of Apple's macOS apps, recorded as test data. Apple owns the software they show, and they are not covered by this repository's licence.
+
+## FluidUse Decision 2.0 Core ML runtime (Apache-2.0)
+
+`Sources/JevMac/FluidUseDecision2/` (`Decision2Manager.swift`, `Decision2ModelStore.swift`, `Decision2Types.swift`, `QwenBPETokenizer.swift`, `OrderedJSON.swift`) is adapted from [FluidInference/FluidUse](https://github.com/FluidInference/FluidUse) at commit [`b51f7ad`](https://github.com/FluidInference/FluidUse/tree/b51f7adfbade197f0a9c802e34ba8a98cd4ecbc9). Licensed under the Apache License, Version 2.0 ([https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)). Full licence text: [LICENSES/FluidUse-Apache-2.0.txt](LICENSES/FluidUse-Apache-2.0.txt). Upstream `FluidInference/FluidUse` ships no Apache `NOTICE` file at commit `b51f7ad` (verified against the repository tree).
+
+Changed here: replaced two `LayaModelStore` helper calls in `Decision2ModelStore.swift` with standalone `defaultCacheDirectory()`, `installedDirectory(for:cacheDirectory:)`, and `installDownloadedFile(_:at:)` helpers, and inlined `KevManager.compiled(_:)` as `Decision2Manager.compiled(_:)` in `Decision2Manager.swift`, so the runtime builds with zero third-party SwiftPM dependencies.
+
+## Decision 2.0 Core ML model weights (Apache-2.0, downloaded on demand)
+
+Model weights are never committed to this repository; they are downloaded with per-file SHA-256 verification only from a consented onboarding step via `Decision2ModelStore`. Both pinned snapshots are released under the permissive Apache License, Version 2.0 ([https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0); full text in [LICENSES/FluidUse-Apache-2.0.txt](LICENSES/FluidUse-Apache-2.0.txt)):
+
+- **Decision-2.0-Eos-0.8B (default local decider, 1.4 GB fp16):** [FluidInference/decision-2.0-eos-coreml](https://huggingface.co/FluidInference/decision-2.0-eos-coreml/tree/7bf832369ecdca988a2376e0212b65b0680163f0) at pinned revision `7bf832369ecdca988a2376e0212b65b0680163f0` (Core ML port of [vllm-sr/Decision-2.0-Eos-0.8B](https://huggingface.co/vllm-sr/Decision-2.0-Eos-0.8B), vLLM Semantic Router). Licence: Apache-2.0, declared in [README.md](https://huggingface.co/FluidInference/decision-2.0-eos-coreml/blob/7bf832369ecdca988a2376e0212b65b0680163f0/README.md).
+- **Decision-2.0-Kai-0.6B (optional compact profile, 1.1 GB fp16):** [FluidInference/decision-2.0-kai-coreml](https://huggingface.co/FluidInference/decision-2.0-kai-coreml/tree/73344136ce1d0b68be69ebc5ad2c014ff868ea66) at pinned revision `73344136ce1d0b68be69ebc5ad2c014ff868ea66` (Core ML port of [vllm-sr/Decision-2.0-Kai-0.6B](https://huggingface.co/vllm-sr/Decision-2.0-Kai-0.6B), vLLM Semantic Router). Licence: Apache-2.0, declared in [README.md](https://huggingface.co/FluidInference/decision-2.0-kai-coreml/blob/73344136ce1d0b68be69ebc5ad2c014ff868ea66/README.md).
