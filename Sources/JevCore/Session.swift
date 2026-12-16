@@ -72,6 +72,25 @@ public enum SessionEvent: Sendable, Equatable {
     case pointerBorrow(PointerBorrow?)
 }
 
+/// Why the session dropped its in-flight work. The panel shows `sentence`, a plain sentence with
+/// no prefix; the log keeps the short token (`rawValue`), as before.
+public enum CancelReason: String, Sendable, CaseIterable {
+    /// "stop", "cancel" or "never mind" said on its own.
+    case killPhrase = "kill phrase"
+    /// The pointer pushed into the top-left corner (the panic gesture).
+    case mouseCorner = "mouse corner"
+    /// The user paused listening (hotkey or menu).
+    case paused
+
+    public var sentence: String {
+        switch self {
+        case .killPhrase: "You told SpaceWalk to stop, so it stopped."
+        case .mouseCorner: "You moved the pointer to the corner, so SpaceWalk stopped."
+        case .paused: "You paused SpaceWalk, so it stopped."
+        }
+    }
+}
+
 extension CommandSession {
     /// What the panel shows when a decision fails. Plain words only: the raw error can quote the
     /// model's answer or screen text, so the detail goes to the log (`jev_error`), never to the
@@ -191,7 +210,7 @@ public actor CommandSession {
     public func handleTranscript(_ rev: TranscriptRevision) async {
         let now = clock.now()
         if Spans.isKillPhrase(rev.text) {
-            await cancelAll(reason: "kill phrase")
+            await cancelAll(.killPhrase)
             log.log("kill", ["text": log.text(rev.text)])
             return
         }
@@ -227,7 +246,7 @@ public actor CommandSession {
         log.log("transcript", ["utterance": .string(u.id), "revision": .number(Double(u.revision)), "text": log.text(unconsumed), "final": .bool(u.isFinal)])
         // "stop" after a consumed command ("open notes ... stop") is a kill phrase for what remains.
         if !consumedPrefix.isEmpty, Spans.isKillPhrase(unconsumed) {
-            await cancelAll(reason: "kill phrase")
+            await cancelAll(.killPhrase)
             consumedPrefix = u.rawText; consumedGen += 1
             log.log("kill", ["text": log.text(unconsumed)])
             return
@@ -265,15 +284,15 @@ public actor CommandSession {
         }
     }
 
-    public func cancelAll(reason: String) async {
+    public func cancelAll(_ why: CancelReason) async {
         inFlight?.cancel(); inFlight = nil; inFlightRevision = nil
         scheduled?.cancel(); scheduled = nil
         pending = nil
         disarm()
         if choices != nil { choices = nil; onEvent(.disambiguation(nil)) }
-        onEvent(.cancelled(reason: reason))
+        onEvent(.cancelled(reason: why.sentence))
         onEvent(.pendingConfirmation(nil))
-        log.log("cancel", ["reason": .string(reason)])
+        log.log("cancel", ["reason": .string(why.rawValue)])
     }
 
     public var pendingCandidate: Candidate? { pending }

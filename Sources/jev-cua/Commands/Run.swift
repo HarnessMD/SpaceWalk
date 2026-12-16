@@ -278,7 +278,7 @@ final class Stopper: @unchecked Sendable {
     func panic() async {
         guard !loop.isPaused else { return }
         speaker.stop()
-        await session.cancelAll(reason: "mouse corner")
+        await session.cancelAll(.mouseCorner)
         await loop.setPaused(true)
         speaker.say("Stopped")
     }
