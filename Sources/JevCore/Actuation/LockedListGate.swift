@@ -229,7 +229,7 @@ public enum LockedListGate {
         if !r.heldModifiers.isEmpty { return "typing while holding \(r.heldModifiers.label): release the keys first" }
         // Without a text field, letters are single-key shortcuts (in Gmail `#` deletes, `e` archives).
         if let t = r.target {
-            if !t.editable { return "\(t.id) is not a text field: the letters would act as shortcuts" }
+            if !t.editable { return "that is not a text field: the letters would act as shortcuts" }
         } else if !isTextEntry(r.focused) {
             return "no text field has focus: the letters would act as shortcuts"
         }
@@ -284,7 +284,7 @@ public enum LockedListGate {
 
         // An action that names an element must find it on the fresh screen.
         if let id = r.action.elementId, r.target == nil {
-            return .deny("element \(id) is not on the screen any more")
+            return .deny("what this step was for is not on the screen any more")
         }
 
         if shellApps.contains(bundle) {
