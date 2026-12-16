@@ -4,9 +4,18 @@ import Foundation
 /// look again, until it is done or cannot go on. It acts through `run` only, which must be the gated
 /// runner: this loop asks nothing and allows nothing by itself.
 public actor TypedLoop {
-    /// Runs one picked action. `span` is where its text stands in the user's words; `riskHigh` is the
-    /// model's view, which can only make the gate stricter.
-    public typealias Run = @Sendable (_ candidate: Candidate, _ span: Range<Int>?, _ riskHigh: Bool, _ observation: Observation) async -> ExecutionOutcome
+    /// One picked action, for the gated runner.
+    public struct Pick: Sendable {
+        public var candidate: Candidate
+        /// Where its text stands in the user's words.
+        public var span: Range<Int>?
+        /// The model's view, which can only make the gate stricter.
+        public var riskHigh: Bool
+        public var observation: Observation
+        /// The runner's mark from before the decision.
+        public var mark: Int
+    }
+    public typealias Run = @Sendable (Pick) async -> ExecutionOutcome
 
     public enum End: Sendable, Equatable {
         case done
@@ -17,10 +26,12 @@ public actor TypedLoop {
         case needsVision
         /// The same action again on the same screen, or nothing to do after several looks.
         case stuck
+        /// The decider failed, or answered with something that was not on offer.
+        case undecided
         /// A step was refused, declined or failed. One sentence for the panel.
         case failed(String)
         case tooManySteps
-        /// A newer request or `stop` took over.
+        /// A newer request, a stop or a takeover came in between.
         case cancelled
     }
 
@@ -35,17 +46,21 @@ public actor TypedLoop {
     private let decider: any Decider
     private let limits: Limits
     private let customInstructions: String
+    private let mark: @Sendable () async -> Int
     private let run: Run
     private var epoch = 0
     /// The user's words of the latest request, for `resume`.
     private var words: String?
 
-    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), run: @escaping Run) {
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.run = run
+    public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(),
+                mark: @escaping @Sendable () async -> Int = { 0 }, run: @escaping Run) {
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.mark = mark; self.run = run
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
     public func stop() { epoch += 1 }
+
+    private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch }
 
     /// The same request again, from a fresh look at the screen.
     public func resume() async -> End {
@@ -63,6 +78,7 @@ public actor TypedLoop {
         var changed = false, steps = 0, waits = 0
 
         while true {
+            let mark = await mark()
             await perception.invalidate()
             let seen = await perception.observe()
             guard mine == epoch else { return .cancelled }
@@ -73,10 +89,10 @@ public actor TypedLoop {
                                       lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
             let answer: StepDecisions
             do { answer = try await decider.decide(batch) } catch {
-                return mine == epoch ? .failed("I couldn't decide what to do next.") : .cancelled
+                return await isCurrent(mine, mark) ? .undecided : .cancelled
             }
-            guard mine == epoch else { return .cancelled }
-            guard answer.isConsistent(with: batch) else { return .failed("I couldn't decide what to do next.") }
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            guard answer.isConsistent(with: batch) else { return .undecided }
             guard answer.forMe.value else { return .notForMe }
             if answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
 
@@ -98,7 +114,7 @@ public actor TypedLoop {
                 if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0
-                let outcome = await run(pick, span?.range, answer.risk.level >= .high, seen)
+                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, observation: seen, mark: mark))
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }

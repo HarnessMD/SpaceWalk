@@ -234,10 +234,15 @@ public actor ActionRunner {
 
     // MARK: queue
 
-    /// Adds steps. Refused while paused or stopped: steps decided before a takeover are stale.
+    /// Changes with every takeover, stop and failed step. Read it before deciding and hand it to
+    /// `enqueue`: a step decided before a stop is then refused even if the user has resumed since.
+    public var mark: Int { epoch }
+
+    /// Adds steps. Refused while paused or stopped, and when `mark` is out of date: steps decided
+    /// before a takeover are stale.
     @discardableResult
-    public func enqueue(_ steps: [Step]) -> Bool {
-        guard state == .ready || state == .running else { return false }
+    public func enqueue(_ steps: [Step], since mark: Int? = nil) -> Bool {
+        guard state == .ready || state == .running, mark == nil || mark == epoch else { return false }
         queue += steps
         return true
     }
@@ -816,8 +821,9 @@ public struct GatedExecutor: Executing {
 
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, origin: c, span: span, decided: decided) }
+    /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -829,6 +835,11 @@ public struct GatedExecutor: Executing {
     }
 
     public func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+        await execute(candidate, observation: observation, riskHigh: false, since: nil)
+    }
+
+    /// - Parameter mark: the runner's `mark` from before the step was decided.
+    public func execute(_ candidate: Candidate, observation: Observation, riskHigh: Bool, since mark: Int?) async -> ExecutionOutcome {
         let t0 = Mono.now()
         func out(_ status: DispatchStatus, _ detail: String) -> ExecutionOutcome {
             ExecutionOutcome(result: ActionResult(dispatchId: "", status: status, detail: detail, tookMs: (Mono.now() - t0) * 1000),
@@ -836,9 +847,9 @@ public struct GatedExecutor: Executing {
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
         let steps = Self.steps(for: candidate, span: span(candidate),
-                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) })
-        guard await runner.enqueue(steps) else {
-            return out(.failed, await runner.state == .stopped ? ActionRunner.wasStopped : ActionRunner.isPaused)
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh)
+        guard await runner.enqueue(steps, since: mark) else {
+            return out(.failed, await runner.state == .paused ? ActionRunner.isPaused : ActionRunner.wasStopped)
         }
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.
