@@ -16,6 +16,9 @@ public final class AudioInput: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var running = false
+    private var engineOn = false
+    private var onBuffer: (@Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void)?
+    private var wanted: @Sendable () -> Bool = { true }
     private let levelContinuation: AsyncStream<AudioLevel>.Continuation
     public let levels: AsyncStream<AudioLevel>
     private let mutedFlag = OSAllocatedUnfairLock(initialState: false)
@@ -34,10 +37,31 @@ public final class AudioInput: @unchecked Sendable {
     /// The input node's native format (what the tap delivers).
     public var inputFormat: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
 
-    /// Installs the tap. `onBuffer` runs on the audio thread; keep it cheap (convert and yield).
+    /// Hold-to-talk: the microphone itself is on only while `wanted` is true, so macOS shows it as off
+    /// between holds. Call `sync()` after anything `wanted` reads has changed. It is asked under this
+    /// class's lock, so of two callers the last one always sees the newest answer.
+    public func onlyWhile(_ wanted: @escaping @Sendable () -> Bool) {
+        lock.lock(); defer { lock.unlock() }
+        self.wanted = wanted
+    }
+
+    public func sync() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard running else { return }
+        if wanted() { try turnOn() } else { turnOff() }
+    }
+
+    /// Starts delivering buffers. `onBuffer` runs on the audio thread; keep it cheap (convert and yield).
     public func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void) throws {
         lock.lock(); defer { lock.unlock() }
         guard !running else { return }
+        self.onBuffer = onBuffer
+        if wanted() { try turnOn() }
+        running = true
+    }
+
+    private func turnOn() throws {
+        guard !engineOn, let onBuffer else { return }
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -51,15 +75,21 @@ public final class AudioInput: @unchecked Sendable {
             onBuffer(buffer, when)
         }
         engine.prepare()
-        try engine.start()
-        running = true
+        do { try engine.start() } catch { node.removeTap(onBus: 0); throw error }
+        engineOn = true
+    }
+
+    private func turnOff() {
+        guard engineOn else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        engineOn = false
     }
 
     public func stop() {
         lock.lock(); defer { lock.unlock() }
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        turnOff()
         running = false
         levelContinuation.finish()
     }

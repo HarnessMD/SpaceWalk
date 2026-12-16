@@ -35,6 +35,10 @@ public final class VoiceLoop: @unchecked Sendable {
         /// The hold key came up: new words are ignored, and the utterance closes once the session
         /// has finished deciding and acting on it.
         var released = false
+        /// Whether the hold's key is still down, and since when it has not been.
+        var keyDown: @Sendable () -> Bool = { true }
+        var keyUpSince: TimeInterval?
+        var microphoneFailed = false
         /// Words the recognizer had not finalized when a hold was released. Its segment can span
         /// the release, so it may send them again (alone, or ahead of the next hold's words); they
         /// were already acted on, so only what follows them counts.
@@ -57,10 +61,13 @@ public final class VoiceLoop: @unchecked Sendable {
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
         self.onRequest = onRequest; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
+        audio.onlyWhile { [state] in state.withLockUnchecked { !$0.holdToTalk || !$0.paused } }
     }
 
     public var status: Status { state.withLockUnchecked { $0.status } }
     public var isPaused: Bool { state.withLockUnchecked { $0.paused } }
+    /// The last hold did not open because the microphone would not start.
+    public var microphoneFailed: Bool { state.withLockUnchecked { $0.microphoneFailed } }
     public var isHoldToTalk: Bool { state.withLockUnchecked { $0.holdToTalk } }
 
     public func start() async throws {
@@ -79,7 +86,15 @@ public final class VoiceLoop: @unchecked Sendable {
                 await self.tick()
             }
         }
-        state.withLockUnchecked { $0.tasks = [t1, t2, t3]; $0.status.listening = true }
+        // On its own, so nothing the other tasks wait for can keep the microphone on.
+        let t4 = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(self.tickMs))
+                await self.closeIfKeyIsUp()
+            }
+        }
+        // Hold-to-talk is set up paused: opening the recognizer on the first press is not listening yet.
+        state.withLockUnchecked { $0.tasks = [t1, t2, t3, t4]; $0.status.listening = !$0.paused }
         publish()
     }
 
@@ -99,6 +114,7 @@ public final class VoiceLoop: @unchecked Sendable {
             return true
         }
         guard changed else { return }
+        try? audio.sync()
         if paused { await session.cancelAll(.paused) }
         await boundary(reason: paused ? "paused" : "resumed")
     }
@@ -115,18 +131,31 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         guard changed else { return }
         await setPaused(on)
+        try? audio.sync()
         publish()
     }
 
-    /// The hold key went down: listen, starting a fresh utterance.
-    public func holdBegan() async {
+    /// The hold key went down: listen, starting a fresh utterance. Returns whether it now listens.
+    /// - Parameter keyDown: whether the key is still held. The first press opens the microphone, which can
+    ///   take seconds (macOS asks for it), and the key may be up by then. Its `holdEnded` has come and gone,
+    ///   so a hold opened now would never end: nothing would be sent and the microphone would stay on. It is
+    ///   asked under the lock `holdEnded` takes, so a release is either seen here or ends the hold.
+    @discardableResult
+    public func holdBegan(while keyDown: @escaping @Sendable () -> Bool = { true }) async -> Bool {
         let opened = state.withLockUnchecked { s -> Bool in
-            guard s.holdToTalk, s.paused else { return false }
+            guard s.holdToTalk, s.paused, keyDown() else { return false }
             s.paused = false; s.released = false; s.status.listening = true
+            s.keyDown = keyDown; s.keyUpSince = nil; s.microphoneFailed = false
             return true
         }
-        guard opened else { return }
+        guard opened else { return false }
+        do { try audio.sync() } catch {
+            state.withLockUnchecked { $0.paused = true; $0.status.listening = false; $0.microphoneFailed = true }
+            publish()
+            return false
+        }
         await boundary(reason: "hold")
+        return true
     }
 
     /// The hold key came up: what was said is complete, so release is the end-of-speech signal
@@ -137,14 +166,35 @@ public final class VoiceLoop: @unchecked Sendable {
         guard state.withLockUnchecked({ $0.holdToTalk && !$0.paused }) else { return }
         await provider.commitSegment()
         try? await Task.sleep(for: .milliseconds(drainMs))
+        await closeHold()
+    }
+
+    /// Closes the microphone, and sends what was said. The first caller does it; a later one finds it closed.
+    private func closeHold() async {
         let final: TranscriptRevision? = state.withLockUnchecked { s in
             guard s.holdToTalk, !s.paused else { return nil }
             s.paused = true; s.released = true; s.status.listening = false
+            s.status.level = 0; s.status.micLoud = false
             s.carryOver = s.assembler.volatile.isEmpty ? nil : s.assembler.volatile
             return s.assembler.releaseFinal(at: Mono.now())
         }
+        try? audio.sync()
         publish()
         if let final { await forward(final) }
+    }
+
+    /// The hard rule: with the key up, listening is closed within a second, whatever happened to
+    /// `holdEnded` (missed, or still waiting for the recognizer).
+    static let keyUpLimit: TimeInterval = 0.7
+    private func closeIfKeyIsUp() async {
+        let now = Mono.now()
+        let overdue = state.withLockUnchecked { s -> Bool in
+            guard s.holdToTalk, !s.paused, !s.keyDown() else { s.keyUpSince = nil; return false }
+            let since = s.keyUpSince ?? now
+            s.keyUpSince = since
+            return now - since >= Self.keyUpLimit
+        }
+        if overdue { await closeHold() }
     }
 
     // MARK: Events

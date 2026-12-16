@@ -38,10 +38,10 @@ final class TypedPanelUI {
     /// nothing can be submitted. A dry run does not need it.
     init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
           startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil,
-          onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool) {
+          onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, dryRun: dryRun) { event in
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, dryRun: dryRun, log: log) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
