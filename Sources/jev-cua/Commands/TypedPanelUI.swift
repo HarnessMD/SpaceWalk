@@ -117,7 +117,8 @@ final class TypedPanelUI {
 
     /// The "Live actions" switch. Returns why it could not be turned on, or nil. What was running ends first:
     /// a request keeps the mode it started in, and turning the switch off makes the sink refuse at once.
-    func setLive(_ on: Bool) async -> String? {
+    /// `stillHere` is asked last, with no wait before the switch goes on, so a screen lock can't slip in between.
+    func setLive(_ on: Bool, stillHere: @MainActor () -> Bool) async -> String? {
         guard on else {
             LiveInput.setSwitch(false)
             await panel.host.stopIfActing()
@@ -134,6 +135,10 @@ final class TypedPanelUI {
             return "SpaceWalk can't watch for you taking over. Turn it on in System Settings > Privacy & Security > Input Monitoring, then try again."
         }
         await panel.host.stopIfActing()
+        guard stillHere() else {
+            watch.stop()
+            return "The screen locked or the Mac slept while they were turning on. To try again, choose Live actions in the menu."
+        }
         monitor?.stop(); monitor = watch
         LiveInput.setSwitch(true)
         live.isOn = true
