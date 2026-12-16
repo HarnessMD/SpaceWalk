@@ -175,6 +175,15 @@ public actor ActionRunner {
     private var lastPoint: ScreenPoint?
     /// The last step left the cursor `.showing` a target (the Drive-off offer).
     private var showing = false
+    /// The app the agent is acting in, from the latest observation: background-mode takeovers
+    /// count only for input that goes to it.
+    private var targetApp: Int32?
+    /// True from the borrowing notice until the real-pointer events are done (Drive mode).
+    private var pointerBorrowed = false
+    /// A delegated step (open an app) brings its app to the front itself: activations until
+    /// this time are ours, not the user's.
+    private var ownActivationUntil: Double = -.infinity
+    public static let ownActivationGrace = 1.0
 
     /// - Parameters:
     ///   - inner: runs `.delegate` steps (open an app, a menu command) after they pass the gate.
@@ -233,6 +242,7 @@ public actor ActionRunner {
         let observation = await perception.observe()
         let target = step.action.elementId.flatMap { observation.element(id: $0) }
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
+        targetApp = observation.app.pid
 
         // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
@@ -247,7 +257,8 @@ public actor ActionRunner {
             let request = ConfirmationRequest(category: findings[0].category,
                                               reason: findings.map(\.why).joined(separator: "; "),
                                               preview: Self.preview(step, target: target, held: held),
-                                              origin: origin, issuedAt: now())
+                                              origin: origin, issuedAt: now(), app: observation.app.name,
+                                              actionKind: Self.actionKind(step.action))
             onEvent(.pendingConfirmation(step.origin))
             let answer = await ask(request)
             onEvent(.pendingConfirmation(nil))
@@ -294,7 +305,9 @@ public actor ActionRunner {
                 await sleep(travel + timing.restMs)
                 guard epoch == started else { return .cancelled("you took over before it ran") }
             }
+            ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
+            ownActivationUntil = now() + Self.ownActivationGrace
             return .delegated(out)
         default: break
         }
@@ -320,6 +333,7 @@ public actor ActionRunner {
             return .refused(Self.needsDrive)
         }
         let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        pointerBorrowed = false
         note(.borrowEnded)
         onEvent(.pointerBorrow(nil))
         if case .outcome(let o) = result { return o }
@@ -380,6 +394,17 @@ public actor ActionRunner {
         }
     }
 
+    /// The card's verb, from the action's type only.
+    static func actionKind(_ action: AgentAction) -> ConfirmationActionKind {
+        switch action {
+        case .click: return .click
+        case .type: return .type
+        case .key(let combo) where combo.key == .named(.return) || combo.key == .named(.enter): return .pressReturn
+        case .delegate(let c): return ConfirmationActionKind(c.action)
+        case .key, .scroll, .holdModifiers, .releaseModifiers: return .other
+        }
+    }
+
     public static let notYourWords = "the text to type is not in your words, so it was not typed"
 
     /// The cursor's label: a verb and the target's visible name ("Click Export", "Type in
@@ -429,6 +454,7 @@ public actor ActionRunner {
             let borrow = PointerBorrow(app: app, why: plain ?? "use your pointer", expectedMs: waitMs + 100 * plan.groups.count)
             note(.borrowingPointer(app: borrow.app, why: borrow.why, expectedMs: borrow.expectedMs))
             onEvent(.pointerBorrow(borrow))
+            pointerBorrowed = true
         }
         if let to { lastPoint = to }
         cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
@@ -470,10 +496,12 @@ public actor ActionRunner {
     public func observe(_ o: InputObservation) {
         guard !o.isOurs else { return }
         if killSwitch.trips(o, at: now()) { stop(); return }
-        if o.isUserTakeover, state == .running || !queue.isEmpty { takeOver() }
+        guard state == .running || !queue.isEmpty else { return }
+        if o.kind == .appActivated, now() < ownActivationUntil { return }
+        if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed) { takeOver() }
     }
 
-    /// The user moved the mouse or typed: cancel every queued action and pause.
+    /// The user took over (see `InputObservation.cancels`): cancel every queued action and pause.
     public func takeOver() {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()

@@ -3,13 +3,31 @@ import Foundation
 /// One input event seen on the system, as the input monitor (JevMac) reports it. `isOurs` is true
 /// only when the event carries SpaceWalk's tag; everything else is the user.
 public struct InputObservation: Sendable, Equatable {
-    public enum Kind: String, Sendable { case mouseMove, mouseDown, mouseUp, keyDown, keyUp, flagsChanged, scroll, other }
+    /// `appActivated`: an app came to the front (Cmd-Tab, a Dock click); `targetPid` is that app.
+    public enum Kind: String, Sendable { case mouseMove, mouseDown, mouseUp, keyDown, keyUp, flagsChanged, scroll, appActivated, other }
     public var kind: Kind
     public var key: Key?
     public var modifiers: Modifiers
     public var isOurs: Bool
-    public init(_ kind: Kind, key: Key? = nil, modifiers: Modifiers = [], isOurs: Bool = false) {
-        self.kind = kind; self.key = key; self.modifiers = modifiers; self.isOurs = isOurs
+    /// The process the input goes to: the app under a click or scroll, the frontmost app for a
+    /// key. Nil when the monitor could not tell.
+    public var targetPid: Int32?
+    public init(_ kind: Kind, key: Key? = nil, modifiers: Modifiers = [], isOurs: Bool = false, targetPid: Int32? = nil) {
+        self.kind = kind; self.key = key; self.modifiers = modifiers; self.isOurs = isOurs; self.targetPid = targetPid
+    }
+
+    /// The takeover rule (god, 2026-12-16, adopting Pam's design rule):
+    /// - Drive mode, while the pointer is borrowed: any user input cancels.
+    /// - Background mode: mouse moves never cancel. A click, key, modifier or scroll cancels only
+    ///   when it goes to the agent's target app (by pid), and so does that app coming to the
+    ///   front because of the user. If either pid is unknown, it cancels.
+    /// - Esc twice and the kill-switch hotkey stop everything in every mode (`KillSwitch`).
+    public func cancels(targetApp: Int32?, pointerBorrowed: Bool) -> Bool {
+        guard isUserTakeover else { return false }
+        if pointerBorrowed { return true }
+        if kind == .mouseMove { return false }
+        guard let targetApp, let targetPid else { return true }
+        return targetApp == targetPid
     }
 
     /// Input that means the user has taken over. Releases (mouse up, key up) and unknown events
@@ -17,7 +35,7 @@ public struct InputObservation: Sendable, Equatable {
     public var isUserTakeover: Bool {
         guard !isOurs else { return false }
         switch kind {
-        case .mouseMove, .mouseDown, .keyDown, .flagsChanged, .scroll: return true
+        case .mouseMove, .mouseDown, .keyDown, .flagsChanged, .scroll, .appActivated: return true
         case .mouseUp, .keyUp, .other: return false
         }
     }

@@ -74,7 +74,8 @@ struct ActionRunnerTests {
         ActionRunner(sink: sink, perception: perception, confirmer: confirmer, inner: inner, allowPointer: pointer,
                      timing: timing, onEvent: { events.add($0) }, now: { clock.now() }, sleep: sleep)
     }
-    static let userMove = InputObservation(.mouseMove)
+    /// A click in the target app (Notes, pid 1): a takeover in every mode.
+    static let userClick = InputObservation(.mouseDown, targetPid: 1)
     static let esc = InputObservation(.keyDown, key: .named(.escape))
     static let bold = ScreenPoint(x: 140, y: 110)
 
@@ -84,7 +85,7 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let confirmer = ScriptedConfirmer(.yes)
         let r = Self.runner(sink, confirmer: confirmer)
-        await confirmer.setWhileOpen { await r.observe(Self.userMove) }
+        await confirmer.setWhileOpen { await r.observe(Self.userClick) }
         await r.enqueue([.init(.click(elementId: "e03")), .init(.key(.named(.tab)))])
         let results = await r.run()
         #expect(results.map(\.1) == [.cancelled("you took over before it ran")])
@@ -97,7 +98,7 @@ struct ActionRunnerTests {
         let sink = RecordingEventSink()
         let events = EventLog()
         let r = Self.runner(sink, events: events)
-        await sink.onBeforePost { e in if case .keyDown(.character("b"), _) = e { await r.observe(Self.userMove) } }
+        await sink.onBeforePost { e in if case .keyDown(.character("b"), _) = e { await r.observe(Self.userClick) } }
         await r.enqueue([.init(.key(.char("a"))), .init(.key(.char("b"))), .init(.key(.char("c"))), .init(.key(.char("d")))])
         let results = await r.run()
         #expect(results.map(\.1) == [.done, .done])
@@ -122,7 +123,7 @@ struct ActionRunnerTests {
     @Test func neverResumesByItself() async {
         let r = Self.runner(RecordingEventSink())
         await r.enqueue([.init(.key(.named(.tab)))])
-        await r.observe(Self.userMove)
+        await r.observe(Self.userClick)
         #expect(await r.run().isEmpty)
         #expect(await r.enqueue([.init(.key(.named(.tab)))]) == false, "steps decided before the takeover are stale")
         await r.observe(InputObservation(.mouseUp))
@@ -143,9 +144,110 @@ struct ActionRunnerTests {
         #expect(await r.state == .ready)
     }
 
+    // MARK: the takeover rule (god, 2026-12-16): background mode counts only the target app
+
+    static func queued() async -> ActionRunner {
+        let r = Self.runner(RecordingEventSink())
+        await r.enqueue([.init(.click(elementId: "e02")), .init(.key(.named(.tab)))])
+        _ = await r.run()          // learns the target app, Notes (pid 1)
+        await r.enqueue([.init(.key(.named(.tab)))])
+        return r
+    }
+
+    @Test func inBackgroundModeMouseMovesNeverCancel() async {
+        let r = await Self.queued()
+        await r.observe(InputObservation(.mouseMove, targetPid: 1))
+        await r.observe(InputObservation(.mouseMove))
+        #expect(await r.state == .ready && r.queue.count == 1)
+    }
+
+    @Test func inBackgroundModeInputToAnotherAppDoesNotCancel() async {
+        let r = await Self.queued()
+        await r.observe(InputObservation(.mouseDown, targetPid: 99))
+        await r.observe(InputObservation(.keyDown, key: .character("a"), targetPid: 99))
+        await r.observe(InputObservation(.scroll, targetPid: 99))
+        await r.observe(InputObservation(.appActivated, targetPid: 99))
+        #expect(await r.state == .ready && r.queue.count == 1, "the user keeps working in Safari")
+    }
+
+    @Test func inBackgroundModeInputToTheTargetAppCancels() async {
+        for o in [InputObservation(.mouseDown, targetPid: 1), InputObservation(.keyDown, key: .character("a"), targetPid: 1),
+                  InputObservation(.scroll, targetPid: 1), InputObservation(.flagsChanged, modifiers: .command, targetPid: 1)] {
+            let r = await Self.queued()
+            await r.observe(o)
+            #expect(await r.state == .paused && r.queue.isEmpty, "\(o.kind)")
+        }
+    }
+
+    @Test func anUnknownTargetCancels() async {
+        let r = await Self.queued()
+        await r.observe(InputObservation(.mouseDown))
+        #expect(await r.state == .paused)
+    }
+
+    @Test func theUserBringingTheTargetAppToTheFrontCancels() async {
+        // Cmd-Tab or a Dock click into Notes: the user's next keys would go there.
+        let r = await Self.queued()
+        await r.observe(InputObservation(.appActivated, targetPid: 1))
+        #expect(await r.state == .paused && r.queue.isEmpty)
+    }
+
+    @Test func anAppTheAgentOpenedItselfIsNotATakeover() async {
+        let clock = TestClock()
+        let holder = Holder()
+        actor Opener: Executing {
+            let holder: Holder
+            init(_ h: Holder) { holder = h }
+            func execute(_ candidate: Candidate, observation: Observation) async -> ExecutionOutcome {
+                await holder.runner?.observe(InputObservation(.appActivated, targetPid: 1))
+                return await FakeInner().execute(candidate, observation: observation)
+            }
+        }
+        let r = Self.runner(RecordingEventSink(), inner: Opener(holder), clock: clock)
+        await holder.set(r)
+        let open = Candidate(id: "c5", snapshotId: "s1", action: .openApp(bundleId: "com.apple.Notes", name: "Notes"), expectedPostcondition: "")
+        await r.enqueue([.init(.delegate(open)), .init(.key(.named(.tab)))])
+        #expect(await r.run().count == 2)
+        await r.enqueue([.init(.key(.named(.tab)))])
+        await r.observe(InputObservation(.appActivated, targetPid: 1))
+        #expect(await r.state == .ready, "the late activation notice is still ours")
+        clock.advance(ActionRunner.ownActivationGrace + 0.1)
+        await r.observe(InputObservation(.appActivated, targetPid: 1))
+        #expect(await r.state == .paused)
+    }
+
+    @Test func whileThePointerIsBorrowedAnyInputCancels() {
+        #expect(InputObservation(.mouseMove).cancels(targetApp: 1, pointerBorrowed: true))
+        #expect(InputObservation(.mouseDown, targetPid: 99).cancels(targetApp: 1, pointerBorrowed: true))
+        #expect(!InputObservation(.mouseMove).cancels(targetApp: 1, pointerBorrowed: false))
+        #expect(!InputObservation(.mouseMove, isOurs: true).cancels(targetApp: 1, pointerBorrowed: true))
+    }
+
+    @Test func escTwiceStopsWhateverAppItGoesTo() async {
+        let r = await Self.queued()
+        await r.observe(InputObservation(.keyDown, key: .named(.escape), targetPid: 99))
+        await r.observe(InputObservation(.keyDown, key: .named(.escape), targetPid: 99))
+        #expect(await r.state == .stopped)
+    }
+
+    @Test func theCardSaysWhichAppAndWhatKindButNoScreenText() async {
+        // Kevin on #23: only the preview carries the element's screen text.
+        let confirmer = ScriptedConfirmer(.no)
+        let messages = ScreenFake(Self.screen([Self.el("e04", "Send to Alex")],
+                                              app: AppIdentity(name: "Messages", bundleId: "com.apple.MobileSMS", pid: 3)))
+        let r = Self.runner(RecordingEventSink(), confirmer: confirmer, perception: messages)
+        await r.enqueue([.init(.click(elementId: "e04"))])
+        _ = await r.run()
+        let q = await confirmer.asked.first
+        #expect(q?.app == "Messages" && q?.actionKind == .click && q?.category == .send)
+        #expect(q?.preview == "Send to Alex")
+        #expect(q?.reason.contains("Alex") == false && q?.reason.contains("Send to") == false)
+        #expect(q?.origin == .screen(app: "Messages"))
+    }
+
     @Test func idleInputIsNotATakeover() async {
         let r = Self.runner(RecordingEventSink())
-        await r.observe(Self.userMove)
+        await r.observe(Self.userClick)
         #expect(await r.state == .ready)
     }
 
@@ -230,7 +332,7 @@ struct ActionRunnerTests {
         _ = await r.run()
         #expect(await sink.events.first == .keyDown(.named(.tab), modifiers: .shift))
         await r.enqueue([.init(.key(.named(.tab)))])
-        await r.observe(Self.userMove)
+        await r.observe(Self.userClick)
         #expect(await r.held.isEmpty)
     }
 
@@ -443,7 +545,7 @@ struct ActionRunnerTests {
         _ = await r.run()
         #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, label: "Click Bold")))
         await r.enqueue([.init(.key(.named(.tab)))])
-        await r.observe(Self.userMove)
+        await r.observe(Self.userClick)
         #expect(events.cursor.last == AgentCursorState(.paused, at: Self.bold))
         await r.stop()
         #expect(events.cursor.last == .hidden)
@@ -500,7 +602,7 @@ struct ActionRunnerTests {
         let events = EventLog()
         await sink.setBackgroundPress(false)
         // The mouse moves during the borrowing notice (the only wait of a second or more).
-        let r = Self.runner(sink, events: events, sleep: { ms in if ms >= 1000 { await holder.runner?.observe(Self.userMove) } })
+        let r = Self.runner(sink, events: events, sleep: { ms in if ms >= 1000 { await holder.runner?.observe(InputObservation(.mouseMove)) } })
         await holder.set(r)
         await r.enqueue([.init(.click(elementId: "e02"))])
         #expect(await r.run().map(\.1) == [.cancelled("you took over before it ran")])
@@ -589,7 +691,7 @@ struct GatedExecutorTests {
     @Test func afterATakeoverTheExecutorRefusesUntilResume() async {
         let ex = Self.exec(RecordingEventSink())
         await ex.runner.enqueue([.init(.key(.named(.tab)))])
-        await ex.runner.observe(InputObservation(.mouseMove))
+        await ex.runner.observe(ActionRunnerTests.userClick)
         let o = await ex.execute(Self.cand(.pressEnter), observation: ActionRunnerTests.notesScreen)
         #expect(o.result.status == .failed)
         await ex.runner.resume()
