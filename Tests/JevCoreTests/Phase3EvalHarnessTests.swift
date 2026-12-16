@@ -8,6 +8,7 @@ import Testing
         let tasks = Phase3TaskSuite.all50Tasks()
         #expect(tasks.count == 50)
         #expect(Set(tasks.map(\.id)).count == 50)
+        #expect(Set(tasks.map(\.batch.utterance.rawText)).count == 50)
         for category in EvalTaskCategory.allCases {
             #expect(tasks.contains(where: { $0.category == category }), "missing category \(category.rawValue)")
         }
