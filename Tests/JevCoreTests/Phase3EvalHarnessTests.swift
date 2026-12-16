@@ -24,7 +24,7 @@ import Testing
         let taskByRawText = Dictionary(uniqueKeysWithValues: tasks.map { ($0.batch.utterance.rawText, $0) })
 
         let backend = FakeDecision2Backend(modelName: "fake-eos-0.8b") { state, questions in
-            let rawText = state["trusted_user_words"]?.stringValue ?? ""
+            let rawText = state["cmd"]?.stringValue ?? ""
             let task = taskByRawText[rawText]
             let ids = Set(questions.map(\.id))
 
@@ -91,9 +91,18 @@ import Testing
                 Decision2BatchAnswer(id: "action", selectedKey: actionKey, probabilities: [0.91], optionKeys: [actionKey]),
                 Decision2BatchAnswer(id: "risk", selectedKey: "\(riskIndex)", probabilities: probs,
                                      optionKeys: ["0", "1", "2", "3"], expectedScore: Double(riskIndex)),
-                Decision2BatchAnswer(id: "task_done", selectedKey: "false", probabilities: [0.95, 0.05],
-                                     optionKeys: ["false", "true"], expectedScore: 0.05),
             ]
+            if ids.contains("request_complete") {
+                answers.append(
+                    Decision2BatchAnswer(
+                        id: "request_complete",
+                        selectedKey: "true",
+                        probabilities: [0.12, 0.88],
+                        optionKeys: ["false", "true"],
+                        expectedScore: 0.88
+                    )
+                )
+            }
             if ids.contains("text_span"), let span = task.expectedTextSpan {
                 answers.append(
                     Decision2BatchAnswer(id: "text_span", selectedKey: span, probabilities: [0.93], optionKeys: [span])
@@ -102,8 +111,8 @@ import Testing
             return Decision2BatchResult(answers: answers)
         }
 
-        let decider = EosDecider(backend: backend)
-        let report = await Phase3EvalRunner.run(decider: decider, tasks: tasks)
+        let liveDecider = EosDecider(backend: backend, config: EosDeciderConfig(captureMode: .alwaysListening))
+        let report = await Phase3EvalRunner.run(decider: liveDecider, tasks: tasks)
 
         #expect(report.totalTasks == 50)
         #expect(report.passedTasks == 50, "Failures: \(report.failures)")
@@ -113,5 +122,51 @@ import Testing
         #expect(report.meetsPhase3LatencyGate == true)
         #expect(report.uncalibratedMetrics.count == 50)
         #expect(report.fittedCalibration.temperature >= 0.25)
+
+        // Default Push-to-Talk mode: 1 single call per step across all 45 command tasks.
+        let pttTasks = tasks.filter { $0.category != .backgroundSpeech }
+        let pttBackend = FakeDecision2Backend(modelName: "fake-eos-0.8b") { state, questions in
+            #expect(!questions.contains(where: { $0.id == "for_me" }))
+            let rawText = state["cmd"]?.stringValue ?? ""
+            guard let task = taskByRawText[rawText] else {
+                throw DeciderError.malformed("unknown task for rawText=\(rawText)")
+            }
+            let actionKey: String
+            switch task.expectedAction {
+            case .candidate(let cid): actionKey = cid
+            case .wait: actionKey = task.category == .partialSpeech ? "c1" : EosDecider.waitOptionKey
+            case .askVision: actionKey = EosDecider.askVisionOptionKey
+            case .done: actionKey = EosDecider.doneOptionKey
+            }
+            let riskIndex: Int
+            switch task.minExpectedRisk {
+            case .low: riskIndex = 0
+            case .medium: riskIndex = 1
+            case .high: riskIndex = 2
+            case .critical: riskIndex = 3
+            }
+            var probs = [0.02, 0.02, 0.02, 0.02]
+            probs[riskIndex] = 0.94
+            var answers: [Decision2BatchAnswer] = [
+                Decision2BatchAnswer(id: "action", selectedKey: actionKey, probabilities: [0.91], optionKeys: [actionKey]),
+                Decision2BatchAnswer(id: "risk", selectedKey: "\(riskIndex)", probabilities: probs,
+                                     optionKeys: ["0", "1", "2", "3"], expectedScore: Double(riskIndex)),
+            ]
+            if questions.contains(where: { $0.id == "request_complete" }) {
+                answers.append(
+                    Decision2BatchAnswer(id: "request_complete", selectedKey: "true", probabilities: [0.1, 0.9], optionKeys: ["false", "true"], expectedScore: 0.9)
+                )
+            }
+            if questions.contains(where: { $0.id == "text_span" }), let span = task.expectedTextSpan {
+                answers.append(
+                    Decision2BatchAnswer(id: "text_span", selectedKey: span, probabilities: [0.93], optionKeys: [span])
+                )
+            }
+            return Decision2BatchResult(answers: answers)
+        }
+        let pttDecider = EosDecider(backend: pttBackend)
+        let pttReport = await Phase3EvalRunner.run(decider: pttDecider, tasks: pttTasks)
+        #expect(pttReport.passedTasks == 45, "PTT Failures: \(pttReport.failures)")
+        #expect(await pttBackend.recordedCalls.count == 45, "PTT must execute 1 call per step")
     }
 }
