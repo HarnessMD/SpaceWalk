@@ -204,6 +204,9 @@ public actor ActionRunner {
     private var targetApp: Int32?
     /// True from the borrowing notice until the real-pointer events are done (Drive mode).
     private var pointerBorrowed = false
+    /// SpaceWalk's own process: input that goes to its panel (the next instruction, Stop,
+    /// Resume) is not a takeover, unless the pointer is borrowed at that moment.
+    private let ownPid: Int32?
     /// A delegated step (open an app) brings its app to the front itself: activations until
     /// this time are ours, not the user's.
     private var ownActivationUntil: Double = -.infinity
@@ -235,12 +238,12 @@ public actor ActionRunner {
     ///   - inner: runs `.delegate` steps (open an app, a menu command) after they pass the gate.
     ///   - onEvent: the UI seam: agent cursor, pointer borrowing, confirmation, cancellations.
     public init(sink: any EventSink, perception: any Perceiving, confirmer: any Confirmer = DenyingConfirmer(),
-                inner: (any Executing)? = nil, allowPointer: Bool = false, killSwitch: KillSwitch = KillSwitch(),
+                inner: (any Executing)? = nil, allowPointer: Bool = false, ownPid: Int32? = nil, killSwitch: KillSwitch = KillSwitch(),
                 timing: Timing = Timing(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
                 now: @escaping @Sendable () -> Double = { Mono.now() },
                 sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
         self.sink = sink; self.perception = perception; self.confirmer = confirmer; self.inner = inner
-        self.allowPointer = allowPointer; self.killSwitch = killSwitch; self.timing = timing
+        self.allowPointer = allowPointer; self.ownPid = ownPid; self.killSwitch = killSwitch; self.timing = timing
         self.onEvent = onEvent; self.now = now; self.sleep = sleep
     }
 
@@ -816,6 +819,8 @@ public actor ActionRunner {
         }
         guard state == .running || !queue.isEmpty || openTasks > 0 else { return }
         if o.kind == .appActivated, now() < ownActivationUntil { return }
+        // The user is using SpaceWalk's own panel. Esc twice and the hotkey were checked above.
+        if let ownPid, o.targetPid == ownPid, !pointerBorrowed { return }
         // Drive mode: during a request any input of the user's cancels, as with the pointer borrowed.
         if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed || (allowPointer && openTasks > 0)) {
             takeOver(reason: nil, taskAppInFront: !(o.kind == .appActivated && o.targetPid != targetApp))
