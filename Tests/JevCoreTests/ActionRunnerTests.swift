@@ -474,7 +474,10 @@ struct ActionRunnerTests {
         _ = await r.run()
         let asked = await confirmer.asked
         #expect(asked.count == 2)
-        #expect(asked[0].category == .delete && asked[0].reason.contains("Delete"))
+        #expect(asked[0].category == .delete)
+        // Gate reasons name only the list's word; the screen text is in the preview alone (#32).
+        #expect(asked[0].reason.contains("the locked word \"delete\""))
+        #expect(!asked[0].reason.contains("Delete"))
         #expect(asked[0].preview == "Delete" && asked[0].origin == .screen(app: "Notes") && asked[0].issuedAt == clock.now())
         #expect(asked[0].id != asked[1].id, "every request has its own id")
     }

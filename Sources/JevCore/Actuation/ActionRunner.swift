@@ -383,9 +383,13 @@ public actor ActionRunner {
             return .refused(Self.needsDrive)
         }
         let result = await act(plan, label: label, plain: plain, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
-        pointerBorrowed = false
-        note(.borrowEnded)
-        onEvent(.pointerBorrow(nil))
+        // The banner ends only if it was shown: a step refused before the borrowing notice
+        // (a covered target) sends no borrow events at all.
+        if pointerBorrowed {
+            pointerBorrowed = false
+            note(.borrowEnded)
+            onEvent(.pointerBorrow(nil))
+        }
         if case .outcome(let o) = result { return o }
         note(.failed(action: label, detail: "the pointer click was not sent"))
         return .failed(Self.couldNotFinish)
