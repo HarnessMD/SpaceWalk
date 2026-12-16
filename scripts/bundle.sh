@@ -8,7 +8,7 @@ source scripts/env.sh
 APP=dist/SpaceWalk.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/jev-cua "$APP/Contents/MacOS/jev-cua"
+cp .build/release/jev-cua "$APP/Contents/MacOS/SpaceWalk"   # the name Activity Monitor and pkill show
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Sign with a stable identity so TCC grants survive rebuilds (an ad-hoc signature changes with
@@ -28,4 +28,4 @@ fi
 
 echo "built $APP"
 echo "  open $APP                                   # the agent panel; a dry run on a normal Mac (TESTING.md)"
-echo "  $APP/Contents/MacOS/jev-cua speech-probe    # any subcommand, with the bundle's permissions"
+echo "  $APP/Contents/MacOS/SpaceWalk speech-probe    # any subcommand, with the bundle's permissions"

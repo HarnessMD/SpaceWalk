@@ -273,14 +273,20 @@ enum Run {
                         typed: typed, panelWatcher: panelWatcher)
 
         // Quit from the status menu: tear down in order, then leave the run loop.
+        // Everything leaves the screen first: the recognizer can take seconds to stop, or hang, and a
+        // notch that stays up looks like an app that did not quit. After 2 s it quits whatever is left.
         ui.onQuit = {
-            Task {
-                await loop.stop()
-                await MainActor.run { watcher.stop(); panelWatcher?.stop(); typed?.close(); startupWindow?.close() }
+            ui.onQuit = {}
+            ui.close(); typed?.close(); startupWindow?.close()
+            watcher.stop(); panelWatcher?.stop(); speaker.stop()
+            log.log("quit", [:])
+            let finish: @MainActor () -> Void = {
                 log.close()
                 if let cache = decider as? JevCache { try? cache.save() }
-                await MainActor.run { NSApp.terminate(nil) }
+                NSApp.terminate(nil)
             }
+            Task { await typed?.stopIfActing(); await loop.stop(); finish() }
+            Task { try? await Task.sleep(for: .seconds(2)); finish() }
         }
     }
 }
@@ -551,6 +557,7 @@ final class RunUI: NSObject {
     private var helpClear: Task<Void, Never>?
     private var noticeClear: Task<Void, Never>?
     private var statusKey = ""
+    private var closed = false
 
     init(style: Style, dryRun: Bool, speaker: Speaker) {
         self.speaker = speaker
@@ -580,9 +587,19 @@ final class RunUI: NSObject {
 
     func show() { renderer?.show(); render() }
 
+    /// Quitting: the notch, the badges and the menu bar icon go, and no late event brings them back.
+    func close() {
+        closed = true
+        renderer?.hide()
+        badges.show([])
+        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        statusItem = nil
+    }
+
     // MARK: Inputs
 
     func apply(_ st: VoiceLoop.Status) {
+        guard !closed else { return }
         model.rawText = st.text; model.listening = st.listening; model.micLoud = st.micLoud; model.level = st.level
         model.holdToTalk = st.holdToTalk
         if st.text.isEmpty { model.consumed = "" }
@@ -597,6 +614,7 @@ final class RunUI: NSObject {
     }
 
     func apply(_ ev: SessionEvent) {
+        guard !closed else { return }
         switch ev {
         case .transcript(_, _, let c, _): model.consumed = c
         case .deciding: break   // routine and never shown: at one every ~110 ms it read as flicker
@@ -661,12 +679,13 @@ final class RunUI: NSObject {
     }
 
     private func render() {
+        guard !closed else { return }
         renderer?.render(model)
         let state: StatusIcon.State = model.offline != nil ? .offline : (!model.listening ? .paused : (model.micLoud ? .speaking : .listening))
         let tip: String = switch state {
-        case .offline: "jev-cua: can't reach Jev (\(model.offline ?? ""))"
-        case .paused: model.holdToTalk ? "jev-cua: hold \(hotKeyDisplay) to talk" : "jev-cua: paused"
-        default: "jev-cua: \(state.rawValue)"
+        case .offline: "SpaceWalk: can't reach Jev (\(model.offline ?? ""))"
+        case .paused: model.holdToTalk ? "SpaceWalk: hold \(hotKeyDisplay) to talk" : "SpaceWalk: paused"
+        default: "SpaceWalk: \(state.rawValue)"
         }
         let key = "\(state.rawValue)|\(tip)"
         if key != statusKey {
@@ -756,7 +775,8 @@ final class RunUI: NSObject {
     }
     @objc private func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "runs")) }
     @objc private func showPanel() { onShowPanel?() }
-    @objc private func quit() { onQuit?() }
+    /// Before setup has finished there is nothing to save.
+    @objc func quit() { if let onQuit { onQuit() } else { NSApp.terminate(nil) } }
 
     static func mark(_ s: OverlayModel.Chip.State) -> String {
         switch s {
@@ -1006,8 +1026,8 @@ enum StatusIcon {
         case .offline: name = "wifi.exclamationmark"
         }
         let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        guard let img = (NSImage(systemSymbolName: name, accessibilityDescription: "jev-cua \(state.rawValue)")
-                         ?? NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "jev-cua \(state.rawValue)"))?.withSymbolConfiguration(config) else { return nil }
+        guard let img = (NSImage(systemSymbolName: name, accessibilityDescription: "SpaceWalk \(state.rawValue)")
+                         ?? NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "SpaceWalk \(state.rawValue)"))?.withSymbolConfiguration(config) else { return nil }
         img.isTemplate = true
         return img
     }
@@ -1020,6 +1040,7 @@ enum StatusIcon {
 final class StartupOverlayWindow {
     private let host: LocalModelStartupHost
     private let panel: NSPanel
+    private var closed = false
 
     init(host: LocalModelStartupHost) {
         self.host = host
@@ -1046,6 +1067,7 @@ final class StartupOverlayWindow {
     }
 
     private func observeVisibility() {
+        guard !closed else { return }
         let shouldHide = withObservationTracking {
             host.canOpenPushToTalk && host.shortcutClash == nil
         } onChange: { [weak self] in
@@ -1059,6 +1081,7 @@ final class StartupOverlayWindow {
     }
 
     func close() {
+        closed = true
         panel.orderOut(nil)
     }
 }

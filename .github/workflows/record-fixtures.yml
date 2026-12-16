@@ -1,6 +1,6 @@
 # Live screen jobs on a clean GitHub Mac: records the fixtures, or checks that private browser windows
 # stay out of capture and out of the element list, or opens the app as a person would (a dry run; no model
-# is there, so it stops at Set up) and photographs it. The runner image already holds the two
+# is there, so it stops at Set up), closes its panel, quits it both ways and photographs each step. The runner image already holds the two
 # permissions it needs. Runs by hand only.
 name: Record screen fixtures
 
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - run: scripts/bundle.sh
       - run: codesign --verify --strict --verbose=2 dist/SpaceWalk.app
-      - run: mkdir shots && open dist/SpaceWalk.app && sleep 20 && screencapture -x shots/open.png && pgrep -lf SpaceWalk.app
+      - run: scripts/check-open-app.sh shots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
