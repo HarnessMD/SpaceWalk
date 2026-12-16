@@ -616,7 +616,32 @@ struct ActionRunnerTests {
         #expect(await sink.events.isEmpty, "nothing posted, not even the pointer move")
         // The background attempt (AXPress) came first; after the hit test the cursor has no position.
         #expect(events.cursor.last(where: { $0.phase != .idle }) == AgentCursorState(.acting, at: nil, label: "Click Bold in Notes"))
+        #expect(!events.cursor.contains { $0.position != nil && $0.phase == .acting }, "no cursor flies over the front app")
         #expect(events.borrows.isEmpty, "the pointer is never borrowed")
+    }
+
+    @Test func aCoveredTargetIsStillPressedInTheBackgroundWithNoCursorOverTheFrontApp() async {
+        let sink = RecordingEventSink()
+        await sink.setCheckError(.covered)
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)], "the AXPress only; no event is posted")
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: nil, label: "Click Bold in Notes")))
+        #expect(!events.cursor.contains { $0.position != nil && $0.phase != .idle }, "no cursor and no ripple over the front app")
+        #expect(events.borrows.isEmpty)
+    }
+
+    @Test func anUnreadablePointCountsAsCoveredForDisplayOnly() async {
+        let sink = RecordingEventSink()
+        await sink.setCheckError(.wrongElement("can't tell what is under the click point"))
+        let events = EventLog()
+        let r = Self.runner(sink, events: events, pointer: false)
+        await r.enqueue([.init(.click(elementId: "e02"))])
+        #expect(await r.run().map(\.1) == [.done])
+        #expect(await sink.events == [.press(elementId: "e02", at: Self.bold)])
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: nil, label: "Click Bold in Notes")))
     }
 
     @Test func aCoveredTargetWithDriveOffSaysSoAndShowsNothing() async {

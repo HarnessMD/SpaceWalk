@@ -626,9 +626,16 @@ public actor ActionRunner {
         }
         // Checked before the cursor flies and the borrowing notice shows.
         if let r = pointRefusal(await checkPoints(plan)) { return r }
+        // A background press acts on the element, not the point, so a covered target is still
+        // pressed. Only the cursor stays off the front app: no position, a label naming the app
+        // (Kevin). A point the hit test can't read counts as covered, for display only.
+        var hidden = false
+        for case .press(let id, let p) in plan.groups.joined() {
+            do { try await sink.check(p, isOn: id) } catch { hidden = true }
+        }
         // The cursor travels and rests on the target before the action. A step that does not
         // wait (keys, typing into the focused field) shows the ring at the target at once.
-        let to = plan.point ?? lastPoint
+        let to: ScreenPoint? = hidden ? nil : (plan.point ?? lastPoint)
         let travel = waitForCursor ? (to.map { timing.travelMs(from: lastPoint, to: $0) } ?? 0) : 0
         var waitMs = waitForCursor ? travel + timing.restMs : 0
         if plan.movesPointer {
@@ -639,7 +646,8 @@ public actor ActionRunner {
             pointerBorrowed = true
         }
         if let to { lastPoint = to }
-        cursor(AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
+        cursor(hidden ? AgentCursorState(.acting, at: nil, label: "\(plain ?? label) in \(app)")
+                      : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.
