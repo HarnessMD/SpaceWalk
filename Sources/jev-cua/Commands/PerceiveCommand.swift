@@ -22,6 +22,7 @@ enum PerceiveCommand {
             print("recorded \(name)")
             return
         }
+        if let hidden = args.string("check-hidden") { return try await checkHidden(hidden, seen: args.string("check-seen"), seconds: args.int("seconds", default: 6)) }
         guard app == nil else { throw UsageError("--app goes with --record; the live list is always the front app") }
         let reader = pixels ? ScreenReader() : nil
         let perception = MacPerception(screen: reader)
@@ -43,6 +44,59 @@ enum PerceiveCommand {
         let stats = reader.capture.stats, held = reader.capture.ring.byteCount
         await reader.capture.stop()
         print("# frames kept \(stats.kept), dropped \(stats.dropped), held at the end \(held / 1_048_576) MB")
+    }
+
+    /// Live check of the blackout rules, for a test Mac: `hidden` is a word that only a private window
+    /// shows. It must be on screen when nothing is blacked out (or the check means nothing), in no
+    /// frame that is kept otherwise, and in no element. `seen` must be in a kept frame.
+    static func checkHidden(_ hidden: String, seen: String?, seconds: Int) async throws {
+        let began = Mono.now()
+        func stage(_ name: String) { print("CHECK at \(Int(Mono.now() - began)) s: \(name)"); fflush(stdout) }
+        // Frames are collected first and read afterwards: reading takes longer than the gap between frames.
+        func frames(_ blackout: Blackout) async throws -> (all: [ScreenFrame], stats: ScreenCapture.Counts) {
+            let capture = ScreenCapture(blackout: blackout, framesPerSecond: 2)
+            try await capture.start()
+            var all: [ScreenFrame] = []
+            let end = Mono.now() + Double(seconds)
+            while Mono.now() < end {
+                try await Task.sleep(for: .milliseconds(250))
+                let last = all.last?.takenAt ?? 0
+                all += capture.ring.all.filter { $0.takenAt > last }
+            }
+            let stats = capture.stats
+            await capture.stop()
+            return (all, stats)
+        }
+        func text(_ f: ScreenFrame) throws -> String {
+            try TextReader.read(f.image, display: f.display, region: f.display, accurate: true).map(\.text).joined(separator: " ").lowercased()
+        }
+        stage("capture with nothing blacked out")
+        let open = try await frames(Blackout(apps: [], titleTerms: []))
+        stage("capture with the blackout, \(open.all.count) frames before")
+        let kept = try await frames(Blackout())
+        stage("read the frames, \(kept.all.count) kept")
+        let shown = try open.all.reversed().contains { try text($0).contains(hidden.lowercased()) }
+        let keptText = try kept.all.map(text).joined(separator: " ")
+        stage("read the window in front")
+        let o = await MacPerception().observe()
+        var read: [String] = []
+        for e in o.elements + o.offscreen + o.withheld { read.append(e.text) }
+        for m in o.menus { read.append(m.path) }
+        if let host = o.pageHost { read.append(host) }
+        let everything = read.joined(separator: " ").lowercased()
+        func has(_ text: String, _ word: String) -> Bool { text.contains(word.lowercased()) }
+        print("CHECK front \(o.app.name): \(o.elements.count) elements, \(o.menus.count) menu items; frames kept \(kept.stats.kept), dropped \(kept.stats.dropped)")
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            print("CHECK \(ok ? "pass" : "FAIL")  \(name)")
+            if !ok { failed = true }
+        }
+        check("control: the private word is on screen", shown)
+        check("no kept frame shows it", !kept.all.isEmpty && !has(keptText, hidden))
+        if let seen { check("the ordinary word is in a kept frame", has(keptText, seen)) }
+        check("nothing was read from the window in front", o.elements.isEmpty && o.menus.isEmpty && o.pageHost == nil)
+        check("no element holds the private word", !has(everything, hidden))
+        if failed { throw UsageError("blackout check failed") }
     }
 
     static func fixtures(_ directory: URL, accurate: Bool?, verbose: Bool) throws {

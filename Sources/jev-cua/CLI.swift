@@ -73,6 +73,7 @@ enum Usage {
                                       element list, with time and memory; nothing is saved or sent
       perceive --fixtures <dir>       the same over recorded screens, with list quality; needs no permissions
       perceive --record <dir> [--app <name>]
+      perceive --check-hidden <word> [--check-seen <word>]   live check that a private window stays out; for a test Mac
                                       save one app's window (tree and picture) as a fixture. It holds whatever is on
                                       screen: record on a clean Mac only
       lab [--fixtures F] [--heldout H] [--cache C] [--no-live] [--installed-apps] [--targets <file|dir>]

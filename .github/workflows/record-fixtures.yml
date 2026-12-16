@@ -1,15 +1,38 @@
-# Records the screen fixtures on a clean GitHub Mac. The runner image already holds the two
+# Live screen jobs on a clean GitHub Mac: records the fixtures, or checks that private browser windows
+# stay out of capture and out of the element list. The runner image already holds the two
 # permissions it needs. Runs by hand only.
 name: Record screen fixtures
 
 on:
   workflow_dispatch:
+    inputs:
+      job:
+        type: choice
+        options: [record, blackout]
+        default: record
 
 permissions:
   contents: read
 
 jobs:
+  blackout:
+    if: inputs.job == 'blackout'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/build.sh
+      - run: scripts/check-private-windows.sh shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: private-windows
+          path: shots
+          retention-days: 3
   record:
+    if: inputs.job == 'record'
     runs-on: macos-26
     timeout-minutes: 30
     steps:

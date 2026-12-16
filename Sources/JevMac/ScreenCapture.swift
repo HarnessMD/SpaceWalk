@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -126,10 +127,13 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     /// turned private may be in the earlier frames too) and gets the filter updated. On `queue`.
     private func sweep() {
         let now = Self.hostTime()
-        if case .drop = blackout.check(windows: Self.windowsOnScreen(), excluded: excluded, excludedApps: excludedApps) {
+        let windows = Self.inspect(Self.windowsOnScreen(), blackout: blackout)
+        if case .drop = blackout.check(windows: windows, excluded: excluded, excludedApps: excludedApps) {
             watch.saw(at: Self.hostTime())
             ring.removeAll()
             retries = 3
+            updateFilter()
+        } else if !updating, blackout.leavesOutTooMuch(windows: windows, excluded: excluded) {
             updateFilter()
         } else if retries > 0, !updating, now > validFrom + 1, watch.allows(frameAt: now) {
             retries -= 1
@@ -161,9 +165,12 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private static func cover(_ content: SCShareableContent, display: SCDisplay, blackout: Blackout) -> Cover {
         let apps = content.applications.filter { blackout.apps.contains($0.bundleIdentifier) }
         let pids = Set(apps.map(\.processID))
-        let windows = content.windows.filter { w in
-            !(w.owningApplication.map { pids.contains($0.processID) } ?? false) && blackout.covers(bundleId: w.owningApplication?.bundleIdentifier, title: w.title)
-        }
+        let others = content.windows.filter { w in !(w.owningApplication.map { pids.contains($0.processID) } ?? false) }
+        let hidden = blackout.hidden(in: inspect(others.map { w in
+            WindowInfo(id: w.windowID, bundleId: w.owningApplication?.bundleIdentifier, title: w.title, pid: w.owningApplication?.processID,
+                       frame: Frame(x: w.frame.minX, y: w.frame.minY, width: w.frame.width, height: w.frame.height))
+        }, blackout: blackout))
+        let windows = others.filter { hidden.contains($0.windowID) }
         // For windows of other apps, "excepting" means left out as well.
         return Cover(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: windows), windows: Set(windows.map(\.windowID)), apps: pids)
     }
@@ -182,8 +189,47 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard let id = w[kCGWindowNumber] as? UInt32, let pid = w[kCGWindowOwnerPID] as? pid_t else { return nil }
             let bundle = bundles[pid] ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
             bundles[pid] = .some(bundle)
-            return WindowInfo(id: id, bundleId: bundle, title: w[kCGWindowName] as? String, pid: pid)
+            let bounds = (w[kCGWindowBounds] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+            return WindowInfo(id: id, bundleId: bundle, title: w[kCGWindowName] as? String, pid: pid,
+                              frame: bounds.map { Frame(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) })
         }
+    }
+
+    /// What the window list calls the windows at one place. Empty without Screen Recording.
+    static func titles(pid: pid_t, at frame: Frame?) -> [String] {
+        guard let frame else { return [] }
+        return windowsOnScreen().filter { $0.pid == pid && frame.matches($0.frame) }.compactMap(\.title)
+    }
+
+    /// Asks each browser with a window in the list which of its windows are private.
+    static func inspect(_ windows: [WindowInfo], blackout: Blackout) -> [WindowInfo] {
+        var out = windows, asked: Set<Int32> = []
+        for w in windows {
+            guard let pid = w.pid, let bundle = w.bundleId, Browser.isBrowser(bundle), asked.insert(pid).inserted else { continue }
+            out = blackout.markPrivate(out, pid: pid, browser: bundle, reported: reportedWindows(pid), english: Browser.isEnglish(bundle, pid: pid))
+        }
+        return out
+    }
+
+    /// nil when the browser does not answer in time, or Accessibility is not granted. One call for the
+    /// list and one per window.
+    private static func reportedWindows(_ pid: Int32) -> [ReportedWindow]? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var list: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .success, let windows = list as? [AXUIElement] else { return nil }
+        var out: [ReportedWindow] = []
+        for w in windows {
+            AXUIElementSetMessagingTimeout(w, 0.25)
+            var values: CFArray?
+            let names = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+            guard AXUIElementCopyMultipleAttributeValues(w, names, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
+                  let v = values as? [AnyObject], v.count == 3, CFGetTypeID(v[1]) == AXValueGetTypeID(), CFGetTypeID(v[2]) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero, size = CGSize.zero
+            guard AXValueGetValue(v[1] as! AXValue, .cgPoint, &point), AXValueGetValue(v[2] as! AXValue, .cgSize, &size) else { return nil }
+            out.append(ReportedWindow(title: v[0] as? String ?? "", frame: Frame(x: point.x, y: point.y, width: size.width, height: size.height)))
+        }
+        return out
     }
 
     /// Copies the pixels out, so the stream gets its buffer back at once.
