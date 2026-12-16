@@ -431,9 +431,9 @@ final class RunUI: NSObject {
         case .pendingConfirmation(let c): model.pending = c?.humanLabel
         case .disambiguation(let els): badges.show(els ?? []); model.badgeCount = els?.count ?? 0
         case .cancelled(let r):
-            model.statusLine = "cancelled: \(r)"; model.consumed = ""; model.chips = []; model.armed = nil
+            model.statusLine = r; model.consumed = ""; model.chips = []; model.armed = nil
             badges.show([]); model.badgeCount = 0
-        case .error(let m): model.statusLine = "error: \(m)"
+        case .error(let m): model.statusLine = m
         case .taskScope: break   // the panel's scope outline; the notch UI has none
         case .offline(let why): model.offline = why
         case .help(let phrases): show(help: phrases)
