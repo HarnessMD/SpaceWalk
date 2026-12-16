@@ -1,37 +1,44 @@
 import Foundation
+import JevCore
 import Testing
 @testable import JevMac
 
 @MainActor private final class Decisions: ConfirmationCommands {
-    var results: [CardDecision] = []
+    var results: [ConfirmationAnswer] = []
+    var ids: [UUID] = []
     var stopped = false
-    func resolve(id: UUID, decision: CardDecision) { results.append(decision) }
+    func resolve(id: UUID, decision: ConfirmationAnswer) {
+        ids.append(id)
+        results.append(decision)
+    }
     func stopAll() { stopped = true }
 }
 
 @MainActor struct ConfirmationCardTests {
-    let start = ContinuousClock.now
+    let start = Mono.now()
     private let commands = Decisions()
 
-    private func makeRequest() -> ConfirmationRequest {
-        ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-                            origin: .user(words: "Say Hi", span: 4..<6), issued: start, commands: commands, category: "Send", reason: "Cannot undo")
+    private func makeRequest(preview: String = "Hi", age: TimeInterval = 0) -> ConfirmationCardModel {
+        let request = ConfirmationRequest(category: .send, reason: "Cannot undo", preview: preview,
+            origin: .userWords(text: "Say Hi", span: 1..<2), issuedAt: start - age)
+        return ConfirmationCardModel(request: request, commands: commands)
     }
 
     @Test func countdownAndLateClick() {
-        let request = makeRequest()
-        #expect(request.remaining(at: start) == 30)
-        #expect(request.remaining(at: start + .milliseconds(29999)) == 1)
-        #expect(request.remaining(at: start + .seconds(30)) == 0)
-        request.finish(yes: true, at: start + .seconds(30))
+        let request = makeRequest(age: 4)
+        #expect(request.remaining(at: start) == 26)
+        #expect(request.remaining(at: start + 25.999) == 1)
+        #expect(request.remaining(at: start + 26) == 0)
+        request.finish(yes: true, at: start + 26)
         #expect(commands.results == [.timedOut])
     }
 
     @Test func oneShot() {
         let request = makeRequest()
-        request.finish(yes: true, at: start + .seconds(29))
+        request.finish(yes: true, at: start + 29)
         request.finish()
         #expect(commands.results == [.yes])
+        #expect(commands.ids == [request.id])
     }
 
     @Test func stopDenies() {
@@ -39,32 +46,38 @@ import Testing
         request.stop()
         request.finish(yes: true)
         #expect(commands.stopped)
-        #expect(commands.results == [.deny])
+        #expect(commands.results == [.no])
     }
 
     @Test func alreadyExpired() async {
-        let request = ConfirmationRequest(id: UUID(), question: "Send?", preview: "Hi",
-            origin: .user(words: "Say Hi", span: 4..<6), issued: start - .seconds(31), commands: commands, category: "Send", reason: "Cannot undo")
-        await request.awaitTimeout()
+        await makeRequest(age: 31).awaitTimeout()
         #expect(commands.results == [.timedOut])
     }
 
-    @Test func rejectsInvalidOrAlteredSpans() {
-        #expect(RequestOrigin.user(words: "Say Hi", span: 4..<6).matches("Hi"))
-        #expect(!RequestOrigin.user(words: "Say Hi", span: 4..<7).matches("Hi"))
-        let request = ConfirmationRequest(id: UUID(), question: "Send?", preview: "Bye",
-            origin: .user(words: "Say Hi", span: 4..<6), issued: start, commands: commands,
-            category: "Send", reason: "Cannot undo")
-        request.finish(yes: true)
-        #expect(commands.results == [.deny])
+    @Test func verifiesTokenRangesWithoutNormalizingUserText() {
+        typealias Origin = ConfirmationRequest.Origin
+        #expect(Origin.userWords(text: "Say Hi", span: 1..<2).matches("Hi"))
+        #expect(Origin.userWords(text: "openx.com", span: 1..<2).matches("x.com"))
+        #expect(Origin.userWords(text: "Say 👋  there", span: 1..<3).matches("👋  there"))
+        #expect(!Origin.userWords(text: "Say 👋  there", span: 1..<3).matches("👋 there"))
+        #expect(!Origin.userWords(text: "Say Hi", span: 1..<3).matches("Hi"))
+        #expect(Origin.userWords(text: "Hi", span: nil).matches("Hi"))
+        #expect(!Origin.userWords(text: "Hi", span: nil).matches("Bye"))
+        makeRequest(preview: "Bye").finish(yes: true)
+        #expect(commands.results == [.no])
     }
 
     @Test func screenOriginHasDistinctDefault() {
-        let request = ConfirmationRequest(id: UUID(), question: "Continue?", preview: "Open",
-            origin: .screen(app: "Notes"), issued: start, commands: commands,
-            category: "Open", reason: "Untrusted source")
+        let core = ConfirmationRequest(category: .highRisk, reason: "Untrusted source",
+            preview: "https://example.org", origin: .screen(app: "Notes"), issuedAt: start)
+        let request = ConfirmationCardModel(request: core, commands: commands)
+        #expect(request.id == core.id)
+        #expect(request.preview == core.preview)
+        #expect(request.reason == core.reason)
+        #expect(request.category == "High risk")
+        #expect(request.origin == core.origin)
         #expect(request.decline == "Don’t do it, continue my task")
         request.finish()
-        #expect(commands.results == [.deny])
+        #expect(commands.results == [.no])
     }
 }
