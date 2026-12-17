@@ -93,7 +93,7 @@ jobs:
       # On our Mac, local builds share one lock with the agents (hive build lock).
       - name: Take the build lock
         if: needs.pick.outputs.local == 'true'
-        run: scripts/local-runner/lock.sh take
+        run: exec scripts/local-runner/lock.sh take   # exec, so a cancel stops the wait itself
       - run: swift --version
       - run: scripts/test.sh
       - name: Wipe .build and release the lock
