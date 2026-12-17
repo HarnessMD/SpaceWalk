@@ -16,6 +16,7 @@ private extension LockedCategory {
         case .system: "System change"
         case .shell: "Terminal or script"
         case .highRisk: "High risk"
+        case .unsure: "Not sure"
         }
     }
 }
