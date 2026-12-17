@@ -124,9 +124,18 @@ private struct PermissionPage: View {
         }
     }
 
+    private var explanation: String {
+        guard returning else { return "It listens, then clicks and types for you. That takes four permissions." }
+        switch missing.count {
+        case 0: return "SpaceWalk can carry on."
+        case 1: return "SpaceWalk needs all four. It carries on by itself once this is back."
+        default: return "SpaceWalk needs all four. It carries on by itself once they’re back."
+        }
+    }
+
     var body: some View {
         SetupScreen(title: heading) {
-            Text(returning ? (missing.isEmpty ? "SpaceWalk can carry on." : "SpaceWalk needs all four. It carries on by itself once this is back.") : "It listens, then clicks and types for you. That takes four permissions.")
+            Text(explanation)
                 .foregroundStyle(.secondary).font(.system(size: 13))
             VStack(spacing: 0) {
                 ForEach(AppPermission.allCases) { permission in
@@ -158,8 +167,10 @@ private struct PermissionPage: View {
                 Spacer()
                 Button("Reopen SpaceWalk", action: restart).buttonStyle(.borderedProminent)
             } else {
-                Text(missing.isEmpty ? "All four are on." : returning ? "" : "macOS asks about each one.")
-                    .font(.callout).foregroundStyle(.secondary)
+                if !returning {
+                    Text(missing.isEmpty ? "All four are on." : "macOS asks about each one.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(button, action: proceed).buttonStyle(.borderedProminent)
                     .disabled(requesting)

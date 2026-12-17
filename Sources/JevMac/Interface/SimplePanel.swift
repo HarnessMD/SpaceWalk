@@ -151,15 +151,15 @@ struct TaskSurface: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if case .stopped(let count) = activity {
+        if !activity.active, let heard {
+            title(heard.isEmpty ? "Hearing you…" : heard)
+        } else if case .stopped(let count) = activity {
             title("Stopped")
             Text(count == 0 ? "Nothing was done." :
                 (count == 1 ? "1 step was done." : "\(count) steps were done.") + " Nothing else will happen.")
             if listening && hold == nil {
                 Text("Say “SpaceWalk” first, then what you want.")
             }
-        } else if activity == .ready, let heard {
-            title(heard.isEmpty ? "Hearing you…" : heard)
         } else if activity == .ready && notice == nil && !done {
             if hold == nil && muted {
                 title("I’m not listening")
