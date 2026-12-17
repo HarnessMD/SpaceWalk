@@ -174,7 +174,7 @@ public actor MacPerception: Perceiving, ElementResolving {
                 await self.idleLook()
             }
         }
-        if !on { screen?.capture.ring.removeAll(); screen?.forget(); cached = nil }
+        if !on { screen?.capture.ring.removeAll(); screen?.forget(); cached = nil; handedOut = [] }
     }
 
     /// Capture asks every browser for its windows several times a second, so it runs only inside a request, and only
