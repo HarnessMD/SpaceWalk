@@ -13,6 +13,7 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    @MainActor static var handsFree: HandsFree?
     @MainActor static var permissions: (gate: PermissionGate, onboarding: OnboardingWindow)?
 
     /// Everything that must outlive `setup`: since `main` is synchronous, `setup` returns and its
@@ -68,6 +69,11 @@ enum Run {
     }
 
     @MainActor
+    private final class HandsFreeRef {
+        weak var value: HandsFree?
+    }
+
+    @MainActor
     private final class StartupHostRef {
         weak var value: LocalModelStartupHost?
     }
@@ -103,9 +109,10 @@ enum Run {
 
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let log = try RunLog(runsRoot: cwd.appending(path: "runs"), redact: args.flag("redact"))
-        // Push-to-talk is the default; `--always-on` opts into continuous listening.
+        // With the panel, hands-free is the default and press and hold the alternative. Without it (the older voice
+        // path, which has no local filter) push-to-talk is, and `--always-on` opts into continuous listening.
         let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool
-        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (savedHold ?? true))
+        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (savedHold ?? !args.flag("panel")))
 
         // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
         // Preserve fail-closed `EosDeciderConfig.effectiveCaptureMode == nil` whenever always-listening is
@@ -113,8 +120,10 @@ enum Run {
         let modelsDir = resolveModelsDirectory(args)
         let eosBackend = FluidUseDecision2Backend(model: .eos, modelsRootDirectory: modelsDir)
         let experimentalAlwaysListening = args.flag("experimental-always-listening")
+        // The panel's requests are typed, held, or let through by `SpokenCommand` (`VoiceLoop`), so every one of them
+        // is a request already. Room speech never reaches the decider.
         let eosConfig = EosDeciderConfig(
-            captureMode: hold ? .pushToTalk : .alwaysListening,
+            captureMode: hold || args.flag("panel") ? .pushToTalk : .alwaysListening,
             experimentalAlwaysListeningEnabled: experimentalAlwaysListening
         )
         let eosDecider = EosDecider(backend: eosBackend, config: eosConfig)
@@ -168,7 +177,7 @@ enum Run {
         // With the panel, what is said in one hold is a request for it, like a typed one. A spoken "stop"
         // still goes to the session, which stops the panel's task through the shared lock (#69).
         let typedRef = TypedPanelRef()
-        let startupRef = StartupHostRef()
+        let startupRef = StartupHostRef(), handsFreeRef = HandsFreeRef()
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
                 if let typed = typedRef.value { typed.submit(words) } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
@@ -182,13 +191,14 @@ enum Run {
                 Task { @MainActor in
                     ui.apply(st)
                     startupRef.value?.updateVoiceHold(
-                        listening: st.holdToTalk && st.listening,
+                        listening: st.holdToTalk ? st.listening : st.forMe,
                         transcript: st.text,
                         level: st.level
                     )
                 }
             },
-            onRequest: args.flag("panel") ? toPanel : nil
+            onRequest: args.flag("panel") ? toPanel : nil,
+            onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
@@ -267,6 +277,9 @@ enum Run {
         // one loop's look move the other's pin or turn its ids stale. Its executor resolves against
         // that perception. It is used only for a request that started live (`RequestExecutor`).
         let panelPerception = args.flag("panel") ? MacPerception(log: log) : nil
+        let handsFree = args.flag("panel") ? HandsFree(isOn: !hold, loop: loop, startup: startupHost, log: log) : nil
+        handsFreeRef.value = handsFree
+        ui.handsFree = handsFree
         let typed = panelPerception.flatMap { panelPerception in
             TypedPanelUI(
                 perception: panelPerception,
@@ -276,6 +289,7 @@ enum Run {
                 ui: ui,
                 startup: startupHost,
                 settings: settingsHost,
+                handsFree: handsFree,
                 onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) },
                 dryRun: dryRun,
                 log: log
@@ -295,6 +309,7 @@ enum Run {
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
+        stopper.handsFree = handsFree
         stopper.onInactive = { ui.turnOffLive() }
         stopperRef.value = stopper
         let regConflict = stopper.install(shortcut: startupHost.shortcut)
@@ -306,7 +321,7 @@ enum Run {
         watcher.start()
 
         if hold {
-            // Push-to-talk never opens the microphone at launch; the first press after Eos is
+            // Press and hold never opens the microphone at launch; the first press after Eos is
             // `.ready` (or a valid hosted decider is selected) opens it lazily.
             await loop.setHoldToTalk(true)
         }
@@ -315,7 +330,12 @@ enum Run {
             ? StartupOverlayWindow(host: startupHost, onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) })
             : nil
         startupHost.startAtLaunch()
-        if !hold {
+        if let handsFree {
+            Task { @MainActor in
+                await startupHost.refreshDeciderSelection()
+                handsFree.start()
+            }
+        } else if !hold {
             Task { @MainActor in
                 await startupHost.activeTask?.value
                 await startupHost.refreshDeciderSelection()
@@ -329,7 +349,7 @@ enum Run {
             }
         }
 
-        let keys = hold ? "hold \(stopper.hotKey.display) to talk" : "\(stopper.hotKey.display) pauses"
+        let keys = hold ? "hold \(stopper.hotKey.display) to talk" : "\(stopper.hotKey.display) \(handsFree == nil ? "pauses" : "mutes")"
         let backendSummary = liveClient.map { "Jev via \($0.endpoint.summary)" } ?? "local Eos 0.8B"
         print("listening (\(provider.name)); \(keys), mouse to the top-left corner stops, say \"stop\" to cancel, \"what can I say?\" for examples; \(backendSummary); log \(log.directory.lastPathComponent)")
         ui.show()
@@ -339,19 +359,20 @@ enum Run {
                         perception: perception, executor: executor, audio: audio,
                         speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
                         typed: typed)
+        Run.handsFree = handsFree
 
         if let permissions {
             let (gate, onboarding) = permissions
             Run.permissions = permissions
             let follow: @MainActor (Bool) -> Void = { open in
                 log.log("permissions", ["all_on": .bool(open), "missing": .array(gate.missing.map { .string($0.rawValue) })])
-                stopper.setShut(!open)
+                stopper.setShut(!open); handsFree?.shut = !open
                 if open {
                     onboarding.hide(); ui.resume(); typed?.show()
                 } else {
                     ui.turnOffLive(notice: "Live actions turned off because a permission was switched off.")
                     typed?.window.orderOut(nil); settingsWindow.close(); ui.suspend()
-                    Task { await typed?.stopIfActing(); await loop.setPaused(true) }
+                    Task { await typed?.stopIfActing(); if loop.isHoldToTalk { await loop.setPaused(true) } }
                     onboarding.show()
                 }
             }
@@ -367,7 +388,7 @@ enum Run {
         ui.onQuit = {
             ui.onQuit = {}
             permissions?.gate.onChange = nil; permissions?.onboarding.hide()
-            ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
+            handsFree?.stop(); ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
             watcher.stop(); speaker.stop()
             log.log("quit", [:])
             let finish: @MainActor () -> Void = {
@@ -393,6 +414,8 @@ final class Stopper: @unchecked Sendable {
     let startupHost: LocalModelStartupHost?
     /// The person left the Mac (see `watchForInactive`): live actions must not outlast them.
     @MainActor var onInactive: (() -> Void)?
+    /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
+    @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
     private var monitor: Any?
@@ -507,6 +530,11 @@ final class Stopper: @unchecked Sendable {
     }
 
     func togglePause() async {
+        if let handsFree = await handsFree {
+            let muted = await MainActor.run { handsFree.toggleMute(); return handsFree.muted }
+            speaker.chime(muted ? .paused : .listening)
+            return
+        }
         let paused = loop.isPaused
         await loop.setPaused(!paused)
         // A chime, not "Listening": speech mutes the mic for about a second (item 3a).
@@ -641,14 +669,31 @@ final class Stopper: @unchecked Sendable {
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
-                MainActor.assumeIsolated { self.onInactive?() }
+                MainActor.assumeIsolated { self.onInactive?(); self.handsFree?.setAway(true, because: Self.away(name)) }
                 Task { await self.wentInactive() }
             }
         }
+        for name in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handsFree?.setAway(false, because: Self.away(name)) }
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handsFree?.setAway(false, because: "locked") }
+        }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            MainActor.assumeIsolated { self.onInactive?() }
+            MainActor.assumeIsolated { self.onInactive?(); self.handsFree?.setAway(true, because: "locked") }
             Task { await self.wentInactive() }
+        }
+    }
+
+    /// Leaving and coming back share a name, so waking a locked Mac doesn't open the microphone.
+    private static func away(_ name: Notification.Name) -> String {
+        switch name {
+        case NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification: "another user"
+        case NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification: "screen asleep"
+        default: "asleep"
         }
     }
 
@@ -656,6 +701,7 @@ final class Stopper: @unchecked Sendable {
         guard !loop.isPaused else { await typed?.stopIfActing(); return }
         speaker.stop()
         await session.cancelAll(.mouseCorner)   // stops the panel's task too, through the shared lock
+        await MainActor.run { handsFree?.setMuted(true) }
         await loop.setPaused(true)
         speaker.say("Stopped")
     }
@@ -727,6 +773,7 @@ final class RunUI: NSObject {
     private weak var startupHost: LocalModelStartupHost?
     private weak var settingsHost: DecisionSettingsHost?
     private var experimentalAlwaysListening = false
+    var handsFree: HandsFree?
     var onQuit: (() -> Void)?
     /// Set when the agent panel is there to show.
     var onShowPanel: (() -> Void)?
@@ -807,13 +854,14 @@ final class RunUI: NSObject {
         guard !closed else { return }
         model.rawText = st.text; model.listening = st.listening; model.micLoud = st.micLoud; model.level = st.level
         model.holdToTalk = st.holdToTalk
+        if st.forMe { model.engaged = true }
         if st.text.isEmpty { model.consumed = "" }
         if st.utteranceId != chipsUtterance, !st.text.isEmpty {
             // A new utterance: the last one's chips, status, and examples make way once new words
             // arrive, and the notch waits to hear something like a command before it opens.
             chipsUtterance = st.utteranceId
             model.chips = []; model.statusLine = ""; model.help = nil
-            model.engaged = showAllSpeech
+            model.engaged = showAllSpeech || st.forMe
         }
         render()
     }
@@ -887,10 +935,12 @@ final class RunUI: NSObject {
         guard !closed, !suspended else { return }
         renderer?.render(model)
         let state: StatusIcon.State = model.offline != nil ? .offline : (!model.listening ? .paused : (model.micLoud ? .speaking : .listening))
-        let tip: String = switch state {
+        var tip: String = switch state {
         case .offline: "SpaceWalk: can't reach Jev (\(model.offline ?? ""))"
         case .paused: model.holdToTalk ? "SpaceWalk: hold \(hotKeyDisplay) to talk" : "SpaceWalk: paused"
         default: "SpaceWalk: \(state.rawValue)"
+        }
+        if let handsFree, handsFree.isOn, state == .paused { tip = "SpaceWalk: \(handsFree.line)"
         }
         let key = "\(state.rawValue)|\(tip)|\(model.live)"
         if key != statusKey {
@@ -948,6 +998,11 @@ final class RunUI: NSObject {
             guard let self, let loop = self.loop else { return }
             // Hold-to-talk has nothing to toggle (the key is held to talk): a click shows examples.
             if loop.isHoldToTalk { await self.session?.showHelp(); return }
+            if let handsFree = self.handsFree {
+                handsFree.toggleMute()
+                self.speaker.chime(handsFree.muted ? .paused : .listening)
+                return
+            }
             let paused = loop.isPaused
             await loop.setPaused(!paused)
             self.speaker.chime(paused ? .listening : .paused)
@@ -963,6 +1018,12 @@ final class RunUI: NSObject {
         guard !suspended else { return }
         Task { @MainActor [weak self] in
             guard let self, let loop = self.loop else { return }
+            if let handsFree = self.handsFree {
+                await handsFree.setOn(!handsFree.isOn)
+                UserDefaults.standard.set(!handsFree.isOn, forKey: Self.holdToTalkKey)
+                self.speaker.chime(handsFree.isOn ? .listening : .paused)
+                return
+            }
             let on = !loop.isHoldToTalk
             if !on, !self.experimentalAlwaysListening, !(self.startupHost?.hostedDeciderReady ?? false) {
                 self.show(notice: "Always-listening isn't enabled for the local model yet. Hold \(self.hotKeyDisplay) to talk, or choose a hosted model.")
@@ -1120,6 +1181,10 @@ extension RunUI: NSMenuDelegate {
             l.title = hold ? "Listening (while \(hotKeyDisplay) is held)" : "Listening (\(hotKeyDisplay))"
             l.state = model.listening && !hold ? .on : .off
             l.isEnabled = !hold
+        }
+        if let handsFree, let l = menu.item(withTag: 1), handsFree.isOn {
+            l.title = handsFree.muted ? "Unmute (\(hotKeyDisplay))" : "Mute (\(hotKeyDisplay))"
+            l.state = .off; l.isEnabled = true
         }
         if let h = menu.item(withTag: 4) { h.title = "Hold \(hotKeyDisplay) to talk"; h.state = hold ? .on : .off }
         menu.item(withTag: 2)?.state = speaker.enabled ? .on : .off

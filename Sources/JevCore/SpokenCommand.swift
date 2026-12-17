@@ -1,0 +1,72 @@
+import Foundation
+
+/// Hands-free listening hears everything in the room. This decides, on this Mac and in code, which words are
+/// for SpaceWalk: those that name it, and those that start like a command. Everything else is dropped here,
+/// before any model, log or screen sees it. It is strict on purpose: saying "SpaceWalk" first always works.
+public enum SpokenCommand {
+    /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
+    public static func request(in raw: String) -> String? {
+        var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        var plain = words.map(Transcript.normalizeToken)
+        // "open notes, SpaceWalk": the name at the end goes, and what is left must still start like a command.
+        for n in [1, 2] where plain.count > n && name(plain[(plain.count - n)...]) == n { words.removeLast(n); plain.removeLast(n); break }
+        var i = 0
+        while i < plain.count, fillers.contains(plain[i]) { i += 1 }
+        if let n = name(plain[i...]) {
+            i += n
+            while i < plain.count, plain[i].isEmpty { i += 1 }
+            return rest(words[i...])
+        }
+        for ask in politeAsks where plain[i...].starts(with: ask) { i += ask.count; break }
+        while i < plain.count, fillers.contains(plain[i]) { i += 1 }
+        let said = plain[i...]
+        guard let verb = said.first, said.count >= 2 || alone.contains(verb) else { return nil }
+        let start = said.prefix(2).joined(separator: " ")
+        guard verbs.contains(verb) || pairs.contains(start), !sayings.contains(start) else { return nil }
+        return rest(words[i...])
+    }
+
+    /// "stop", also with the name or a few small words around it ("no, stop that", "SpaceWalk, stop please").
+    /// Wider than a request on purpose: stopping too often does no harm.
+    public static func isStop(_ raw: String) -> Bool {
+        let small: Set<String> = ["", "no", "please", "it", "that", "hey", "ok", "okay", "now", "spacewalk", "space", "walk"]
+        let words = Transcript.tokens(raw).map(Transcript.normalizeToken).filter { !small.contains($0) }
+        guard !words.isEmpty else { return false }
+        return words.allSatisfy { $0 == "stop" } || Spans.isKillPhrase(words.joined(separator: " ")) || isMute(raw)
+    }
+
+    /// "stop listening" also mutes.
+    public static func isMute(_ raw: String) -> Bool {
+        ["stop listening", "mute yourself"].contains(Transcript.normalize(request(in: raw) ?? raw))
+    }
+
+    private static func rest(_ words: ArraySlice<String>) -> String? {
+        let text = words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+        return Transcript.normalize(text).isEmpty ? nil : text
+    }
+
+    /// How many words at the start are the name: recognizers write it as one word or two.
+    private static func name(_ words: ArraySlice<String>) -> Int? {
+        if words.first == "spacewalk" { return 1 }
+        return words.starts(with: ["space", "walk"]) ? 2 : nil
+    }
+
+    private static let fillers: Set<String> = ["", "um", "uh", "er", "ok", "okay", "hey", "hi", "so", "now", "please", "and", "then", "alright"]
+    private static let politeAsks: [[String]] = [["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"]]
+    private static let verbs: Set<String> = [
+        "open", "launch", "close", "quit", "search", "google", "click", "press", "tap", "select", "type", "scroll",
+        "switch", "create", "delete", "remove", "send", "reply", "save", "copy", "paste", "undo", "redo", "zoom", "refresh",
+        "reload", "download", "email", "schedule", "minimize", "maximize", "rename", "navigate", "visit", "play", "pause",
+        "unmute", "mute", "submit", "skip",
+    ]
+    /// Verbs people say all day count only with the word that makes them a command.
+    private static let pairs: Set<String> = [
+        "go to", "go back", "go forward", "look up", "turn on", "turn off", "turn up", "turn down", "new tab", "new window", "new note",
+        "set a", "set the", "start a", "start the", "take a", "make a", "write a", "write an", "add a", "add an", "find the", "show me",
+        "show the", "log in", "sign in", "fill in", "fill out", "next tab", "next page", "previous tab", "previous page", "remind me",
+        "bring up", "full screen", "message my", "book a", "move the", "read the", "choose the", "pick the",
+    ]
+    /// Start like a command and almost never are one.
+    private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help"]
+    private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "play", "minimize"]
+}

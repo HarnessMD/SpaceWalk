@@ -1,0 +1,116 @@
+import Combine
+import Foundation
+import JevCore
+
+/// Hands-free listening, the default: the microphone is on and `VoiceLoop` sends on only what `SpokenCommand`
+/// takes. This owns every reason for it to be off, so one of them ending never overrules another, and it is what
+/// the views read and press. Press and hold is the alternative (`isOn` false): the key opens the microphone then.
+///
+/// `ObservableObject`, because JevCore's `Observation` hides the module `@Observable` needs.
+@MainActor
+public final class HandsFree: ObservableObject {
+    /// Hands-free, rather than press and hold.
+    @Published public private(set) var isOn: Bool
+    /// The person muted it: the button, the talk key, the mouse corner or "stop listening". Saved, so someone who
+    /// muted it isn't listened to again after a restart or an update.
+    @Published public private(set) var muted: Bool { didSet { UserDefaults.standard.set(muted, forKey: Self.mutedKey) } }
+    static let mutedKey = "handsFreeMuted"
+    /// Another app has the microphone (a call, a recording).
+    @Published public private(set) var otherAppHasMic = false
+    /// The recognizer runs. It waits until a decision model can answer.
+    @Published public private(set) var started = false
+    /// The screen is locked, the Mac sleeps or another user is in front.
+    private var away: Set<String> = []
+    /// A permission is missing.
+    public var shut = false { didSet { apply() } }
+
+    private let loop: VoiceLoop
+    private let startup: LocalModelStartupHost
+    private let log: RunLog
+    private let otherApp: () -> Bool
+    private var timer: Timer?
+    private var starting = false
+    private var retryAt: TimeInterval = 0
+
+    public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> Bool = MicrophoneUse.byAnotherApp) {
+        self.isOn = isOn; self.loop = loop; self.startup = startup; self.log = log; self.otherApp = otherApp
+        muted = UserDefaults.standard.bool(forKey: Self.mutedKey)
+    }
+
+    public var listening: Bool { isOn && started && mayListen }
+    private var mayListen: Bool { !muted && !otherAppHasMic && away.isEmpty && !shut }
+
+    /// What the app says about listening, in one line.
+    public var line: String {
+        if !isOn { return "Hold \(startup.shortcut.display) to talk" }
+        if muted { return "Muted" }
+        if otherAppHasMic { return "Paused while another app uses the microphone" }
+        return listening ? "Listening. Say what you want, or start with “SpaceWalk”" : "Getting ready to listen"
+    }
+
+    public func start() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        tick()
+    }
+
+    public func stop() { timer?.invalidate(); timer = nil }
+
+    public func toggleMute() { setMuted(!muted) }
+    public func setMuted(_ on: Bool) {
+        guard muted != on else { return }
+        muted = on
+        log.log("listening", ["muted": .bool(on)])
+        apply()
+    }
+
+    public func setAway(_ on: Bool, because reason: String) {
+        if on { away.insert(reason) } else { away.remove(reason) }
+        apply()
+    }
+
+    /// Hands-free or press and hold. Choosing hands-free also ends a mute: it was asked for just now.
+    public func setOn(_ on: Bool) async {
+        guard isOn != on else { return }
+        if on { muted = false }
+        isOn = on; retryAt = 0
+        log.log("listening", ["hands_free": .bool(on)])
+        if started || !on { await loop.setHoldToTalk(!on) }
+        tick()
+    }
+
+    private func tick() {
+        let other = isOn && otherApp()
+        if other != otherAppHasMic {
+            otherAppHasMic = other
+            log.log("listening", ["other_app_has_mic": .bool(other)])
+        }
+        if isOn, !started, !starting, mayListen, startup.canOpenPushToTalk, Mono.now() >= retryAt { begin() }
+        apply()
+    }
+
+    /// Opens the recognizer once. A failure says why (`LocalModelStartupHost`) and is tried again after 30 s.
+    private func begin() {
+        starting = true
+        Task {
+            defer { starting = false }
+            await loop.setHoldToTalk(false)
+            guard case .allowed = await startup.beginPushToTalkPress() else { retryAt = Mono.now() + 30; return }
+            started = true
+            if !isOn { await loop.setHoldToTalk(true) }   // changed while it was opening
+            apply()
+        }
+    }
+
+    /// The timer calls this too, so the microphone always ends up where the flags say. What SpaceWalk is doing
+    /// goes on: muting is not "stop", and a task that opens a call must not end itself.
+    private func apply() {
+        guard isOn, started else { return }
+        Task {
+            guard isOn else { return }
+            await loop.setPaused(!listening, cancel: false)
+        }
+    }
+}
