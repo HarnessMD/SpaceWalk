@@ -164,11 +164,14 @@ public enum DeciderPromptBuilder {
         ]
 
         if let lastResult = batch.lastResult {
+            // The step and the outcome can quote a control's name, so they are marked like the rest of the screen.
             var lastObj: [String: JSONValue] = [
+                "_trust": .string(untrustedTrustMarker),
                 "dispatch_id": .string(lastResult.dispatchId),
                 "status": .string(lastResult.status.rawValue),
                 "detail": .string(lastResult.detail),
             ]
+            if let step = batch.lastStep { lastObj["step"] = .string(step) }
             if let v = batch.lastVerification {
                 lastObj["verification_outcome"] = .string(v.outcome.rawValue)
                 lastObj["verification_expected"] = .string(v.expected)
@@ -190,15 +193,31 @@ public enum DeciderPromptBuilder {
 
     /// Code-built option list for the `action` choice question.
     public static func actionOptions(for batch: DecisionBatch) -> [(key: String, description: String)] {
-        var opts: [(String, String)] = batch.candidates.map { c in
-            let labelNote = c.label.map { " (\($0))" } ?? ""
-            return (wireCandidateKey(c.id), "\(c.summary)\(labelNote)")
-        }
+        let rows = repeatedControls(in: batch.observation)
+        var opts: [(String, String)] = batch.candidates.map { (wireCandidateKey($0.id), stepText($0, rows: rows)) }
         opts.append(("wait", "Wait for more user speech or UI update"))
         opts.append(("ask_vision", "Request vision fallback because text observation is insufficient"))
         // Not before a step has run: picked then, it ended the request with nothing done.
         if batch.lastResult != nil { opts.append(("done", "User request is already finished")) }
         return opts
+    }
+
+    /// One step as the decider reads it. Names come from the screen, so they are as untrusted as the rest of it.
+    static func stepText(_ c: Candidate, rows: [String: String]) -> String {
+        let text = c.summary + (c.label.map { " (\($0))" } ?? "")
+        return text + (c.targetElementId.flatMap { rows[$0] }.map { ": \($0)" } ?? "")
+    }
+
+    /// The role, place and row of each control whose label is on screen more than once, by element id: five
+    /// "Reply" buttons read the same without it. Any other control gets nothing, as more words there made the
+    /// decider pick worse.
+    static func repeatedControls(in o: Observation) -> [String: String] {
+        let readable = o.elements.filter { !$0.secure && !$0.text.isEmpty }
+        func key(_ e: Element) -> String { e.text.trimmingCharacters(in: .whitespaces).lowercased() }
+        let times = Dictionary(readable.filter { $0.role != "text" }.map { (key($0), 1) }, uniquingKeysWith: +)
+        let mates = Questions.rowMates(readable)
+        return Dictionary(readable.filter { $0.role != "text" && times[key($0), default: 0] > 1 }
+            .map { ($0.id, Questions.describe($0, mates: mates[$0.id])) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Maps a wire `action` choice key back to `StepAction`, rejecting any invented candidate ID.

@@ -168,6 +168,7 @@ struct LoggedDecider: Decider {
             }
             var picked: [String: JSONValue] = [:]
             if case .candidate(let id) = answer.action, let chosen = batch.candidates.first(where: { $0.id == id }) { picked["action"] = log.text(Self.label(chosen, on: batch.observation)) }
+            if let used = answer.usage { picked["input_tokens"] = .number(Double(used.inputTokens)); picked["output_tokens"] = .number(Double(used.outputTokens)) }
             note(outcome, picked.merging(["backend": .string(answer.backend), "for_me": .bool(answer.forMe.value), "task_done": .bool(answer.taskDone.value), "p": .number(answer.actionP)]) { a, _ in a })
             return answer
         } catch {

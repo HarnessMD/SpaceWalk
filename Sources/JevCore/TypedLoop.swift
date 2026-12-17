@@ -144,7 +144,7 @@ public actor TypedLoop {
     private func go(_ raw: String, _ mine: Int, _ dryRun: Bool) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
-        var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
+        var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
@@ -169,7 +169,7 @@ public actor TypedLoop {
 
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
-                                      lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
+                                      lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
             if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
             // Taken while the decider thinks, so it costs the step nothing.
@@ -230,7 +230,7 @@ public actor TypedLoop {
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
                 if let key { acted.insert(key) }
                 if let range { typed.append(range) }
-                last = (pick.action, outcome, seen)
+                last = (pick.action, outcome, seen, DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen)))
                 if dryRun {
                     shown.append((pick.action, pick.plainWords))
                     if pick.action.leavesTheScreen { return .stuck }

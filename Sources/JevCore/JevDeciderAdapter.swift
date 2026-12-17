@@ -187,7 +187,8 @@ public final class JevDeciderAdapter: Decider, Sendable {
             taskDone: taskDone,
             preparedNext: nil,
             backend: backendName,
-            latencyMs: response.latencyMs
+            latencyMs: response.latencyMs,
+            usage: response.usage
         )
 
         guard step.isConsistent(with: batch) else {
