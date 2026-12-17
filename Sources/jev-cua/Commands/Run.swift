@@ -902,7 +902,7 @@ final class RunUI: NSObject {
         case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
         default: nil
         }
-        if was != nil, activity == .ready { notch.finish(host.notice) }
+        if was != nil, activity == .ready { notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }

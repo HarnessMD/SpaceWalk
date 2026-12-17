@@ -148,10 +148,11 @@ final class NotchWindow: NSObject, OverlayRenderer {
         update()
     }
 
-    /// The panel's request has ended: a tick, or why it was not done. The window may be closed, so a reason stays longer.
-    func finish(_ notice: String?) {
-        transient = notice ?? "Done"
-        done = notice == nil
+    /// The panel's request has ended: a tick, "Finished" when a step could not be checked, or why it was not done.
+    /// The window may be closed, so a reason stays longer.
+    func finish(_ notice: String?, unverified: Bool) {
+        transient = notice ?? (unverified ? "Finished" : "Done")
+        done = notice != nil ? false : unverified ? nil : true
         scheduleFold(seconds: notice == nil ? 1.8 : 4)
         update()
     }

@@ -56,9 +56,6 @@ public final class CardWindow {
         shown += 1
     }
 
-    /// In front again. The card stays the same one: making it anew would answer No.
-    public func bringToFront() { window?.orderFrontRegardless() }
-
     private func hide() {
         window?.orderOut(nil)
         window?.contentView = nil
