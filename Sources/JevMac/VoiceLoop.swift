@@ -21,6 +21,7 @@ public final class VoiceLoop: @unchecked Sendable {
         public var forMe = false
     }
 
+    private let apps: [Config.AppEntry]
     private let provider: any SpeechProvider
     private let audio: AudioInput
     private let session: CommandSession
@@ -44,6 +45,26 @@ public final class VoiceLoop: @unchecked Sendable {
         var keyDown: @Sendable () -> Bool = { true }
         var keyUpSince: TimeInterval?
         var microphoneFailed = false
+        var holdID = 0
+        var lastSound: TimeInterval?
+        var pendingSpeech: (timing: SpeechTiming, words: String, sound: TimeInterval?)?
+        var restored = false
+
+        mutating func discardPending() {
+            pendingSpeech?.timing.continued()
+            pendingSpeech = nil
+        }
+
+        /// Audio and transcript callbacks share this lock. Only the one that
+        /// beats dispatch restores the finalized prefix into the new utterance.
+        mutating func continuePhrase(at time: TimeInterval) {
+            guard let pending = pendingSpeech else { return }
+            pendingSpeech = nil
+            guard pending.timing.continued(), !paused, !holdToTalk else { return }
+            restored = true
+            lastSound = pending.sound
+            _ = assembler.apply(segmentText: pending.words, isFinal: true, at: time)
+        }
         /// Words the recognizer had not finalized when a hold was released (or hands-free, at a pause or a "stop"). Its segment can span
         /// the release, so it may send them again (alone, or ahead of the next hold's words); they
         /// were already acted on, so only what follows them counts.
@@ -66,8 +87,10 @@ public final class VoiceLoop: @unchecked Sendable {
     /// - Parameter onNo: "no" was said on its own, hands-free: it declines a card that is waiting.
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
+                apps: [Config.AppEntry] = [],
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
                 onNo: (@Sendable () -> Void)? = nil) {
+        self.apps = apps
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
@@ -110,7 +133,14 @@ public final class VoiceLoop: @unchecked Sendable {
     }
 
     public func stop() async {
-        let tasks = state.withLockUnchecked { s -> [Task<Void, Never>] in let t = s.tasks; s.tasks = []; s.status.listening = false; return t }
+        let tasks = state.withLockUnchecked { s -> [Task<Void, Never>] in
+            let tasks = s.tasks
+            s.tasks = []
+            s.discardPending()
+            Self.clearPhrase(&s)
+            s.status.listening = false
+            return tasks
+        }
         tasks.forEach { $0.cancel() }
         await provider.stop()
         publish()
@@ -121,6 +151,7 @@ public final class VoiceLoop: @unchecked Sendable {
     public func setPaused(_ paused: Bool, cancel: Bool = true) async {
         let changed = state.withLockUnchecked { s -> Bool in
             guard s.paused != paused else { return false }
+            s.discardPending()
             s.paused = paused; s.status.listening = !paused
             if paused, !s.holdToTalk, !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile }
             return true
@@ -157,6 +188,7 @@ public final class VoiceLoop: @unchecked Sendable {
         let opened = state.withLockUnchecked { s -> Bool in
             guard s.holdToTalk, s.paused, keyDown() else { return false }
             s.paused = false; s.released = false; s.status.listening = true
+            s.holdID += 1
             s.keyDown = keyDown; s.keyUpSince = nil; s.microphoneFailed = false
             return true
         }
@@ -170,21 +202,40 @@ public final class VoiceLoop: @unchecked Sendable {
         return true
     }
 
-    /// The hold key came up: what was said is complete, so release is the end-of-speech signal
-    /// and no silence window applies. The recognizer's last words trail the voice by a few
-    /// hundred ms, so they get `drainMs` to arrive; then the utterance goes to the session as
-    /// final and the gate closes without cancelling anything the session is doing.
-    public func holdEnded(drainMs: Int = 350) async {
-        guard state.withLockUnchecked({ $0.holdToTalk && !$0.paused }) else { return }
-        await provider.commitSegment()
-        try? await Task.sleep(for: .milliseconds(drainMs))
-        await closeHold()
+    /// The budget includes commitSegment, which can suspend past the key-up deadline.
+    public func holdEnded(drainMs: Int = 600) async {
+        let up = Mono.now()
+        guard let id = state.withLockUnchecked({ s -> Int? in
+            guard s.holdToTalk, !s.paused else { return nil }
+            s.keyUpSince = up
+            return s.holdID
+        }) else { return }
+        let deadline = up + Double(min(600, max(0, drainMs))) / 1000
+        var commit: Task<Void, Never>?
+        defer { commit?.cancel() }
+        while true {
+            let (ready, needsCommit) = state.withLockUnchecked { s in
+                let final = s.assembler.allFinal && !s.assembler.text.isEmpty
+                    && s.assembler.lastChangeAt >= (s.lastSound ?? 0)
+                // Arrival of a final chunk does not prove it covers the last syllable.
+                let quiet = Mono.now() - (s.lastSound ?? up) >= 0.350
+                return (s.holdID != id || s.paused || (final && quiet), !final)
+            }
+            if ready || Mono.now() >= deadline || Task.isCancelled { break }
+            if needsCommit, commit == nil {
+                commit = Task { [provider] in
+                    guard !Task.isCancelled else { return }
+                    await provider.commitSegment()
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await closeHold(id: id, up: up)
     }
 
-    /// Closes the microphone, and sends what was said. The first caller does it; a later one finds it closed.
-    private func closeHold() async {
+    private func closeHold(id: Int, up: TimeInterval) async {
         let final: TranscriptRevision? = state.withLockUnchecked { s in
-            guard s.holdToTalk, !s.paused else { return nil }
+            guard s.holdID == id, s.holdToTalk, !s.paused else { return nil }
             s.paused = true; s.released = true; s.status.listening = false
             s.status.level = 0; s.status.micLoud = false
             s.carryOver = s.assembler.volatile.isEmpty ? nil : s.assembler.volatile
@@ -192,7 +243,9 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         try? audio.sync()
         publish()
-        if let final { await forward(final) }
+        if let final {
+            await SpeechTiming.$current.withValue(SpeechTiming(start: up)) { await forward(final) }
+        }
     }
 
     /// The hard rule: with the key up, listening is closed within a second, whatever happened to
@@ -200,21 +253,20 @@ public final class VoiceLoop: @unchecked Sendable {
     static let keyUpLimit: TimeInterval = 0.7
     private func closeIfKeyIsUp() async {
         let now = Mono.now()
-        let overdue = state.withLockUnchecked { s -> Bool in
-            guard s.holdToTalk, !s.paused, !s.keyDown() else { s.keyUpSince = nil; return false }
+        let overdue = state.withLockUnchecked { s -> (Int, TimeInterval)? in
+            guard s.holdToTalk, !s.paused, !s.keyDown() else { s.keyUpSince = nil; return nil }
             let since = s.keyUpSince ?? now
             s.keyUpSince = since
-            return now - since >= Self.keyUpLimit
+            return now - since >= Self.keyUpLimit ? (s.holdID, since) : nil
         }
-        if overdue { await closeHold() }
+        if let (id, up) = overdue { await closeHold(id: id, up: up) }
     }
 
     // MARK: Events
 
     private var sendsRequests: Bool { onRequest != nil && isHoldToTalk }
     private var handsFree: Bool { onRequest != nil && !isHoldToTalk }
-    /// Hands-free, a phrase ends after this much quiet. There is no key to say so, and half a request is worse
-    /// than a late one.
+    /// Default for free text and commands outside the short allowlist.
     static let phraseQuietMs = 700.0
 
     private func forward(_ rev: TranscriptRevision) async {
@@ -232,6 +284,10 @@ public final class VoiceLoop: @unchecked Sendable {
                 if let tail = Transcript.stripConsumed(raw: text, consumedPrefix: prev) { text = tail } else { s.carryOver = nil }
                 if t.isFinal { s.carryOver = nil }   // that segment is done; the next one is new speech
                 if text.isEmpty { return nil }
+            }
+            if !text.isEmpty {
+                if SpokenCommand.isStop(text) { s.discardPending() }
+                else { s.continuePhrase(at: t.at) }
             }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
             let forMe = handsFree ? SpokenCommand.request(in: s.assembler.text) : s.assembler.text
@@ -254,7 +310,11 @@ public final class VoiceLoop: @unchecked Sendable {
             let f = s.noiseFloor
             s.noiseFloor = level.rms < f ? f + (level.rms - f) * 0.2 : f + (level.rms - f) * 0.004
             let loud = level.rms >= max(loudThreshold, s.noiseFloor * 3)
-            if loud { s.assembler.noteLoud(at: level.at) }
+            if loud && !s.paused {
+                s.continuePhrase(at: level.at)
+                s.lastSound = level.at
+                s.assembler.noteLoud(at: level.at)
+            }
             let was = s.status.micLoud; s.status.micLoud = loud
             // Fast attack, slow release, so the meter follows syllables without flicker.
             s.status.level = level.rms > s.status.level ? level.rms : s.status.level * 0.8 + level.rms * 0.2
@@ -307,25 +367,53 @@ public final class VoiceLoop: @unchecked Sendable {
 
     /// Hands-free: the voice stopped. The phrase goes to the panel if it is for SpaceWalk, and is forgotten either way.
     private func endPhrase(now: TimeInterval) async {
-        let (ended, allFinal, text) = state.withLockUnchecked { s in
-            (!s.paused && !s.assembler.text.isEmpty && s.assembler.quietMs(now: now) >= Self.phraseQuietMs, s.assembler.allFinal, s.assembler.text)
+        let (phrase, sound, inactive, restored) = state.withLockUnchecked { s in
+            if s.pendingSpeech?.timing.pending == false { s.pendingSpeech = nil }
+            return (s.assembler, s.lastSound, s.paused || s.holdToTalk, s.restored)
         }
-        guard ended else { return }
-        // Its last words first: closed around a tail that isn't final, the tail would come again as a new phrase.
-        guard allFinal else { await provider.commitSegment(); return }
-        let request = SpokenCommand.request(in: text)
-        await boundary(reason: "phrase")
-        if SpokenCommand.isNo(text) { onNo?() }
-        guard let request else { return }
-        if !SpokenCommand.isNamed(text), await needsName?() ?? false { return }
-        onRequest?(request)
+        guard !inactive, !phrase.text.isEmpty else { return }
+        let ordinary = phrase.quietMs(now: now) >= Self.phraseQuietMs
+        let request = SpokenCommand.request(in: phrase.text)
+        guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
+        let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
+        // A final chunk preceding the latest speech may still have a tail in the recognizer.
+        guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
+        guard phrase.allFinal else { await provider.commitSegment(); return }
+        var allowed = request != nil
+        if allowed, restored || !SpokenCommand.isNamed(phrase.text), await needsName?() ?? false { allowed = false }
+
+        // Don't erase a continuation that arrived during the name check. Install
+        // cancellation before releasing the same lock used for audio and words.
+        let timing = SpeechTiming(start: sound, early: fast,
+                                  ordinaryAt: max(sound ?? 0, phrase.lastChangeAt) + Self.phraseQuietMs / 1000)
+        let consumed = state.withLockUnchecked { s -> Bool in
+            guard !s.paused, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
+            s.pendingSpeech = allowed && fast != nil ? (timing, phrase.text, sound) : nil
+            Self.clearPhrase(&s)
+            return true
+        }
+        guard consumed else { return }
+        await session.endUtterance(reason: "phrase")
+        publish()
+        if SpokenCommand.isNo(phrase.text) { onNo?(); return }
+        guard allowed, let request, !timing.cancelled else { return }
+        SpeechTiming.$current.withValue(timing) { onRequest?(request) }
+    }
+
+    private static func clearPhrase(_ s: inout State) {
+        s.assembler.close()
+        s.restored = false
+        s.lastSound = nil
+        s.status.text = ""; s.status.forMe = false; s.status.isFinal = false
+        s.status.utteranceId = s.assembler.utteranceId
     }
 
     private func boundary(reason: String) async {
         let hadText = state.withLockUnchecked { s -> Bool in
-            let t = s.assembler.close()
-            s.status.text = ""; s.status.forMe = false; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
-            return !t.isEmpty
+            s.discardPending()
+            let hadText = !s.assembler.text.isEmpty
+            Self.clearPhrase(&s)
+            return hadText
         }
         if hadText || reason == "paused" { await session.endUtterance(reason: reason) }
         publish()

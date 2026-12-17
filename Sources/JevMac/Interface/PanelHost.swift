@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Synchronization
+import class JevCore.SpeechTiming
 import class JevCore.ActionRunner
 import class JevCore.ActingLock
 import struct JevCore.AgentCursorState
@@ -117,7 +118,9 @@ public final class PanelHost: PanelCommands {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         pending = Task {
-            guard take() else { return }
+            // A refusal or a no-op leaves no first dispatch to retire the prefix.
+            defer { SpeechTiming.current?.continued() }
+            guard SpeechTiming.current?.cancelled != true, take() else { return }
             defer { lock?.release(.panel) }
             request = text; notice = nil; completedSteps = []; hasUnverifiedStep = false
             begin(); defer { end() }

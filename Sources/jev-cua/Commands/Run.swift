@@ -204,6 +204,7 @@ enum Run {
                     )
                 }
             },
+            apps: args.flag("panel") ? InstalledApps.entries() : [],
             onRequest: args.flag("panel") ? toPanel : nil,
             onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
             needsName: {

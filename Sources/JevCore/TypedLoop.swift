@@ -194,6 +194,7 @@ public actor TypedLoop {
             // Taken while the decider thinks, so it costs the step nothing.
             async let before = limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
+            guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             if let local = StepCandidates.localClose(batch) {
                 answer = local
             } else {
@@ -202,6 +203,7 @@ public actor TypedLoop {
                 }
             }
             guard await isCurrent(mine, mark) else { return .cancelled }
+            guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             guard answer.isConsistent(with: batch) else { return .undecided }
             guard answer.forMe.value else { return .notForMe }
             if last != nil, answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
@@ -246,6 +248,9 @@ public actor TypedLoop {
                 }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
+                if let speech = SpeechTiming.current {
+                    guard await speech.waitIfNeeded(for: pick), await isCurrent(mine, mark) else { return .cancelled }
+                }
                 let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended))
                 ended = Mono.now()
                 guard mine == epoch else { return .cancelled }
