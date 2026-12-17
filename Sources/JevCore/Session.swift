@@ -34,13 +34,16 @@ public protocol Perceiving: Sendable {
     /// What accessibility reports at a point of that app's front window, before text that was only recognised there
     /// is acted on.
     func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint
+    /// A sign of what the window shows in a picture: the one `rereadText` took, or a `new` one. nil without one.
+    func windowPicture(new: Bool) async -> Int?
 }
 
 public enum ScreenText: Sendable { case none, pending, new }
 
 public enum UnderPoint: Sendable, Equatable {
     /// The app's front window, and nothing there to press or type into. The names found on the way are judged too.
-    case nothingToPress(label: String)
+    /// `takesClicks` is false where a click sent to the app alone is known not to arrive.
+    case nothingToPress(label: String, takesClicks: Bool)
     /// A button, a field, a row: not the bare text it was taken for.
     case control
     /// Another app's window, or another one of this app's.
@@ -55,6 +58,7 @@ extension Perceiving {
     public func screenText() async -> ScreenText { .none }
     public func rereadText() async {}
     public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint { .unreadable }
+    public func windowPicture(new: Bool) async -> Int? { nil }
     /// For perception that only knows the app in front.
     public func observe(app pinned: AppIdentity?) async -> Observation {
         let front = await observe()

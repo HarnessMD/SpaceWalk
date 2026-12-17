@@ -114,6 +114,9 @@ public enum CGEventFactory {
         case .press:
             // Not an event: the sink presses through accessibility (AXPress).
             throw LiveInputError.couldNotCreate("a background press")
+        case .clickInApp:
+            // More than one event: see `AppClick`.
+            throw LiveInputError.couldNotCreate("a click in one app")
         case .mouseMove(let p):
             made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
         case .mouseDown(let b, let p, _), .mouseUp(let b, let p):
@@ -257,9 +260,20 @@ public struct CGEventSink: EventSink {
             if await presser(id) { return }
             throw EventSinkError.backgroundUnavailable("accessibility could not press the target")
         }
+        if case .clickInApp(let p) = event {
+            guard let pid = targetPid() else { throw EventSinkError.unreadable }
+            let click = try AppClick.events(at: p, pid: pid)
+            poster(click.move, pid)
+            try? await Task.sleep(for: .milliseconds(30))
+            guard allowed else { throw LiveInputError.disabled }
+            poster(click.down, pid)
+            try? await Task.sleep(for: .milliseconds(30))   // a button looks for the release only after a moment
+            poster(click.up, pid)   // always: a press is never left without its release
+            return
+        }
         let ev = try CGEventFactory.make(event)
         switch event {
-        case .press: return
+        case .press, .clickInApp: return
         case .mouseDown(_, let p, let id):
             try await checkPoint(p, isOn: id)
             poster(ev, nil)
@@ -274,6 +288,42 @@ public struct CGEventSink: EventSink {
         }
         // Give the target app a moment, as jev-cua's Keys does between events.
         try? await Task.sleep(for: .milliseconds(15))
+    }
+}
+
+/// A click handed to one app with `CGEvent.postToPid`, a public call, so the user's pointer stays where it is.
+/// The app can ignore it, and nothing says so: whoever sends it looks at the screen afterwards.
+enum AppClick {
+    /// Move, press and release. The window's number and the place inside it are in the events, since the system adds
+    /// them only to events that come through the pointer.
+    static func events(at p: ScreenPoint, pid: pid_t) throws -> (move: CGEvent, down: CGEvent, up: CGEvent) {
+        guard let window = ScreenCapture.topWindow(at: p), let frame = window.frame else { throw EventSinkError.unreadable }
+        guard window.pid == pid else { throw EventSinkError.covered }
+        let inside = NSPoint(x: p.x - frame.x, y: frame.y + frame.height - p.y)   // from the window's bottom left
+        func make(_ type: NSEvent.EventType) throws -> CGEvent {
+            let made = NSEvent.mouseEvent(with: type, location: inside, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id),
+                                          context: nil, eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: type == .leftMouseDown ? 1 : 0)
+            guard let ev = made?.cgEvent else { throw LiveInputError.couldNotCreate("a click in one app") }
+            ev.location = CGEventFactory.cg(p)
+            ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
+            ev.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.id))
+            SpaceWalkEvent.tag(ev)
+            return ev
+        }
+        return (try make(.mouseMoved), try make(.leftMouseDown), try make(.leftMouseUp))
+    }
+
+    /// Chromium takes clicks only as the pointer makes them, and Catalyst apps miss the ones sent to them, by the
+    /// notes in Cua's driver (MIT). Told apart by what is in the app's bundle.
+    static func mayArrive(in app: AppIdentity) -> Bool {
+        let id = app.bundleId.lowercased()
+        let chromium = LockedListGate.browserApps.filter { !$0.hasPrefix("com.apple.") && !["org.mozilla.firefox", "app.zen-browser.zen", "com.kagi.kagimacos", "com.duckduckgo.macos.browser"].contains($0) }
+        guard !chromium.contains(where: { id == $0 || id.hasPrefix($0 + ".") }),
+              let url = NSRunningApplication(processIdentifier: app.pid)?.bundleURL, let info = Bundle(url: url)?.infoDictionary else { return false }
+        let frameworks = url.appending(path: "Contents/Frameworks")
+        return info["UIDeviceFamily"] == nil && !["Electron Framework", "Chromium Embedded Framework"].contains {
+            FileManager.default.fileExists(atPath: frameworks.appending(path: $0 + ".framework").path)
+        }
     }
 }
 

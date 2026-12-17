@@ -228,6 +228,14 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
     }
 
+    /// The front window at a point, apart from SpaceWalk's own and the clear one the Dock keeps over the whole screen.
+    static func topWindow(at p: ScreenPoint) -> WindowInfo? {
+        windowsOnScreen().first { w in
+            guard w.pid != ProcessInfo.processInfo.processIdentifier, w.bundleId != "com.apple.dock", let f = w.frame else { return false }
+            return p.x >= f.x && p.x <= f.x + f.width && p.y >= f.y && p.y <= f.y + f.height
+        }
+    }
+
     /// What the window list calls the windows at one place. Empty without Screen Recording.
     static func titles(pid: pid_t, at frame: Frame?) -> [String] {
         guard let frame else { return [] }

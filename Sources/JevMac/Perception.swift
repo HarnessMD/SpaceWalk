@@ -51,6 +51,8 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var isReading = false, watchesAway = false
     /// Grows with every reading that brings new text; `shownText` is what the last look somebody asked for had.
     private var newText = 0, shownText = 0
+    /// What the window looked like in the picture `rereadText` took last, and the part of it that was compared.
+    private var pictured: (gap: ScreenReader.Gap, hash: Int)?
     private let blackout: Blackout
     private let apps: AppLookup
     /// The app last asked for. The background refresh reads the same one, so a click in another app
@@ -240,29 +242,33 @@ public actor MacPerception: Perceiving, ElementResolving {
         return !isReading && screen.capture.ring.latest != nil && screen.next() == nil ? .none : .pending
     }
 
+    public func windowPicture(new: Bool) async -> Int? {
+        guard new else { return pictured?.hash }
+        // The same part of the screen as before, or the two could not be compared.
+        guard capturing, inRequest, let reader = screen, let gap = pictured?.gap, let picture = await reader.capture.picture() else { return nil }
+        return await Task.detached(priority: .userInitiated) { FramePixels(picture)?.hash(gap.frame, except: gap.shields) }.value
+    }
+
     public func rereadText() async {
+        pictured = nil
         guard let reader = screen, reader.background else { return }
         screen?.startOver(); cached = nil
         guard capturing, inRequest, let gap = reader.gap, let picture = await reader.capture.picture() else { return }
         let reading = await Task.detached(priority: .userInitiated) { ScreenReader.read(picture, gap, accurate: reader.accurate, last: nil) }.value
-        if let reading { keep(reading) }
+        if let reading { pictured = (gap, reading.screen); keep(reading) }
     }
 
     public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint {
-        func holds(_ f: Frame) -> Bool { point.x >= f.x && point.x <= f.x + f.width && point.y >= f.y && point.y <= f.y + f.height }
         guard walk, let window = AX.focusedWindow(AX.app(app.pid)) else { return .unreadable }
-        // SpaceWalk's own windows are seen by the second check. The Dock keeps a clear one over the whole screen.
-        let top = ScreenCapture.windowsOnScreen().first { w in
-            w.pid != ProcessInfo.processInfo.processIdentifier && w.bundleId != "com.apple.dock" && w.frame.map(holds) == true
-        }
-        guard apps.frontmost().isSame(as: app), top?.pid == app.pid else { return .otherWindow }
+        // SpaceWalk's own windows are left out here and seen by the second check.
+        guard apps.frontmost().isSame(as: app), ScreenCapture.topWindow(at: point)?.pid == app.pid else { return .otherWindow }
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &found) == .success else { return .unreadable }
         var node = found, names: [String] = []
         for _ in 0..<32 {
             guard let n = node, let role = AX.string(n, kAXRoleAttribute) else { return .unreadable }
             // The focused window can be a sheet, so it is compared before the role.
-            if CFEqual(n, window) { return .nothingToPress(label: names.joined(separator: " ")) }
+            if CFEqual(n, window) { return .nothingToPress(label: names.joined(separator: " "), takesClicks: AppClick.mayArrive(in: app)) }
             if role == kAXWindowRole { return .otherWindow }
             if AXWalker.alwaysPressable.contains(role) || AXWalker.textRoles.contains(role) || role == kAXRowRole || role == kAXCellRole { return .control }
             names += [AX.string(n, kAXTitleAttribute), AX.string(n, kAXDescriptionAttribute), role == kAXStaticTextRole ? AX.string(n, kAXValueAttribute) : nil]

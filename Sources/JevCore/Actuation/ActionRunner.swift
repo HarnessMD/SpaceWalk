@@ -411,10 +411,21 @@ public actor ActionRunner {
                 || ElementTracker.couldBeAnotherRow(t, in: observation.elements, texts: observation.texts) { return .refused(gone) }
         }
 
+        // Text that was only recognised has no control to judge, so what is under it is looked at too.
+        var under: String?, onlyMark = false
+        if let t = target, t.isRecognisedText {
+            switch await spot(t, on: observation) {
+            case .refused(let why): return .refused(why)
+            case .clear(let label, let takesClicks): under = label; onlyMark = !takesClicks
+            }
+        }
+
         // 1. The safety decision, on the fresh screen.
-        let verdict = await judge(step, target: target, on: observation)
+        let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation, under: under))
         note(.gate(action: label, verdict: verdict))
-        var fresh = observation
+        // No click would arrive, so there is nothing to ask about.
+        if onlyMark, !verdict.isDenied, let t = target { return mark(t, plain: plain, Self.onlyText(t.text)) }
+        var fresh = observation, approved = Set<LockedCategory>()
         switch verdict {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
@@ -449,8 +460,8 @@ public actor ActionRunner {
             }
             // The Yes answered one request. Judge again on the fresh screen: anything the
             // person did not see on the card (another app, a new reason) is not approved.
-            let approved = Set(findings.map(\.category))
-            switch await judge(step, target: fresh.element(id: step.action.elementId ?? ""), on: fresh) {
+            approved = Set(findings.map(\.category))
+            switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh, under: under)) {
             case .deny(let why): return .refused(why)
             case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
                 return epoch == started ? .refused(Self.changedWhileAnswering)
@@ -494,15 +505,8 @@ public actor ActionRunner {
         }
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
-        // Nothing here can be pressed in the background, and SpaceWalk doesn't borrow the pointer. It has just read the
-        // spot again and checked it, so it marks it.
         if let t = target2, t.isRecognisedText {
-            let at = ScreenPoint(t.frame)
-            lastPoint = at
-            cursor(AgentCursorState(.showing, at: at, label: plain))
-            showing = true
-            showingFrame = t.frame
-            return .refused(Self.onlyText(t.text))
+            return await clickText(step, t, on: fresh, approved: approved, label: label, plain: plain, started: started)
         }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
         // Keys, and text for the focused field, are not aimed at anything.
@@ -546,19 +550,79 @@ public actor ActionRunner {
         return .failed(Self.couldNotFinish)
     }
 
-    /// The safety decision. Text that was only recognised has no control to judge, so what is under it must be the
-    /// same app's window with nothing else to press, and the names found there are judged with it.
-    private func judge(_ step: Step, target: Element?, on o: Observation) async -> GateVerdict {
-        var request = Self.gateRequest(step, held: held, target: target, on: o)
-        if let t = target, t.isRecognisedText {
-            switch await perception.under(ScreenPoint(t.frame), in: o.app) {
-            case .nothingToPress(let label): request.recognisedText = label
-            case .control: return .deny(Self.wrongPoint("the click would land on something else"))
-            case .otherWindow: return .deny(Self.covered(t, app: o.app.name))
-            case .unreadable: return .deny(Self.wrongPoint("I can't tell what's under that spot"))
-            }
+    private enum Spot { case clear(label: String, takesClicks: Bool), refused(String) }
+
+    /// What is under recognised text: it must be the same app's window, with nothing else to press.
+    private func spot(_ t: Element, on o: Observation) async -> Spot {
+        switch await perception.under(ScreenPoint(t.frame), in: o.app) {
+        case .nothingToPress(let label, let takesClicks): .clear(label: label, takesClicks: takesClicks)
+        case .control: .refused(Self.wrongPoint("the click would land on something else"))
+        case .otherWindow: .refused(Self.covered(t, app: o.app.name))
+        case .unreadable: .refused(Self.wrongPoint("I can't tell what's under that spot"))
         }
-        return LockedListGate.judge(request)
+    }
+
+    /// The cursor stays on the target for the user to click, as when Drive mode is off.
+    private func mark(_ t: Element, plain: String?, _ why: String) -> Outcome {
+        let at = ScreenPoint(t.frame)
+        lastPoint = at
+        cursor(AgentCursorState(.showing, at: at, label: plain))
+        showing = true
+        showingFrame = t.frame
+        return .refused(why)
+    }
+
+    /// Clicks text the app reports no control for, after a Yes. The click goes to the app alone, so the user's
+    /// pointer stays put, and the app may ignore it. Sent once: if the window looks the same afterwards, the
+    /// spot is marked instead.
+    private func clickText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, label: String, plain: String?, started: Int) async -> Outcome {
+        let to = ScreenPoint(t.frame), wait = timing.wait(.full, from: lastPoint, to: to)
+        lastPoint = to
+        cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
+        if wait.total > 0 { await sleep(wait.total) }
+        guard epoch == started else { return .cancelled(cutBefore) }
+
+        // Everything once more, on a picture taken now.
+        await perception.rereadText()
+        await perception.invalidate()
+        let now = await look(taskApp)
+        guard epoch == started else { return .cancelled(cutBefore) }
+        guard !now.unavailable, now.app.isSame(as: seen.app), now.focusedField?.secure != true,
+              let again = ElementTracker.find(t, from: seen.elements, in: now.elements, texts: (seen.texts, now.texts)), Self.isOnlyOne(again, in: now),
+              let before = await perception.windowPicture(new: false) else { return .refused(Self.screenChanged(plain)) }
+        let under: String
+        switch await spot(again, on: now) {
+        case .refused(let why): return .refused(why)
+        case .clear(_, takesClicks: false): return mark(again, plain: plain, Self.onlyText(again.text))
+        case .clear(let found, _): under = found
+        }
+        var step = step
+        step.action = step.action.retargeted(to: again.id)
+        guard case .confirm(let findings) = LockedListGate.judge(Self.gateRequest(step, held: held, target: again, on: now, under: under)),
+              Set(findings.map(\.category)).isSubset(of: approved) else { return .refused(Self.changedWhileAnswering) }
+        guard epoch == started, state == .running else { return .cancelled(cutBefore) }
+
+        let at = ScreenPoint(again.frame)
+        do { try await sink.post(.clickInApp(at: at)) } catch EventSinkError.covered {
+            return .refused(Self.covered(again, app: now.app.name))
+        } catch {
+            note(.failed(action: label, detail: "could not send the click: \(error)"))
+            return .failed(Self.couldNotFinish)
+        }
+        note(.posted(action: label, events: 1))
+        cursor(AgentCursorState(.clicked, at: at))
+        guard sink.acts else { return .done }
+        var seenAfter = false
+        for _ in 0..<5 {
+            await sleep(300)
+            guard epoch == started else { return .cancelled(cutDuring) }
+            guard let after = await perception.windowPicture(new: true) else { continue }
+            if after != before { return .done }
+            seenAfter = true
+        }
+        guard epoch == started else { return .cancelled(cutDuring) }
+        guard seenAfter else { return .failed(Self.cannotSee(again.text)) }
+        return mark(again, plain: plain, Self.nothingHappened(again.text))
     }
 
     /// Whether the thing found after a Yes is the very one the Yes was for.
@@ -576,9 +640,9 @@ public actor ActionRunner {
 
     /// Everything the gate needs, from one observation. The default button, the focused control
     /// and recognised text are not on `Observation` yet, so they stay nil and the gate asks.
-    static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
+    static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation, under: String? = nil) -> GateRequest {
         GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
-                    modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o),
+                    modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, recognisedText: under, dialogText: dialogText(around: target, in: o),
                     dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains { $0.fromPixels != true && isPlainText($0) }),
                     pageHost: o.pageHost)
     }
@@ -767,6 +831,8 @@ public actor ActionRunner {
 
     /// Text the app reports no control for: marked, not clicked.
     static func onlyText(_ text: String) -> String { "The app gives me nothing to press at “\(text)”. It's marked on screen: click it yourself." }
+    static func cannotSee(_ text: String) -> String { "I clicked “\(text)”, but I can't see whether it did anything." }
+    static func nothingHappened(_ text: String) -> String { "I clicked “\(text)”, but nothing changed on screen. It's marked: click it yourself." }
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 

@@ -65,6 +65,9 @@ public enum InputEvent: Codable, Sendable, Equatable {
     /// A click that never touches the user's pointer: the sink presses the element through
     /// accessibility (AXPress). It throws `EventSinkError.backgroundUnavailable` when it can't.
     case press(elementId: String, at: ScreenPoint)
+    /// A click sent to the target app alone, at a point of its front window. It never touches the user's pointer
+    /// either, but nothing says whether it arrived. It throws `EventSinkError.covered` when another window is on top.
+    case clickInApp(at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
     /// `on` names the element the click is meant for, so the live sink can check what is
     /// under the point just before it posts.
@@ -87,10 +90,13 @@ public protocol EventSink: Sendable {
     /// Checks, before anything is posted, that a click at `point` would land on `elementId`.
     /// Throws `EventSinkError.wrongElement` if not. The live sink hit-tests; others accept.
     func check(_ point: ScreenPoint, isOn elementId: String) async throws
+    /// False for a dry run: nothing is sent, so there is no result to look for.
+    var acts: Bool { get }
 }
 
 extension EventSink {
     public func check(_ point: ScreenPoint, isOn elementId: String) async throws {}
+    public var acts: Bool { true }
 }
 
 public enum EventSinkError: Error, Equatable {
