@@ -90,6 +90,7 @@ extension Candidate {
         let name = label.flatMap { $0.isEmpty ? nil : $0.count > AgentCursorState.labelLimit ? String($0.prefix(AgentCursorState.labelLimit - 1)) + "…" : $0 }
         switch action {
         case .openApp(_, let app): return "Open \(app)"
+        case .closeApp(_, let name): return "Quit \(name)"
         case .newNote: return "Make a new note"
         case .typeText(let text, _): return "Type “\(text)”" + (name.map { " in \($0)" } ?? "")
         case .webSearch(_, let query, let site): return "Search \(site) for “\(query)”"
@@ -111,6 +112,7 @@ extension Action {
         switch self {
         case .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
         case .typeText, .clickElement, .pressEnter, .pressEscape, .scroll: false
+        case .closeApp: true
         }
     }
 }

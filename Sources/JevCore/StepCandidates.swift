@@ -16,6 +16,7 @@ public enum StepCandidates {
 
     public static func build(from o: Observation, words raw: String, spans: SpanSet, apps: [Config.AppEntry] = [], cap: Int = cap) -> [Candidate] {
         let said = Set(tokens(raw)), phrase = " " + tokens(raw).joined(separator: " ") + " "
+        if cap > 0, let close = closeRequest(raw, apps: apps, screen: o) { return close }
         var actions: [(action: Action, target: Element?, payload: String?, post: String)] = []
         func add(_ action: Action, target: Element? = nil, payload: String? = nil, post: String) { actions.append((action, target, payload, post)) }
 

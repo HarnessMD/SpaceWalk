@@ -288,11 +288,11 @@ public enum LockedListGate {
         return out
     }
 
-    /// The three actions that only open something. Every other one acts in the app in front.
+    /// These actions name their own destination, independent of the front app.
     private static func opens(_ action: AgentAction) -> Bool {
         guard case .delegate(let c) = action else { return false }
         switch c.action {
-        case .openApp, .openSite, .webSearch: return true
+        case .openApp, .closeApp, .openSite, .webSearch: return true
         default: return false
         }
     }
@@ -311,7 +311,7 @@ public enum LockedListGate {
             return .deny("What this step needed isn't on screen any more, so nothing was done.")
         }
 
-        // Opening an app or a web page sends nothing to the app in front, so what it opens is judged instead.
+        // Judge the named destination for launches, quits and web requests.
         let opensElsewhere = opens(r.action)
         if !opensElsewhere, shellApps.contains(bundle) {
             findings.append(GateFinding(.shell, "\(r.app?.name ?? bundle) runs commands"))
@@ -336,6 +336,8 @@ public enum LockedListGate {
                 if id.isEmpty { findings.append(GateFinding(.shell, "opens \(name), an app SpaceWalk can't identify")) }
                 if shellApps.contains(id.lowercased()) { findings.append(GateFinding(.shell, "opens \(name), which runs commands")) }
                 if systemApps.contains(id.lowercased()) { findings.append(GateFinding(.system, "opens \(name), which changes system settings or secrets")) }
+            case .closeApp(let id, let name):
+                guard StepCandidates.mayClose(id) else { return .deny("SpaceWalk can't close \(name).") }
             case .menuItem(_, let path):
                 findings += labelCategories(path)
             case .clickElement:

@@ -697,6 +697,7 @@ public final class EosDecider: Decider, Sendable {
             case .openApp(_, let appName):
                 let nameScore = matchScore(against: appName)
                 score += nameScore + (nameScore > 0 && wantsOpen ? 50 : 0)
+            case .closeApp(_, let name): score += 90 + matchScore(against: name)
             case .openSite(_, let label):
                 let siteScore = matchScore(against: label)
                 score += siteScore + (wantsOpen ? 35 : 0)

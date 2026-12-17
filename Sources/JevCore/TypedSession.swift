@@ -100,6 +100,7 @@ public actor TypedSession: Replanning {
         case .failed: "failed"
         case .unreadable: "unreadable"
         case .blocked: "blocked"
+        case .closeUnavailable: "close_unavailable"
         default: "\(end)"
         }
     }
@@ -111,6 +112,7 @@ public actor TypedSession: Replanning {
         case .done, .failed, .cancelled: nil
         case .shown(let steps): "Dry run, nothing was sent. " + steps.enumerated().map { "\($0.offset + 1). \($0.element)." }.joined(separator: " ")
         case .alreadyOpen: "It's already open."
+        case .closeUnavailable(let reason): reason
         case .unchanged: "Nothing changed on screen, so I stopped."
         case .notForMe: "I didn't take that as a request, so nothing was done."
         case .needsVision: "I couldn't find what I need on screen, so I stopped."
