@@ -61,9 +61,9 @@ public enum StepCandidates {
             for d in [ScrollDirection.down, .up] { add(.scroll(direction: d, amount: .page), post: "the view scrolled \(d.rawValue)") }
             if Config.browserBundleIds.contains(o.app.bundleId) { add(.goBack, post: "the previous page is shown") }
             for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && !Config.isDenied(text: e.text) {
-                // Static text does nothing when clicked. Text only seen as pixels may be a button, but there is no
-                // control behind it to press.
-                if e.role == "text" { continue }
+                // Static text does nothing when clicked. Text only seen as pixels may be a button. Two buttons side by
+                // side can be read as one line, so it is offered only when the request has every word of it.
+                if e.role == "text", !(e.isRecognisedText && isNamed(e.text, in: said)) { continue }
                 if Policy.closesMoreThanATab(e, transcript: raw) { continue }
                 clicks.append(e)
             }
@@ -118,6 +118,12 @@ public enum StepCandidates {
 
     static func tokens(_ s: String) -> [String] {
         s.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.lowercased() }
+    }
+
+    private static let small: Set<String> = ["the", "a", "an", "to", "in", "on", "of", "and", "for", "it", "is"]
+    static func isNamed(_ label: String, in said: Set<String>) -> Bool {
+        let words = Set(tokens(label))
+        return !words.subtracting(small).isEmpty && words.isSubset(of: said)
     }
 
     static func overlap(_ label: String, _ said: Set<String>) -> Int { Set(tokens(label)).intersection(said).count }

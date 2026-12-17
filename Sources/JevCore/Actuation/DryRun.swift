@@ -15,10 +15,11 @@ public struct DryRunSink: EventSink {
     }
     public func post(_ event: InputEvent) async throws {
         switch event {
-        case .press, .mouseDown, .keyDown, .scroll: await sleep(showMs)
+        case .press, .clickInApp, .mouseDown, .keyDown, .scroll: await sleep(showMs)
         case .text, .mouseMove, .mouseUp, .keyUp: break
         }
     }
+    public var acts: Bool { false }
 }
 
 /// Says each step was accepted and runs none.
@@ -65,6 +66,7 @@ public struct RequestSink: EventSink {
         try await sink.post(event)
         mode.noteInput(at: at)   // one that throws was not sent
     }
+    public var acts: Bool { sink.acts }
     public func check(_ point: ScreenPoint, isOn elementId: String) async throws { try await sink.check(point, isOn: elementId) }
 }
 

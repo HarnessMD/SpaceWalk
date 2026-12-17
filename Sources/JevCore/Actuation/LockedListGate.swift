@@ -280,7 +280,7 @@ public enum LockedListGate {
         var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText, cut: r.dialogCut)
         let bundle = r.app?.bundleId.lowercased() ?? ""
         let unlabelled = t.fromPixels == true || words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
-        if unlabelled, t.role.lowercased() == "button", messagingApps.contains(bundle) || browserApps.contains(bundle) {
+        if unlabelled, t.role.lowercased() == "button" || t.isRecognisedText, messagingApps.contains(bundle) || browserApps.contains(bundle) {
             out.append(GateFinding(.send, "an unlabelled button in \(r.app?.name ?? bundle) could send or delete"))
         }
         // The app gives it no name. One read from the screen can be misread or out of date, so it never spares the question.
