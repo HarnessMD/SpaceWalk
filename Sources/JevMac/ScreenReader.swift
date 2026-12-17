@@ -100,7 +100,8 @@ public struct ScreenReader: Sendable {
     func next() -> (frame: ScreenFrame, gap: Gap, last: Reading?)? {
         // A frame's time is when it arrived, a little after it was taken.
         guard let gap, let frame = capture.ring.latest, frame.takenAt > notBefore + 0.2 else { return nil }
-        if let reading, reading.takenAt == frame.takenAt, reading.gap == gap { return nil }
+        // Never one from before the last reading: `finish` would refuse it, and it would be read again and again.
+        if let reading, frame.takenAt < reading.takenAt || frame.takenAt == reading.takenAt && reading.gap == gap { return nil }
         return (frame, gap, reading)
     }
 
