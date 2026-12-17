@@ -95,16 +95,30 @@ private struct PermissionPage: View {
     let proceed: () -> Void
     let restart: () -> Void
 
+    private func reason(_ permission: AppPermission, waiting: Bool) -> String {
+        if waiting && !requesting {
+            return permission == .screenRecording
+                ? "Turn it on in the list. No tick? Reopen SpaceWalk."
+                : "Turn on SpaceWalk in the list."
+        }
+        switch permission {
+        case .microphone: return "To hear you"
+        case .speech: return "To turn your voice into words"
+        case .accessibility: return "To click and type for you"
+        case .screenRecording: return "To see what’s on the screen"
+        }
+    }
+
     private var button: String {
         guard let first = missing.first else { return "Continue" }
-        if asked.contains(first) { return "Open System Settings" }
+        if returning || asked.contains(first) { return "Open System Settings" }
         return asked.isEmpty && !returning ? "Allow all four" : "Continue"
     }
 
     var body: some View {
-        SetupScreen(title: returning ? (missing.count == 1 ? "One permission is off" : "Check permissions")
+        SetupScreen(title: returning ? (missing.count == 1 ? "One permission is off" : "\(missing.count) permissions are off")
                     : "Say it, and your Mac does it") {
-            Text(returning ? "Turn these back on to continue." : "It listens, then clicks and types for you. That takes four permissions.")
+            Text(returning ? "SpaceWalk needs all four. It carries on by itself once this is back." : "It listens, then clicks and types for you. That takes four permissions.")
                 .foregroundStyle(.secondary).font(.system(size: 13))
             VStack(spacing: 0) {
                 ForEach(AppPermission.allCases) { permission in
@@ -117,8 +131,7 @@ private struct PermissionPage: View {
                             .accessibilityLabel(granted ? "Allowed" : "Required")
                         VStack(alignment: .leading, spacing: 1) {
                             Text(permission.title).fontWeight(.medium)
-                            Text(waiting && (permission == .screenRecording || permission == .accessibility)
-                                 ? "Turn on SpaceWalk in the list." : permission.reason)
+                            Text(reason(permission, waiting: waiting))
                                 .font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
@@ -129,13 +142,15 @@ private struct PermissionPage: View {
                     if permission != .screenRecording { Divider() }
                 }
             }
+            .padding(.horizontal, 10)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
         } footer: {
             if reopen {
                 Button("Open System Settings", action: proceed).buttonStyle(.link).disabled(requesting)
                 Spacer()
                 Button("Reopen SpaceWalk", action: restart).buttonStyle(.borderedProminent)
             } else {
-                Text(missing.isEmpty ? "All four are on." : "macOS asks about each one.")
+                Text(missing.isEmpty ? "All four are on." : returning ? "" : "macOS asks about each one.")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button(button, action: proceed).buttonStyle(.borderedProminent)
@@ -160,7 +175,7 @@ private struct ModelPage: View {
 
     var body: some View {
         SetupScreen(title: "Pick how it thinks") {
-            option(true, "Jev", "Faster", "Uses your key. About 1 cent per active hour (estimate).")
+            option(true, "Jev", "Faster", "Uses your key.")
             option(false, "On this Mac", "Slower", "Free, no key. Downloads about 1.4 GB once.")
             if hosted {
                 HStack {
@@ -179,12 +194,16 @@ private struct ModelPage: View {
                         }
                     }
                     .padding(.horizontal, 8).frame(height: 28)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
                     .privacySensitive().accessibilityLabel("Jev key")
+                    if key.isEmpty, let url = URL(string: "https://typesafe.ai") {
+                        Link("Get a key", destination: url)
+                    }
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
                 }
-                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. TypeSafe receives your requests and window text, never pictures.")
+                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. Your requests and the text in the window it’s using go to TypeSafe, Jev’s maker. No pictures.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("The model runs here. The first start can take a few minutes.")
