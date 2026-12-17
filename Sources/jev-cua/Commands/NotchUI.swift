@@ -235,6 +235,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let right = screen.auxiliaryTopRightArea?.width ?? 0
         let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? screen.frame.width - left - right : 200)
         let paused = pauseReason != nil || callPaused
+        // After a takeover it still listens for its name: yellow only when the microphone is off.
+        let heard = model.listening && !callPaused
+        let bar: NSColor = paused && !heard ? .systemYellow : .systemGreen
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         line.stringValue = text ?? ""
         line.lineBreakMode = hearing ? .byTruncatingHead : .byTruncatingTail   // the newest words, else the start
@@ -262,8 +265,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
         shape.outlined = open
         mark.isHidden = open || off
         second.isHidden = open || !paused
-        mark.layer?.backgroundColor = (paused ? NSColor.systemYellow : .systemGreen).cgColor
-        second.layer?.backgroundColor = NSColor.systemYellow.cgColor
+        mark.layer?.backgroundColor = bar.cgColor
+        second.layer?.backgroundColor = bar.cgColor
         mark.frame = NSRect(x: width / 2 - 14, y: band + 2, width: paused ? 12 : 28, height: 2)
         second.frame = NSRect(x: width / 2 + 2, y: band + 2, width: 12, height: 2)
         symbol.frame = NSRect(x: 12, y: band + 5, width: 18, height: 18)
@@ -271,7 +274,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         meter.frame = NSRect(x: 12, y: band + 6, width: 20, height: 16)
         line.frame = NSRect(x: leading, y: band + 5, width: width - leading - trailing - 10, height: 18)
         button.frame = NSRect(x: width - trailing - 6, y: band, width: trailing, height: 28)
-        shape.setAccessibilityLabel(open ? text : (off ? "Not listening" : paused ? "Paused" : "Listening"))
+        shape.setAccessibilityLabel(open ? text : (off ? "Not listening" : paused ? (heard ? "Paused, still listening" : "Paused") : "Listening"))
         if frame != lastFrame || !animated {
             lastFrame = frame
             trace?("notch", ["expanded": .bool(open), "width": .number(Double(width))])

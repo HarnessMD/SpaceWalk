@@ -42,7 +42,8 @@ public enum SpokenCommand {
 
     /// "no" on its own, which answers No to a card that is waiting. There is no spoken Yes.
     public static func isNo(_ raw: String) -> Bool {
-        ["no", "no thanks", "no thank you", "don't", "no don't", "don't do that", "no don't do that"].contains(Transcript.normalize(raw))
+        ["no", "no thanks", "no thank you", "don't", "no don't", "don't do that", "no don't do that"]
+            .contains(Transcript.normalize(raw.replacingOccurrences(of: "’", with: "'")))
     }
 
     /// "stop listening" also mutes.
@@ -78,6 +79,6 @@ public enum SpokenCommand {
     ]
     /// Start like a command and almost never are one.
     private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help",
-        "tell me", "tell him", "tell her", "tell them", "tell you", "tell us", "tell it", "message received", "message from"]
+        "tell me", "tell him", "tell her", "tell them", "tell you", "tell your", "tell us", "tell it", "message received", "message from"]
     private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "play", "minimize"]
 }
