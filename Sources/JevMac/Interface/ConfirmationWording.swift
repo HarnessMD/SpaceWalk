@@ -6,6 +6,8 @@ extension ConfirmationRequest {
     var cardWording: (question: String, accept: String, decline: String) {
         let name = app.trimmingCharacters(in: .whitespacesAndNewlines)
         let location = name.isEmpty || name == "?" ? "" : " in \(name)"
+        // Opening Terminal runs no command yet. The card names the app below the question.
+        if actionKind == .openApp { return ("Open this app?", "Open", "Don’t open") }
         return switch category {
         case .send: ("Send this\(location)?", "Send", "Don’t send")
         case .delete: ("Delete this\(location)?", "Delete", "Don’t delete")
@@ -16,6 +18,7 @@ extension ConfirmationRequest {
         case .shell: ("Run this command\(location)?", "Run", "Don’t run")
         case .highRisk, .unsure:
             switch actionKind {
+            case .openApp: ("Open this app?", "Open", "Don’t open")
             case .openLink: ("Open this link?", "Open", "Don’t open")
             case .click: ("Click this\(location)?", "Click", "Don’t click")
             case .type: ("Type this\(location)?", "Type", "Don’t type")

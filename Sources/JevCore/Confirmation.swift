@@ -49,7 +49,7 @@ public struct ConfirmationRequest: Sendable, Equatable, Identifiable {
 /// The verb on the confirmation card. Mapped from the action's type only: no strings from the
 /// model or the screen.
 public enum ConfirmationActionKind: String, Sendable, Equatable, CaseIterable {
-    case openLink, click, type, pressReturn, chooseMenuItem, other
+    case openApp, openLink, click, type, pressReturn, chooseMenuItem, other
 
     public init(_ action: Action) {
         switch action {
@@ -58,7 +58,8 @@ public enum ConfirmationActionKind: String, Sendable, Equatable, CaseIterable {
         case .typeText: self = .type
         case .pressEnter: self = .pressReturn
         case .menuItem: self = .chooseMenuItem
-        case .openApp, .newNote, .takePhoto, .pressEscape, .scroll, .goBack: self = .other
+        case .openApp: self = .openApp
+        case .newNote, .takePhoto, .pressEscape, .scroll, .goBack: self = .other
         }
     }
 }

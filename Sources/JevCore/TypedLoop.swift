@@ -34,6 +34,8 @@ public actor TypedLoop {
         case undecided
         /// The task's app could not be read: it has quit, or the perception cannot see it behind another.
         case unreadable(app: String)
+        /// The app in front is on the blocked-apps list and the words ask for nothing outside it.
+        case blocked(app: String)
         /// A step was refused, declined or failed. One sentence for the panel.
         case failed(String)
         case tooManySteps
@@ -126,6 +128,8 @@ public actor TypedLoop {
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
                                       lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
+            // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
+            if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
             let answer: StepDecisions
             do { answer = try await decider.decide(batch) } catch {
                 return await isCurrent(mine, mark) ? .undecided : .cancelled
@@ -182,13 +186,20 @@ extension TypedLoop {
     static func key(_ c: Candidate, on seen: Observation) -> String? {
         guard !c.action.repeatable, !c.action.types else { return nil }
         let what: String = switch c.action {
-        case .clickElement(let id): seen.element(id: id).map { $0.role + "|" + $0.text.lowercased() } ?? id
+        case .clickElement(let id): seen.element(id: id).map { $0.role + "|" + label($0.text) } ?? id
         case .openApp(let bundleId, _): bundleId.lowercased()
         case .menuItem(_, let path): path
         case .openSite(let url, _), .webSearch(let url, _, _): url
         default: ""
         }
         return c.action.kind + "|" + what
+    }
+
+    /// A count in a label changes with every press ("Add (1)", "Add (2)"), so digits are left out unless the
+    /// label is nothing else, as on a calculator.
+    private static func label(_ text: String) -> String {
+        let words = text.lowercased().filter { !$0.isNumber }
+        return words.contains(where: \.isLetter) ? words : text.lowercased()
     }
 }
 

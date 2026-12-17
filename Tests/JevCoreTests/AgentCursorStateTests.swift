@@ -18,6 +18,6 @@ struct ConfirmationSeamTests {
         #expect(ConfirmationActionKind(.pressEnter) == .pressReturn)
         #expect(ConfirmationActionKind(.menuItem(id: "m1", path: "File › Share…")) == .chooseMenuItem)
         #expect(ConfirmationActionKind(.openSite(url: "https://example.com", label: "Example")) == .openLink)
-        #expect(ConfirmationActionKind(.openApp(bundleId: "com.apple.Notes", name: "Notes")) == .other)
+        #expect(ConfirmationActionKind(.openApp(bundleId: "com.apple.Notes", name: "Notes")) == .openApp)
     }
 }
