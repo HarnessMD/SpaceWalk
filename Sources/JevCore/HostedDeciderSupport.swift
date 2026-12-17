@@ -169,6 +169,7 @@ public actor HostedCostTracker {
     private var dailyCapCents: Int
     private var currentDayUTC: String
     private var dailySpendUSD: Double = 0
+    private var visionSpendUSD: Double = 0
     private var callCount: Int = 0
 
     public init(
@@ -225,6 +226,24 @@ public actor HostedCostTracker {
         return cost
     }
 
+    /// Charge both limits atomically. Keep the reservation if usage never arrives.
+    func reserveVision(usd: Double) -> String? {
+        rolloverIfNeeded()
+        guard usd > 0, visionSpendUSD + usd <= 1,
+              dailySpendUSD + usd <= Double(dailyCapCents) / 100 else { return nil }
+        visionSpendUSD += usd
+        dailySpendUSD += usd
+        callCount += 1
+        return currentDayUTC
+    }
+
+    func settleVision(day: String, reserved: Double, actual: Double) {
+        rolloverIfNeeded()
+        guard day == currentDayUTC, actual.isFinite, actual > 0 else { return }
+        visionSpendUSD += actual - reserved
+        dailySpendUSD += actual - reserved
+    }
+
     public func snapshot() -> HostedCostSnapshot {
         rolloverIfNeeded()
         let cap = Double(dailyCapCents) / 100.0
@@ -243,6 +262,7 @@ public actor HostedCostTracker {
         if today != currentDayUTC {
             currentDayUTC = today
             dailySpendUSD = 0
+            visionSpendUSD = 0
             callCount = 0
         }
     }
