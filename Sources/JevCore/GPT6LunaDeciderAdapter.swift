@@ -140,7 +140,7 @@ public final class GPT6LunaDeciderAdapter: Decider, Sendable {
             throw DeciderError.malformed("missing choice answer 'action'")
         }
         let action = try DeciderPromptBuilder.decodeAction(choiceKey: actionChoice, batch: batch)
-        let actionP = actionProbs[actionChoice] ?? 0.5
+        let actionP = actionProbs[actionChoice] ?? 0   // not said: not sure, so the step asks first
         guard actionP.isFinite, actionP >= 0, actionP <= 1 else {
             throw DeciderError.malformed("invalid action probability \(actionP)")
         }

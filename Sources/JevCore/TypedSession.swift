@@ -34,7 +34,7 @@ public actor TypedSession: Replanning {
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
-        let onEvent = onEvent, mode = mode
+        let onEvent = onEvent, mode = mode, log = log
         let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
@@ -45,6 +45,10 @@ public actor TypedSession: Replanning {
             var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
+            // `detail` is a sentence of ours. What was read back (`observed`) can hold the typed text, so it stays out.
+            log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate)) ?? .null, "status": .string(outcome.result.status.rawValue),
+                                    "detail": log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
+                                    "unsure": .bool(pick.unsure), "ms": .number((Mono.now() - at) * 1000)])
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome
@@ -87,6 +91,7 @@ public actor TypedSession: Replanning {
         case .shown(let steps): "shown \(steps.count)"
         case .failed: "failed"
         case .unreadable: "unreadable"
+        case .blocked: "blocked"
         default: "\(end)"
         }
     }
@@ -103,6 +108,7 @@ public actor TypedSession: Replanning {
         case .stuck: "I couldn't see what to do next, so I stopped."
         case .repeated: "I was about to do the same step again, so I stopped."
         case .unreadable(let app): "I can't read \(app) right now, so I stopped."
+        case .blocked(let app): "\(app) is on the blocked list, so SpaceWalk doesn't click or type in it. Nothing was done."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
         }
