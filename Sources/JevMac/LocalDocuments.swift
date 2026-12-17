@@ -8,7 +8,10 @@ enum LocalDocuments {
 
     static func safe(_ file: URL, home: URL, imagesOnly: Bool) -> Bool {
         let allowed = imagesOnly ? images : documents
-        guard file.path.hasPrefix(home.path + "/"), file.resolvingSymlinksInPath() == file,
+        let prefix = home.path + "/"
+        guard file.path.hasPrefix(prefix),
+              !file.path.dropFirst(prefix.count).lowercased().hasPrefix("library/"),
+              file.resolvingSymlinksInPath() == file,
               allowed.contains(file.pathExtension.lowercased()),
               let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isExecutableKey, .isAliasFileKey, .isPackageKey]),
               values.isRegularFile == true, values.isExecutable == false, values.isAliasFile == false,
