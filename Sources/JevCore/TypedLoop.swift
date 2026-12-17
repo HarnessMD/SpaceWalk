@@ -51,6 +51,8 @@ public actor TypedLoop {
         public var steps = 12, waits = 3
         /// Time for the screen to react after an action, and between looks while waiting.
         public var settleMs = 300, waitMs = 500
+        /// Looks at a page or app that was just opened and shows nothing yet, `waitMs` apart.
+        public var emptyLooks = 6
         public init() {}
     }
 
@@ -116,7 +118,7 @@ public actor TypedLoop {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
-        var changed = false, steps = 0, waits = 0
+        var changed = false, steps = 0, waits = 0, emptyLooks = 0
 
         while true {
             let mark = await mark()
@@ -126,6 +128,13 @@ public actor TypedLoop {
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
+            // A page that is still loading has nothing to choose from, and the decider gave up on it.
+            if !dryRun, let last, last.action.leavesTheScreen, seen.elements.isEmpty, !seen.unreadable, emptyLooks < limits.emptyLooks {
+                emptyLooks += 1
+                try? await Task.sleep(for: .milliseconds(limits.waitMs))
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                continue
+            }
 
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
@@ -163,9 +172,13 @@ public actor TypedLoop {
                 if dryRun, shown.contains(where: { $0.action == pick.action }) { return .stuck }
                 let key = Self.key(pick, on: seen), range = pick.action.types ? span?.range : nil
                 if let key, acted.contains(key) { return .repeated }
-                if let range, typed.contains(where: { $0.overlaps(range) }) { return .repeated }
+                if let range, let before = typed.first(where: { $0.overlaps(range) }) {
+                    // The words are in and nothing was asked for after them: there is nothing left to do.
+                    if let last, last.action.types, changed, last.outcome.verification.outcome != .failed, Self.nothingAfter(before, in: raw) { return .done }
+                    return .repeated
+                }
                 guard steps < limits.steps else { return .tooManySteps }
-                steps += 1; waits = 0
+                steps += 1; waits = 0; emptyLooks = 0
                 let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark))
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
@@ -185,6 +198,12 @@ public actor TypedLoop {
 }
 
 extension TypedLoop {
+    /// Whether the request ends with these words, apart from a "please" or a "for me".
+    static func nothingAfter(_ range: Range<Int>, in raw: String) -> Bool {
+        let rest = Transcript.tokens(raw).dropFirst(range.upperBound).joined(separator: " ").lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        return rest.isEmpty || Spans.fillers.contains(rest)
+    }
+
     /// The words name one site, the front tab is on it, and the decider has nothing else in mind than opening it.
     /// An address with a path is another matter: only the tab's host is known.
     static func isAlreadyOpen(_ picked: StepAction, _ batch: DecisionBatch) -> Bool {
