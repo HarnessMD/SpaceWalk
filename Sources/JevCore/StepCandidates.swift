@@ -15,6 +15,9 @@ public enum StepCandidates {
     static let openingWords: Set<String> = ["open", "launch", "start", "switch", "go", "show", "bring"]
 
     public static func build(from o: Observation, words raw: String, spans: SpanSet, apps: [Config.AppEntry] = [], cap: Int = cap) -> [Candidate] {
+        if cap > 0, let options = choice(raw, on: o) { return options }
+        if cap > 0, let playback = music(raw, on: o) { return playback }
+        if cap > 0, let file = document(raw, on: o) { return file }
         let said = Set(tokens(raw)), phrase = " " + tokens(raw).joined(separator: " ") + " "
         if cap > 0, let close = closeRequest(raw, apps: apps, screen: o) { return close }
         var actions: [(action: Action, target: Element?, payload: String?, post: String)] = []

@@ -21,6 +21,18 @@ public enum SpokenCommand {
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
         let said = plain[i...]
         guard let verb = said.first, said.count >= 2 || alone.contains(verb) else { return nil }
+        if ["choose", "pick", "tick"].contains(verb) {
+            let target = said.dropFirst().drop(while: { $0 == "the" })
+            guard let word = target.first, !["up", "out", "apart", "on", "off", "a", "your", "to", "me", "it"].contains(word),
+                  target.count <= 8 else { return nil }
+            if verb == "pick" && !["first", "second", "last"].contains(word)
+                && !target.contains("from") && said.dropFirst().first != "the" { return nil }
+            return rest(words[i...])
+        }
+        if verb == "play" {
+            guard said.count > 3, said.dropLast().last == "on", ["spotify", "youtube"].contains(said.last ?? "") else { return nil }
+        }
+        if verb == "pause", said.count > 1, !["pause music", "pause playback", "pause spotify"].contains(said.joined(separator: " ")) { return nil }
         let start = said.prefix(2).joined(separator: " ")
         guard verbs.contains(verb) || pairs.contains(start), !sayings.contains(start) else { return nil }
         return rest(words[i...])
@@ -74,11 +86,11 @@ public enum SpokenCommand {
     private static let pairs: Set<String> = [
         "go to", "go back", "go forward", "look up", "turn on", "turn off", "turn up", "turn down", "new tab", "new window", "new note",
         "set a", "set the", "start a", "start the", "take a", "make a", "write a", "write an", "add a", "add an", "find the", "show me",
-        "show the", "log in", "sign in", "fill in", "fill out", "next tab", "next page", "previous tab", "previous page", "remind me",
+        "show the", "log in", "sign in", "fill in", "fill out", "next song", "next track", "next tab", "next page", "previous tab", "previous page", "remind me",
         "bring up", "full screen", "message my", "book a", "move the", "read the", "choose the", "pick the",
     ]
     /// Start like a command and almost never are one.
     private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help",
         "tell me", "tell him", "tell her", "tell them", "tell you", "tell your", "tell us", "tell it", "message received", "message from"]
-    private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "play", "minimize"]
+    private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "minimize"]
 }

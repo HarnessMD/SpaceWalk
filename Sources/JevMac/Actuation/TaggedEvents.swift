@@ -243,6 +243,10 @@ public struct CGEventSink: EventSink {
         CGEventSink(targetPid: targetPid,
                     presser: { id in
                         guard let el = await resolve(id) else { return false }
+                        if AX.string(el, kAXRoleAttribute) == kAXComboBoxRole,
+                           AX.actions(el).contains(kAXShowMenuAction) {
+                            return AXUIElementPerformAction(el, kAXShowMenuAction as CFString) == .success
+                        }
                         return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
                     },
                     hitTester: AXHitTester.make(resolve: resolve))

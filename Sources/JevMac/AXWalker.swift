@@ -84,7 +84,8 @@ public enum AXWalker {
             result.nodes += 1
             guard let (raw, children) = source.read(el) else { continue }
             let node = raw.usable
-            if node.role == kAXMenuBarRole || node.role == kAXMenuRole { continue }
+            if node.role == kAXMenuBarRole || (node.role == kAXMenuRole &&
+                ![kAXPopUpButtonRole, kAXComboBoxRole, kAXMenuButtonRole].contains(parentRole)) { continue }
             // A browser's tab strip: every tab is a page title, which is never sent (plan section 5).
             if parentRole == kAXTabGroupRole, node.role == kAXRadioButtonRole { continue }
             let onScreen = node.frame.map(isRowVisible) ?? true
@@ -108,8 +109,9 @@ public enum AXWalker {
                 let text = label(for: node, children: children, in: source)
                 let role = AX.normalizeRole(node.role, subrole: node.subrole)
                 let where_ = gridWord(frame, in: windowFrame ?? display)
-                let e = Element(id: "", role: role, text: String(text.prefix(Config.maxElementTextChars)), where: where_, editable: editable,
+                var e = Element(id: "", role: role, text: String(text.prefix(Config.maxElementTextChars)), where: where_, editable: editable,
                                 secure: node.subrole == "AXSecureTextField", frame: frame, container: container)
+                if role == "checkbox" || role == "radio" { e.checked = node.value.map { $0 == "1" } }
                 // Page content outranks browser chrome when the element cap bites.
                 let f = Found(element: e, ref: el, key: "\(role)|\(e.text)|\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width)),\(Int(frame.height))",
                               priority: inWeb || !isBrowserWindow ? 0 : 1)
@@ -131,9 +133,12 @@ public enum AXWalker {
             // Children: a container is never a candidate, but what is inside it is. Off-screen
             // subtrees are not walked (their pressables surface through the off-screen list only
             // when the node itself was read). A text area's content is never walked.
-            if depth < 40, onScreen || node.frame == nil, !editable {
+            if depth < 40, onScreen || node.frame == nil, !editable || node.role == kAXComboBoxRole {
                 // A named list, table, outline, or group names its descendants' container.
                 var named = container
+                if [kAXPopUpButtonRole, kAXComboBoxRole, kAXMenuButtonRole].contains(node.role) {
+                    named = node.title ?? node.description ?? node.placeholder
+                }
                 if listRoles.contains(node.role) || node.role == kAXGroupRole || node.role == kAXScrollAreaRole,
                    let name = (node.description ?? node.title)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 30 {
                     named = name
@@ -206,7 +211,7 @@ public enum AXWalker {
         if let t = node.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return clean(t) }
         if let d = node.description?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { return clean(d) }
         if textRoles.contains(node.role), let p = node.placeholder?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return clean(p) }
-        if node.role == kAXStaticTextRole || node.role == kAXMenuItemRole || node.role == "AXLink" || node.role == kAXButtonRole || node.role == kAXCheckBoxRole,
+        if node.role == kAXStaticTextRole || node.role == kAXMenuItemRole || node.role == "AXLink" || node.role == kAXButtonRole,
            let v = node.value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty, !textRoles.contains(node.role) { return clean(v) }
         // Adopt shallow static text children (two levels), in order. Never for text fields: their
         // content is the user's, and a note body would cost dozens of calls.

@@ -332,6 +332,10 @@ public enum LockedListGate {
             findings += typingFindings(text, r)
         case .delegate(let c):
             switch c.action {
+            case .spotifySearch:
+                break // The executor fixes both the app and the search scheme.
+            case .openFile:
+                break // LocalDocuments restricts the search scope and validates each result.
             case .openApp(let id, let name):
                 if id.isEmpty { findings.append(GateFinding(.shell, "opens \(name), an app SpaceWalk can't identify")) }
                 if shellApps.contains(id.lowercased()) { findings.append(GateFinding(.shell, "opens \(name), which runs commands")) }

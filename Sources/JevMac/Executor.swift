@@ -72,6 +72,29 @@ public actor MacExecutor: Executing {
         default: break
         }
         switch candidate.action {
+        case .spotifySearch(let query):
+            let id = "com.spotify.client"
+            guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                  !encoded.isEmpty, let url = URL(string: "spotify:search:" + encoded),
+                  let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id),
+                  await Apps.open(url: url, inAppAt: app) else {
+                return outcome(candidate, t0, .failed, "Could not search Spotify", .failed, .none, "", "")
+            }
+            return outcome(candidate, t0, .acknowledged, "Requested Spotify search", .unknown, .none, "", "Look for the top result")
+        case .openFile(let query, let imagesOnly):
+            let files = LocalDocuments.matches(query, imagesOnly: imagesOnly)
+            guard let file = files.first, !Task.isCancelled, mode == .live else {
+                return outcome(candidate, t0, .failed, "No matching document or image found", .failed, .none, "", "")
+            }
+            if files.count > 1 {
+                NSWorkspace.shared.activateFileViewerSelecting(files)
+                return outcome(candidate, t0, .acknowledged, "Several matches. Choose one in Finder.", .unknown, .none, "Requested Finder selection", "")
+            }
+            guard LocalDocuments.safe(file, home: FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(), imagesOnly: imagesOnly),
+                  await Apps.open(url: file, inAppAt: nil) else {
+                return outcome(candidate, t0, .failed, "Could not open the document", .failed, .none, "", "")
+            }
+            return outcome(candidate, t0, .acknowledged, "Opened the document", .verified, .none, "Default app accepted the file", "")
         case .openApp(let bundleId, let name): return await openApp(candidate, t0, bundleId: bundleId, name: name)
         case .closeApp(let id, let name): return await closeApp(candidate, t0, id, name)
         case .newNote: return await newNote(candidate, t0)
