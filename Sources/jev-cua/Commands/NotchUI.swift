@@ -19,7 +19,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private var expanded = false
     var stopped = false { didSet { if oldValue != stopped { update() } } }
     var microphoneApp: String? { didSet { if oldValue != microphoneApp { update() } } }
-    var thinking = false { didSet { if oldValue != thinking { update() } } }
+    /// What the panel's request is doing now. Shown with Stop from its start to its end.
+    var task: String? { didSet { if oldValue != task { update() } } }
     private let button = NSButton()
     private var model = OverlayModel()
     private var enabled = false
@@ -29,6 +30,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private var timer: Timer?
     private var fold: Task<Void, Never>?
     private var transient: String?
+    /// `transient` is the end of a request that went well.
+    private var done = false
     private var previous: String?
     private var lastFrame: NSRect?
     private var pauseExpanded = false
@@ -139,9 +142,18 @@ final class NotchWindow: NSObject, OverlayRenderer {
             transient = nil
         } else if let result, result != previous, pauseReason == nil {
             transient = result
+            done = false
             scheduleFold(seconds: 1.8)
         }
         previous = result
+        update()
+    }
+
+    /// The panel's request has ended: a tick, or why it was not done.
+    func finish(_ notice: String?) {
+        transient = notice ?? "Done"
+        done = notice == nil
+        scheduleFold(seconds: 1.8)
         update()
     }
 
@@ -172,13 +184,13 @@ final class NotchWindow: NSObject, OverlayRenderer {
             text = step.label
             label = "Stop"
             action = onStop
-        } else if thinking {
-            text = "Thinking"
+        } else if let task {
+            text = task
             label = "Stop"
             action = onStop
         } else if model.badgeCount > 0 {
             text = "Say a number from 1 to \(model.badgeCount)"
-        } else if callPaused {
+        } else if callPaused && transient == nil {
             if hovering {
                 text = "Paused: " + (microphoneApp ?? "Another app") + " is using the microphone"
                 glyph = "Ⅱ"
@@ -196,7 +208,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
             hearing = true
             text = model.rawText
         } else {
-            if transient != nil, model.chips.last?.state == .verified, model.notice == nil {
+            if transient != nil, done || (model.chips.last?.state == .verified && model.notice == nil) {
                 glyph = "✓"
                 color = .systemGreen
             }

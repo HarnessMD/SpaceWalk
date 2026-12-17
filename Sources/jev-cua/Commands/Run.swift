@@ -896,7 +896,13 @@ final class RunUI: NSObject {
         let activity = withObservationTracking { host.activity } onChange: { [weak self, weak host, weak notch] in
             Task { @MainActor in if let self, let host, let notch { self.followTask(host, notch) } }
         }
-        notch.thinking = activity == .thinking
+        let was = notch.task
+        notch.task = switch activity {
+        case .thinking: "Thinking"
+        case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
+        default: nil
+        }
+        if was != nil, activity == .ready { notch.finish(host.notice) }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
@@ -954,7 +960,8 @@ final class RunUI: NSObject {
             recent.insert((c.humanLabel, .running, Date()), at: 0)
             if recent.count > 8 { recent.removeLast() }
         case .executed(_, let o):
-            model.statusLine = "\(o.result.detail)\(o.verification.observed.isEmpty ? "" : " · \(o.verification.observed)")"
+            // Only the voice path has a running chip. A step of the panel's request is on the notch already (`followTask`).
+            if running != nil { model.statusLine = "\(o.result.detail)\(o.verification.observed.isEmpty ? "" : " · \(o.verification.observed)")" }
             let state: OverlayModel.Chip.State = o.verification.outcome == .verified ? .verified : (o.verification.outcome == .failed ? .failed : .unknown)
             if let i = model.chips.lastIndex(where: { $0.state == .running }) { model.chips[i].state = state }
             if let i = recent.firstIndex(where: { $0.state == .running }) { recent[i].state = state }
