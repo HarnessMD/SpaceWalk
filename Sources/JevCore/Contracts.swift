@@ -171,6 +171,7 @@ public enum TextPlacement: String, Codable, Sendable {
 /// Every executable action with all its arguments. Built by code from Jev's option picks.
 public enum Action: Codable, Sendable, Equatable {
     case openApp(bundleId: String, name: String)
+    case closeApp(bundleId: String, name: String)
     case newNote
     case typeText(text: String, placement: TextPlacement = .insert)
     case webSearch(url: String, query: String, site: String)
@@ -197,6 +198,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var kind: String {
         switch self {
         case .openApp: "open_app"
+        case .closeApp: "close_app"
         case .newNote: "new_note"
         case .typeText: "type_text"
         case .webSearch: "web_search"
@@ -223,6 +225,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var summary: String {
         switch self {
         case .openApp(_, let name): "open_app \(name)"
+        case .closeApp(_, let name): "close_app \(name)"
         case .newNote: "new_note"
         case .typeText(let t, let p): p == .insert ? "type_text '\(t)'" : "type_text '\(t)' (\(p.rawValue))"
         case .webSearch(_, let q, let site): "web_search \(site) '\(q)'"
@@ -247,6 +250,7 @@ extension Action {
         func q(_ t: String) -> String { "“\(t.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))”" }
         switch self {
         case .openApp(_, let name): return "Open \(name)"
+        case .closeApp(_, let name): return "Quit \(name)"
         case .newNote: return "New note"
         case .typeText(let t, let p): return (p == .insert ? "Type " : p == .replaceTitle ? "Retitle " : "Replace with ") + q(t)
         case .webSearch(_, let query, let site): return "Search \(site) for \(q(query))"

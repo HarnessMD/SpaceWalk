@@ -73,6 +73,7 @@ public actor MacExecutor: Executing {
         }
         switch candidate.action {
         case .openApp(let bundleId, let name): return await openApp(candidate, t0, bundleId: bundleId, name: name)
+        case .closeApp(let id, let name): return await closeApp(candidate, t0, id, name)
         case .newNote: return await newNote(candidate, t0)
         case .typeText(let text, let placement):
             if let target = candidate.targetElementId { return await typeInto(candidate, t0, text: text, placement: placement, elementId: target, observation: observation) }
@@ -164,6 +165,33 @@ public actor MacExecutor: Executing {
             return (!bundleId.isEmpty ? f.bundleId == bundleId : f.name.caseInsensitiveCompare(name) == .orderedSame) ? f : nil
         }
         return (front, wasRunning)
+    }
+
+    private func closeApp(_ c: Candidate, _ start: TimeInterval, _ id: String, _ name: String) async -> ExecutionOutcome {
+        guard StepCandidates.mayClose(id) else {
+            return outcome(c, start, .failed, "SpaceWalk can't close \(name).", .failed, .none, "Protected app", "")
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        guard !running.isEmpty else {
+            return outcome(c, start, .failed, "\(name) isn't open.", .failed, .none, "Not running", "")
+        }
+        guard running.count == 1, let app = running.first,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              app.activationPolicy == .regular, !Task.isCancelled, mode == .live, app.terminate() else {
+            return outcome(c, start, .failed, "I couldn’t find one running copy of \(name) that I can quit.", .failed, .none, "No single eligible running app", "")
+        }
+        while Mono.now() - start < 3, !Task.isCancelled {
+            if app.isTerminated && NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
+                return outcome(c, start, .acknowledged, "Quit \(name)", .verified, .none, "App exited", "")
+            }
+            if let window = AX.focusedWindow(AX.app(app.processIdentifier)),
+               AX.bool(window, "AXModal") == true || AX.children(window).contains(where: { AX.string($0, "AXRole") == "AXSheet" }) {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        let message = "\(name) is still open. Check for a prompt about unsaved work."
+        return outcome(c, start, .failed, message, .unknown, .none, message, "Wait for the user")
     }
 
     private func openApp(_ c: Candidate, _ t0: TimeInterval, bundleId: String, name: String) async -> ExecutionOutcome {

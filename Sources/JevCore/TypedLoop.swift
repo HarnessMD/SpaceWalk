@@ -34,6 +34,7 @@ public actor TypedLoop {
         case done
         /// The site the words ask for is already in front, before any step ran.
         case alreadyOpen
+        case closeUnavailable(String)
         /// The decider calls it done, but nothing on the screen changed.
         case unchanged
         case notForMe
@@ -176,13 +177,29 @@ public actor TypedLoop {
             let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
+            if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                switch target {
+                case .unavailable(let reason): return .closeUnavailable(reason)
+                case .app(let app):
+                    // Protected targets are never offered. Ask the gate for its refusal locally.
+                    let candidate = StepCandidates.quitCandidate(app, on: seen)
+                    let request = GateRequest(action: .delegate(candidate), app: seen.app)
+                    if case .deny(let reason) = LockedListGate.judge(request) { return .closeUnavailable(reason) }
+                    return .stuck
+                }
+            }
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
             if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
             // Taken while the decider thinks, so it costs the step nothing.
             async let before = limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
-            do { answer = try await decider.decide(batch) } catch {
-                return await isCurrent(mine, mark) ? .undecided : .cancelled
+            if let local = StepCandidates.localClose(batch) {
+                answer = local
+            } else {
+                do { answer = try await decider.decide(batch) } catch {
+                    return await isCurrent(mine, mark) ? .undecided : .cancelled
+                }
             }
             guard await isCurrent(mine, mark) else { return .cancelled }
             guard answer.isConsistent(with: batch) else { return .undecided }
@@ -234,6 +251,12 @@ public actor TypedLoop {
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                // The executor verified exit. Never send the newly exposed window to a decider.
+                if !dryRun, case .closeApp = pick.action {
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    return outcome.result.status == .acknowledged && outcome.verification.outcome == .verified
+                        ? .done : .failed(outcome.result.detail)
+                }
                 if let key { acted.insert(key) }
                 if let range { typed.append(range) }
                 last = (pick.action, outcome, seen, DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen)))

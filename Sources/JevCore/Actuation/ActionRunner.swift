@@ -772,6 +772,7 @@ public actor ActionRunner {
         case .delegate(let c):
             switch c.action {
             case .openApp(_, let app): return "Open \(app)"
+            case .closeApp(_, let name): return "Quit \(name)"
             case .menuItem(_, let path):
                 return "Choose " + (path.components(separatedBy: "›").last?.trimmingCharacters(in: .whitespaces) ?? path)
             case .clickElement: return "Click " + (name(target) ?? "the control")
