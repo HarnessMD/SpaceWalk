@@ -322,12 +322,12 @@ enum AppClick {
     }
 
     /// Chromium takes clicks only as the pointer makes them, and Catalyst apps miss the ones sent to them, by the
-    /// notes in Cua's driver (MIT). Told apart by what is in the app's bundle.
-    static func mayArrive(in app: AppIdentity) -> Bool {
+    /// notes in Cua's driver (MIT). Told apart by what is in the app's bundle; nil when that can't be read.
+    static func mayArrive(in app: AppIdentity) -> Bool? {
         let id = app.bundleId.lowercased()
         let chromium = LockedListGate.browserApps.filter { !$0.hasPrefix("com.apple.") && !["org.mozilla.firefox", "app.zen-browser.zen", "com.kagi.kagimacos", "com.duckduckgo.macos.browser"].contains($0) }
-        guard !chromium.contains(where: { id == $0 || id.hasPrefix($0 + ".") }),
-              let url = NSRunningApplication(processIdentifier: app.pid)?.bundleURL, let info = Bundle(url: url)?.infoDictionary else { return false }
+        if chromium.contains(where: { id == $0 || id.hasPrefix($0 + ".") }) { return false }
+        guard let url = NSRunningApplication(processIdentifier: app.pid)?.bundleURL, let info = Bundle(url: url)?.infoDictionary else { return nil }
         let frameworks = url.appending(path: "Contents/Frameworks")
         return info["UIDeviceFamily"] == nil && !["Electron Framework", "Chromium Embedded Framework"].contains {
             FileManager.default.fileExists(atPath: frameworks.appending(path: $0 + ".framework").path)
