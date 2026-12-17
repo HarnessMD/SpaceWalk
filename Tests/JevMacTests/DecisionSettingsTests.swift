@@ -48,7 +48,7 @@ struct ProviderSelectionTests {
     }
 
     @Test func hostedCostsAreEstimates() {
-        #expect(DecisionChoice.jev.cost.contains("Estimated"))
+        #expect(DecisionChoice.jev.cost.contains("Uses your key"))
         #expect(DecisionChoice.luna.cost.contains("Estimated"))
         #expect(DecisionChoice.gemini.cost.contains("Estimated"))
     }
