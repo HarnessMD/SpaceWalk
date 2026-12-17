@@ -42,6 +42,7 @@ enum Usage {
     jev-cua — voice-driven Mac computer use on TypeSafe Jev
 
     commands:
+      recordings [--export]          count recorded steps and matches, or emit decision batches as JSON lines
       doctor [--prompt] [--live]      permissions, speech model, key; --prompt requests grants,
                                       --live sends one Noul to the pinned model
       models                          list models the account can use

@@ -7,3 +7,7 @@ runs/
 .DS_Store
 *.log
 .claude/
+
+# Local workflow demonstrations
+Recordings/
+*.workflow.jsonl
