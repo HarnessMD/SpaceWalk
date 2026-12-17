@@ -112,6 +112,7 @@ public final class HandsFree: ObservableObject {
         Task {
             defer { starting = false }
             await loop.setHoldToTalk(false)
+            await loop.setPaused(!mayListen, cancel: false)   // opening takes seconds, and `apply` keeps this right meanwhile
             guard case .allowed = await startup.beginPushToTalkPress() else { retryAt = Mono.now() + 30; return }
             started = true
             if !isOn { await loop.setHoldToTalk(true) }   // changed while it was opening
@@ -122,10 +123,10 @@ public final class HandsFree: ObservableObject {
     /// The timer calls this too, so the microphone always ends up where the flags say. What SpaceWalk is doing
     /// goes on: muting is not "stop", and a task that opens a call must not end itself.
     private func apply() {
-        guard isOn, started else { return }
+        guard isOn, started || starting else { return }   // also while it opens: muted then, it must not come on
         Task {
             guard isOn else { return }
-            await loop.setPaused(!listening, cancel: false)
+            await loop.setPaused(!mayListen, cancel: false)
         }
     }
 }
