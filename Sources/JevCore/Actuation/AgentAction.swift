@@ -30,6 +30,15 @@ public enum AgentAction: Codable, Sendable, Equatable {
         }
     }
 
+    /// Opens an app or a page and touches nothing in the app in front, so it needs no new look there.
+    var leavesTheAppInFrontAlone: Bool {
+        guard case .delegate(let c) = self else { return false }
+        switch c.action {
+        case .openApp, .openSite, .webSearch: return true
+        default: return false
+        }
+    }
+
     public var isScroll: Bool { if case .scroll = self { return true }; return false }
 
     public var elementId: String? {
@@ -38,6 +47,20 @@ public enum AgentAction: Codable, Sendable, Equatable {
         case .type(_, let id), .scroll(_, let id): return id
         case .delegate(let c): return c.targetElementId
         case .key, .holdModifiers, .releaseModifiers: return nil
+        }
+    }
+
+    /// The same action on the same element, under the id it has now.
+    func retargeted(to new: String) -> AgentAction {
+        switch self {
+        case .click(_, let button): return .click(elementId: new, button: button)
+        case .type(let text, .some): return .type(text: text, elementId: new)
+        case .scroll(let lines, .some): return .scroll(lines: lines, elementId: new)
+        case .delegate(var c) where c.targetElementId != nil:
+            c.targetElementId = new
+            if case .clickElement = c.action { c.action = .clickElement(elementId: new) }
+            return .delegate(c)
+        default: return self
         }
     }
 }

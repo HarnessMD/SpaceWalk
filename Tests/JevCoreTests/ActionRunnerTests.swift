@@ -16,13 +16,18 @@ actor ScriptedConfirmer: Confirmer {
     }
 }
 
-/// The element-list seam, faked: one observation, and optionally another after `invalidate()`.
+/// The element-list seam, faked: one observation, and optionally another from the second `invalidate()` on:
+/// the runner's first is before the gate, its second after a Yes.
 actor ScreenFake: Perceiving {
     private var current: Observation
     private let afterInvalidate: Observation?
+    private var invalidated = false
     init(_ o: Observation, afterInvalidate: Observation? = nil) { current = o; self.afterInvalidate = afterInvalidate }
     func observe() async -> Observation { current }
-    func invalidate() async { if let afterInvalidate { current = afterInvalidate } }
+    func invalidate() async {
+        if invalidated, let afterInvalidate { current = afterInvalidate }
+        invalidated = true
+    }
 }
 
 /// The element-list seam, faked as a sequence: each observe() returns the next screen, the

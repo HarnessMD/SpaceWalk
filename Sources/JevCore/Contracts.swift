@@ -52,6 +52,8 @@ public struct Element: Codable, Sendable, Equatable {
     public var container: String?
     /// Set when the element, or its label, was read from pixels rather than from accessibility.
     public var fromPixels: Bool?
+    /// Set when the walk left out another with the same role and text in the same part of the window.
+    public var hasTwin: Bool?
 
     public init(id: String, role: String, text: String, where: String, editable: Bool, secure: Bool, frame: Frame, container: String? = nil, fromPixels: Bool? = nil) {
         self.fromPixels = fromPixels

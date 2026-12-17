@@ -123,6 +123,18 @@ public struct ElementTracker: Sendable {
         return out
     }
 
+    /// Finds an element again in a newer list, by what it is and where, never by its id: without a tracker, ids
+    /// are numbered anew on every look. Nil when it is gone, or when anything else could be it.
+    public static func find(_ target: Element, from old: [Element], in new: [Element]) -> Element? {
+        let o = old.firstIndex { $0.id == target.id } ?? old.count
+        let old = o < old.count ? old : old + [target]
+        // Nothing changed at all, so two of a kind are still told apart by their place.
+        if old.count == new.count, zip(old, new).allSatisfy({ sameKind($0, $1) && $0.frame == $1.frame }) { return new[o] }
+        let matches = new.indices.filter { couldBe(old[o], new[$0]) }
+        guard matches.count == 1, let n = matches.first, old.indices.filter({ couldBe(old[$0], new[n]) }).count == 1, sameRow(o, in: old, n, in: new) else { return nil }
+        return new[n]
+    }
+
     private static func sameKind(_ a: Element, _ b: Element) -> Bool {
         a.role == b.role && a.text == b.text && a.secure == b.secure && a.editable == b.editable && a.container == b.container
     }
@@ -136,7 +148,7 @@ public struct ElementTracker: Sendable {
     /// A list scrolled by exactly one row puts each "Delete" where the one before it was. So a label
     /// that is on screen more than once must also have the same things beside it.
     private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element]) -> Bool {
-        func repeated(_ i: Int, _ list: [Element]) -> Bool { list.indices.contains { $0 != i && list[$0].role == list[i].role && list[$0].text == list[i].text } }
+        func repeated(_ i: Int, _ list: [Element]) -> Bool { list[i].hasTwin == true || list.indices.contains { $0 != i && list[$0].role == list[i].role && list[$0].text == list[i].text } }
         guard repeated(a, old) || repeated(b, new) else { return true }
         func beside(_ i: Int, _ list: [Element]) -> [String] {
             let y = list[i].frame.center.y, reach = max(10, list[i].frame.height / 2)
