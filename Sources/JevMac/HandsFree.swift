@@ -11,8 +11,10 @@ import JevCore
 public final class HandsFree: ObservableObject {
     /// Hands-free, rather than press and hold.
     @Published public private(set) var isOn: Bool
-    /// The person muted it: the button, the talk key, the mouse corner or "stop listening".
-    @Published public private(set) var muted = false
+    /// The person muted it: the button, the talk key, the mouse corner or "stop listening". Saved, so someone who
+    /// muted it isn't listened to again after a restart or an update.
+    @Published public private(set) var muted: Bool { didSet { UserDefaults.standard.set(muted, forKey: Self.mutedKey) } }
+    static let mutedKey = "handsFreeMuted"
     /// Another app has the microphone (a call, a recording).
     @Published public private(set) var otherAppHasMic = false
     /// The recognizer runs. It waits until a decision model can answer.
@@ -32,6 +34,7 @@ public final class HandsFree: ObservableObject {
 
     public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> Bool = MicrophoneUse.byAnotherApp) {
         self.isOn = isOn; self.loop = loop; self.startup = startup; self.log = log; self.otherApp = otherApp
+        muted = UserDefaults.standard.bool(forKey: Self.mutedKey)
     }
 
     public var listening: Bool { isOn && started && mayListen }
