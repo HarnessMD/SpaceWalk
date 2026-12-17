@@ -13,6 +13,8 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    @MainActor static var permissions: (gate: PermissionGate, onboarding: OnboardingWindow)?
+
     /// Everything that must outlive `setup`: since `main` is synchronous, `setup` returns and its
     /// locals would be freed while Carbon and AXObserver callbacks still point at them (a
     /// SIGSEGV in the hot key handler on 2026-09-20).
@@ -93,7 +95,9 @@ enum Run {
 
     /// Sets everything up; the caller (Entry.runUI) owns the AppKit run loop.
     @MainActor
-    static func setup(_ args: Args) async throws {
+    /// - Parameter permissions: the double-clicked app passes its permission check, and the window that asks.
+    ///   When a permission is lost, everything stops and only that window shows until it is back.
+    static func setup(_ args: Args, permissions: (gate: PermissionGate, onboarding: OnboardingWindow)? = nil) async throws {
         let ax = Permissions.accessibility(prompt: false) == .authorized
         if !ax { FileHandle.standardError.write(Data("warning: Accessibility not granted; focused fields and verifications will be unknown\n".utf8)) }
 
@@ -336,11 +340,33 @@ enum Run {
                         speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
                         typed: typed)
 
+        if let permissions {
+            let (gate, onboarding) = permissions
+            Run.permissions = permissions
+            let follow: @MainActor (Bool) -> Void = { open in
+                log.log("permissions", ["all_on": .bool(open), "missing": .array(gate.missing.map { .string($0.rawValue) })])
+                stopper.setShut(!open)
+                if open {
+                    onboarding.hide(); ui.resume(); typed?.show()
+                } else {
+                    ui.turnOffLive(notice: "Live actions turned off because a permission was switched off.")
+                    typed?.window.orderOut(nil); settingsWindow.close(); ui.suspend()
+                    Task { await typed?.stopIfActing(); await loop.setPaused(true) }
+                    onboarding.show()
+                }
+            }
+            gate.onChange = follow
+            onboarding.onClose = { onboarding.hide() }   // the menu's "Show panel" brings it back
+            if let typed { ui.onShowPanel = { gate.isOpen ? typed.show() : onboarding.show() } }
+            if !gate.isOpen { follow(false) }   // lost while the app was starting
+        }
+
         // Quit from the status menu: tear down in order, then leave the run loop.
         // Everything leaves the screen first: the recognizer can take seconds to stop, or hang, and a
         // notch that stays up looks like an app that did not quit. After 2 s it quits whatever is left.
         ui.onQuit = {
             ui.onQuit = {}
+            permissions?.gate.onChange = nil; permissions?.onboarding.hide()
             ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
             watcher.stop(); speaker.stop()
             log.log("quit", [:])
@@ -468,6 +494,10 @@ final class Stopper: @unchecked Sendable {
         return registered == OSStatus(eventHotKeyExistsErr)
     }
 
+    /// A permission is missing: the key does nothing, so the microphone can't open.
+    func setShut(_ on: Bool) { shut.withLock { $0 = on } }
+    private let shut = OSAllocatedUnfairLock(initialState: false)
+
     func hotKeyHit(source: String) async {
         let now = Mono.now()
         log.log("hotkey", ["source": .string(source), "debounced": .bool(now - lastToggle < 0.3)])
@@ -493,6 +523,7 @@ final class Stopper: @unchecked Sendable {
     )
 
     func keyDown(source: String) async {
+        guard !shut.withLock({ $0 }) else { return }
         guard loop.isHoldToTalk else { await hotKeyHit(source: source); return }   // toggle mode, as before
         let shouldPrepare = hold.withLock { h -> Bool in
             h.physicalDown = true
@@ -725,6 +756,7 @@ final class RunUI: NSObject {
     private var noticeClear: Task<Void, Never>?
     private var statusKey = ""
     private var closed = false
+    private var suspended = false
 
     init(style: Style, dryRun: Bool, speaker: Speaker) {
         self.speaker = speaker
@@ -764,6 +796,10 @@ final class RunUI: NSObject {
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
     }
+
+    /// A permission is missing: the notch and the badges go until it is back. Only the menu bar icon stays.
+    func suspend() { suspended = true; renderer?.hide(); badges.show([]) }
+    func resume() { suspended = false; show() }
 
     // MARK: Inputs
 
@@ -848,7 +884,7 @@ final class RunUI: NSObject {
     }
 
     private func render() {
-        guard !closed else { return }
+        guard !closed, !suspended else { return }
         renderer?.render(model)
         let state: StatusIcon.State = model.offline != nil ? .offline : (!model.listening ? .paused : (model.micLoud ? .speaking : .listening))
         let tip: String = switch state {
@@ -907,6 +943,7 @@ final class RunUI: NSObject {
     }
 
     @objc private func toggleListening() {
+        guard !suspended else { return }
         Task { [weak self] in
             guard let self, let loop = self.loop else { return }
             // Hold-to-talk has nothing to toggle (the key is held to talk): a click shows examples.
@@ -923,6 +960,7 @@ final class RunUI: NSObject {
     }
 
     @objc private func toggleHold() {
+        guard !suspended else { return }
         Task { @MainActor [weak self] in
             guard let self, let loop = self.loop else { return }
             let on = !loop.isHoldToTalk
@@ -942,7 +980,7 @@ final class RunUI: NSObject {
     @objc private func undoLast() { Task { [weak self] in await self?.session?.undoLast() } }
     @objc private func toggleSpeak() { speaker.enabled.toggle() }
     @objc private func toggleSounds() { speaker.soundsEnabled.toggle() }
-    @objc private func toggleOverlay() { guard let r = renderer else { return }; r.isVisible ? r.hide() : r.show() }
+    @objc private func toggleOverlay() { guard let r = renderer, !suspended else { return }; r.isVisible ? r.hide() : r.show() }
     @objc private func toggleShowAll() {
         showAllSpeech.toggle()
         UserDefaults.standard.set(showAllSpeech, forKey: Self.showAllSpeechKey)
@@ -955,7 +993,7 @@ final class RunUI: NSObject {
     /// The menu item and the panel's button. Off at every launch. Turning it on asks first, and the safe answer
     /// is the default button.
     @objc func toggleLive() {
-        guard onSetLive != nil else { return }
+        guard onSetLive != nil, !suspended else { return }
         let on = !model.live
         if on {
             let alert = NSAlert()
@@ -977,11 +1015,11 @@ final class RunUI: NSObject {
         return alert.runModal()
     }
     /// The screen locked, the Mac slept or the user switched. The sink refuses from this line on.
-    func turnOffLive() {
+    func turnOffLive(notice: String = "Live actions turned off while you were away. To turn them on again, use the button in the panel.") {
         timesAway += 1   // also stops a switch that is still turning on
         guard LiveInput.isSwitchedOn else { return }
         LiveInput.setSwitch(false)
-        applyLive(false, notice: "Live actions turned off while you were away. To turn them on again, use the button in the panel.")
+        applyLive(false, notice: notice)
     }
     private func applyLive(_ on: Bool, notice: String) {
         guard let onSetLive else { return }

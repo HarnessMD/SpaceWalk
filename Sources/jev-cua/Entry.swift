@@ -15,15 +15,16 @@ enum Entry {
         let argv = Array(CommandLine.arguments.dropFirst())
 
         // Launched by double-click or `open SpaceWalk.app`: no arguments, bundled. That is the app:
-        // `run` with the agent panel. Without Accessibility it can read no screen, so a dialog says where
-        // to turn it on, and the app opens anyway. The microphone is asked for at the first push-to-talk.
+        // `run` with the agent panel. Until its four permissions are on it shows only the window that asks for them.
         if argv.isEmpty, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
             let home = BundleLaunch.home()
             FileManager.default.changeCurrentDirectoryPath(home.path)
             Env.confine(to: home)
             runUI {
-                await BundleLaunch.checkGrants()
-                try await Run.setup(Args(["run", "--panel"]))
+                let gate = PermissionGate(), onboarding = OnboardingWindow(gate: gate)
+                gate.start()
+                await onboarding.untilAllOn()
+                try await Run.setup(Args(["run", "--panel"]), permissions: (gate, onboarding))
             }
         }
 
@@ -106,17 +107,6 @@ enum BundleLaunch {
         let own = URL.applicationSupportDirectory.appending(path: "SpaceWalk")
         try? files.createDirectory(at: own, withIntermediateDirectories: true)
         return own
-    }
-
-    /// Requests Input Monitoring and explains Accessibility if it is off (the switch is the user's).
-    @MainActor
-    static func checkGrants() async {
-        NSApplication.shared.setActivationPolicy(.accessory)
-        _ = Permissions.requestInputMonitoring()
-        if Permissions.accessibility(prompt: true) != .authorized {
-            await alert(title: "SpaceWalk can't read your screen yet",
-                        text: "Turn on Accessibility for SpaceWalk in System Settings > Privacy & Security > Accessibility, then quit and open it again. SpaceWalk uses it to read the buttons and fields in the app you're using.\n\n\(Bundle.main.bundleURL.path)")
-        }
     }
 
     @MainActor
