@@ -81,7 +81,7 @@ public enum LockedListGate {
     ]
     public static let shellApps: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "net.kovidgoyal.kitty",
-        "org.alacritty", "com.mitchellh.ghostty", "com.github.wez.wezterm", "com.apple.scripteditor2",
+        "org.alacritty", "io.alacritty", "com.mitchellh.ghostty", "com.github.wez.wezterm", "com.apple.scripteditor2",
         "com.apple.automator", "com.apple.shortcuts",
     ]
     public static let systemApps: Set<String> = [
@@ -282,6 +282,20 @@ public enum LockedListGate {
         return out
     }
 
+    /// The three actions that only open something. Every other one acts in the app in front.
+    private static func opens(_ action: AgentAction) -> Bool {
+        guard case .delegate(let c) = action else { return false }
+        switch c.action {
+        case .openApp, .openSite, .webSearch: return true
+        default: return false
+        }
+    }
+
+    private static func isWebAddress(_ url: String) -> Bool {
+        guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty else { return false }
+        return ["http", "https"].contains(parts.scheme?.lowercased() ?? "")
+    }
+
     public static func judge(_ r: GateRequest) -> GateVerdict {
         var findings: [GateFinding] = []
         let bundle = r.app?.bundleId.lowercased() ?? ""
@@ -291,10 +305,12 @@ public enum LockedListGate {
             return .deny("What this step needed isn't on screen any more, so nothing was done.")
         }
 
-        if shellApps.contains(bundle) {
+        // Opening an app or a web page sends nothing to the app in front, so what it opens is judged instead.
+        let opensElsewhere = opens(r.action)
+        if !opensElsewhere, shellApps.contains(bundle) {
             findings.append(GateFinding(.shell, "\(r.app?.name ?? bundle) runs commands"))
         }
-        if systemApps.contains(bundle) {
+        if !opensElsewhere, systemApps.contains(bundle) {
             findings.append(GateFinding(.system, "\(r.app?.name ?? bundle) changes system settings or secrets"))
         }
 
@@ -311,6 +327,7 @@ public enum LockedListGate {
         case .delegate(let c):
             switch c.action {
             case .openApp(let id, let name):
+                if id.isEmpty { findings.append(GateFinding(.shell, "opens \(name), an app SpaceWalk can't identify")) }
                 if shellApps.contains(id.lowercased()) { findings.append(GateFinding(.shell, "opens \(name), which runs commands")) }
                 if systemApps.contains(id.lowercased()) { findings.append(GateFinding(.system, "opens \(name), which changes system settings or secrets")) }
             case .menuItem(_, let path):
@@ -326,7 +343,10 @@ public enum LockedListGate {
                 findings += buttonKeyFindings(combo, r)
             case .pressEscape:
                 findings += comboFindings(KeyCombo(.named(.escape), r.heldModifiers), focused: r.focused, app: r.app)
-            case .newNote, .webSearch, .openSite, .takePhoto, .scroll, .goBack:
+            case .openSite(let url, _), .webSearch(let url, _, _):
+                // Other links can run things: shortcuts:// starts a shortcut.
+                if !isWebAddress(url) { findings.append(GateFinding(.shell, "opens a link that isn't a web page")) }
+            case .newNote, .takePhoto, .scroll, .goBack:
                 break
             }
         case .scroll, .holdModifiers, .releaseModifiers:
