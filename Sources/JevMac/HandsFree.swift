@@ -17,7 +17,8 @@ public final class HandsFree: ObservableObject {
     @Published public private(set) var muted: Bool { didSet { UserDefaults.standard.set(muted, forKey: Self.mutedKey) } }
     static let mutedKey = "handsFreeMuted"
     /// Another app has the microphone (a call, a recording).
-    @Published public private(set) var otherAppHasMic = false
+    @Published public private(set) var otherApp: MicrophoneUse.App?
+    public var otherAppHasMic: Bool { otherApp != nil }
     /// The recognizer runs. It waits until a decision model can answer.
     @Published public private(set) var started = false
     /// The screen is locked, the Mac sleeps or another user is in front.
@@ -31,13 +32,13 @@ public final class HandsFree: ObservableObject {
     private let loop: VoiceLoop
     private let startup: LocalModelStartupHost
     private let log: RunLog
-    private let otherApp: () -> Bool
+    private let findOtherApp: () -> MicrophoneUse.App?
     private var timer: Timer?
     private var starting = false
     private var retryAt: TimeInterval = 0
 
-    public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> Bool = MicrophoneUse.byAnotherApp) {
-        self.isOn = isOn; self.loop = loop; self.startup = startup; self.log = log; self.otherApp = otherApp
+    public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> MicrophoneUse.App? = MicrophoneUse.byAnotherApp) {
+        self.isOn = isOn; self.loop = loop; self.startup = startup; self.log = log; findOtherApp = otherApp
         muted = UserDefaults.standard.bool(forKey: Self.mutedKey)
     }
 
@@ -48,7 +49,7 @@ public final class HandsFree: ObservableObject {
     public var line: String {
         if !isOn { return "Hold \(startup.shortcut.display) to talk" }
         if muted { return "Muted" }
-        if otherAppHasMic { return "Paused while another app uses the microphone" }
+        if otherAppHasMic { return "\(otherApp?.name ?? "Another app") is using the microphone" }
         return listening ? "Listening. Say what you want, or start with “SpaceWalk”" : "Getting ready to listen"
     }
 
@@ -96,10 +97,10 @@ public final class HandsFree: ObservableObject {
     }
 
     private func tick() {
-        let other = isOn && otherApp()
-        if other != otherAppHasMic {
-            otherAppHasMic = other
-            log.log("listening", ["other_app_has_mic": .bool(other)])
+        let other = isOn ? findOtherApp() : nil
+        if other != otherApp {
+            otherApp = other
+            log.log("listening", ["other_app_has_mic": .bool(other != nil)])
         }
         if isOn, !started, !starting, mayListen, startup.canOpenPushToTalk, Mono.now() >= retryAt { begin() }
         apply()

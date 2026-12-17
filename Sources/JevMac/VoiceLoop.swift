@@ -27,6 +27,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let onRequest: (@Sendable (String) -> Void)?
     private let onMute: (@Sendable () -> Void)?
     private let needsName: (@Sendable () async -> Bool)?
+    private let onNo: (@Sendable () -> Void)?
     private let onStatus: @Sendable (Status) -> Void
     public let loudThreshold: Float
     public let tickMs: Int
@@ -62,12 +63,14 @@ public final class VoiceLoop: @unchecked Sendable {
     /// - Parameter onMute: "stop listening" was said, hands-free.
     /// - Parameter needsName: hands-free, whether only a phrase that starts with "SpaceWalk" counts now. Asked for
     ///   each request: after a takeover or a stop, a voice in the room must not start SpaceWalk again.
+    /// - Parameter onNo: "no" was said on its own, hands-free: it declines a card that is waiting.
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
-                onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil) {
+                onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
+                onNo: (@Sendable () -> Void)? = nil) {
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
-        self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onStatus = onStatus
+        self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
     }
@@ -312,6 +315,7 @@ public final class VoiceLoop: @unchecked Sendable {
         guard allFinal else { await provider.commitSegment(); return }
         let request = SpokenCommand.request(in: text)
         await boundary(reason: "phrase")
+        if SpokenCommand.isNo(text) { onNo?() }
         guard let request else { return }
         if !SpokenCommand.isNamed(text), await needsName?() ?? false { return }
         onRequest?(request)
