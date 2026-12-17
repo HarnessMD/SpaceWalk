@@ -254,12 +254,13 @@ private struct ModelPage: View {
         .disabled(saving)
         .task(id: validationID) {
             let revision = validationID
-            let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Read with the key: switching the model must never send one provider's key to another.
+            let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines), choice = model
             checking = false
             guard hosted, !candidate.isEmpty else { return }
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
             checking = true
-            let ok = await settings.test(model, key: candidate)
+            let ok = await settings.test(choice, key: candidate)
             guard !Task.isCancelled, revision == validationID, hosted else { return }
             checking = false
             valid = ok
