@@ -52,12 +52,12 @@ final class FunctionShortcut {
         let flags = event.flags.intersection([.maskControl, .maskSecondaryFn, .maskCommand, .maskAlternate, .maskShift])
         if type == .flagsChanged {
             if key == kVK_Function { fn = flags.contains(.maskSecondaryFn) }
-            let chord = fn && flags == [.maskControl, .maskSecondaryFn]
-            if !chord {
+            if !fn || !flags.contains(.maskControl) {
                 pending?.cancel()
                 if held { Task { await owner.keyUp(source: "fn") } }
-                held = false
-                if !fn || !flags.contains(.maskControl) { consumed = false }
+                held = false; consumed = false
+            } else if flags != [.maskControl, .maskSecondaryFn] {
+                cancelHold(owner)
             } else if !held && !consumed && owner.hotKey.isControlFn && owner.loop.isHoldToTalk && owner.handsFree?.isOn != true {
                 held = true
                 pending = Task {
@@ -68,7 +68,10 @@ final class FunctionShortcut {
                 }
             }
         }
-        guard key == kVK_Space else { return false }
+        guard key == kVK_Space else {
+            if type == .keyDown, fn, flags.contains(.maskControl) { cancelHold(owner) }
+            return false
+        }
         if space {
             if type == .keyUp { space = false }
             return true
@@ -80,5 +83,12 @@ final class FunctionShortcut {
         space = true; consumed = true; held = false
         Task { await owner.toggleAlwaysOn(mic) }
         return true
+    }
+
+    private func cancelHold(_ owner: Stopper) {
+        pending?.cancel()
+        consumed = true
+        if held { owner.cancelFunctionHold() }
+        held = false
     }
 }

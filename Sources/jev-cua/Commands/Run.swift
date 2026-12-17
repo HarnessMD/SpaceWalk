@@ -601,6 +601,7 @@ final class Stopper: @unchecked Sendable {
         guard !shut.withLock({ $0 }) else { return }
         guard loop.isHoldToTalk else { await hotKeyHit(source: source); return }   // toggle mode, as before
         let shouldPrepare = hold.withLock { h -> Bool in
+            guard !Task.isCancelled else { return false }
             h.physicalDown = true
             guard !h.activeHold, !h.preparing else { return false }
             h.preparing = true
@@ -665,6 +666,16 @@ final class Stopper: @unchecked Sendable {
             // Pressed again while the last hold is still taking its final words: listen as soon as it has closed.
             try? await Task.sleep(for: .milliseconds(50))
         }
+    }
+
+    func cancelFunctionHold() {
+        let active = hold.withLock { h -> Bool in
+            h.physicalDown = false
+            defer { h.activeHold = false }
+            return h.activeHold
+        }
+        // Discard the utterance without committing a final segment on release.
+        if active { Task { await loop.setPaused(true, cancel: false) } }
     }
 
     func keyUp(source: String) async {
