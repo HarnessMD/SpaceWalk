@@ -16,6 +16,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private let symbol = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     private var display: NSScreen?
+    private var expanded = false
+    var stopped = false { didSet { if oldValue != stopped { update() } } }
+    var microphoneApp: String? { didSet { if oldValue != microphoneApp { update() } } }
     var thinking = false { didSet { if oldValue != thinking { update() } } }
     private let button = NSButton()
     private var model = OverlayModel()
@@ -98,6 +101,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     func hide() {
         enabled = false
         display = nil
+        expanded = false
         timer?.invalidate()
         timer = nil
         hoverStart = nil
@@ -146,12 +150,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     }
 
     private func update(animated: Bool = true) {
-        guard enabled, let screen = display ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current else { return }
-        display = screen
-        let band = screen.safeAreaInsets.top
-        let left = screen.auxiliaryTopLeftArea?.width ?? 0
-        let right = screen.auxiliaryTopRightArea?.width ?? 0
-        let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? screen.frame.width - left - right : 200)
+        guard enabled else { return }
         var text: String?
         var label = ""
         var hearing = false
@@ -184,11 +183,15 @@ final class NotchWindow: NSObject, OverlayRenderer {
         } else if model.badgeCount > 0 {
             text = "Say a number from 1 to \(model.badgeCount)"
         } else if callPaused {
-            if hovering { text = "Paused during your call"; glyph = "Ⅱ" }
+            if hovering {
+                text = "Paused: " + (microphoneApp ?? "Another app") + " is using the microphone"
+                glyph = "Ⅱ"
+            }
         } else if muted {
-            guard band > 0 else { panel.orderOut(nil); return }
             off = !hovering
-            if hovering { text = "Not listening. Click to open" }
+            if hovering {
+                text = model.holdToTalk ? "Hold \(model.hotKey) to talk" : "Not listening. Click to open"
+            }
         } else if model.offline != nil && model.engaged {
             text = "Can’t reach Jev"
         } else if let armed = model.armed {
@@ -201,7 +204,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
                 glyph = "✓"
                 color = .systemGreen
             }
-            text = transient ?? (hovering ? hint ?? "Listening" : nil)
+            let prompt = stopped ? "Say “SpaceWalk” first." : hint ?? "Listening"
+            text = transient ?? (hovering ? prompt : nil)
         }
 
         if hovering && model.listening && action == nil && pauseReason == nil && model.pending == nil {
@@ -209,6 +213,17 @@ final class NotchWindow: NSObject, OverlayRenderer {
             action = onMute
         }
         let open = text != nil
+        // Choose once per expansion. Mouse movement must not pull an open
+        // action away from the display where the user first saw it.
+        if open && !expanded { display = nil }
+        expanded = open
+        guard let screen = display ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current else { return }
+        display = screen
+        let band = screen.safeAreaInsets.top
+        if off && band == 0 { panel.orderOut(nil); return }
+        let left = screen.auxiliaryTopLeftArea?.width ?? 0
+        let right = screen.auxiliaryTopRightArea?.width ?? 0
+        let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? screen.frame.width - left - right : 200)
         let paused = pauseReason != nil || callPaused
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         line.stringValue = text ?? ""
