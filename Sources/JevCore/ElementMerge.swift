@@ -148,13 +148,25 @@ public struct ElementTracker: Sendable {
     /// A list scrolled by exactly one row puts each "Delete" where the one before it was. So a label
     /// that is on screen more than once must also have the same things beside it.
     private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element]) -> Bool {
-        func repeated(_ i: Int, _ list: [Element]) -> Bool { list[i].hasTwin == true || list.indices.contains { $0 != i && list[$0].role == list[i].role && list[$0].text == list[i].text } }
-        guard repeated(a, old) || repeated(b, new) else { return true }
-        func beside(_ i: Int, _ list: [Element]) -> [String] {
-            let y = list[i].frame.center.y, reach = max(10, list[i].frame.height / 2)
-            return list.indices.filter { $0 != i && abs(list[$0].frame.center.y - y) <= reach }.map { "\(list[$0].role)|\(list[$0].text)" }.sorted()
-        }
-        let row = beside(a, old)
-        return !row.isEmpty && row == beside(b, new)
+        guard repeated(a, in: old) || repeated(b, in: new) else { return true }
+        func row(_ i: Int, _ list: [Element]) -> [String] { beside(i, in: list).map { "\(list[$0].role)|\(list[$0].text)" }.sorted() }
+        let was = row(a, old)
+        return !was.isEmpty && was == row(b, new)
+    }
+
+    /// Whether another row could look just like the element's own: its label is on screen more than once, and so
+    /// is everything beside it. Plain text is not in the list, so it cannot tell such rows apart.
+    static func couldBeAnotherRow(_ target: Element, in list: [Element]) -> Bool {
+        guard let i = list.firstIndex(where: { $0.id == target.id }) else { return true }
+        return repeated(i, in: list) && beside(i, in: list).allSatisfy { repeated($0, in: list) }
+    }
+
+    private static func repeated(_ i: Int, in list: [Element]) -> Bool {
+        list[i].hasTwin == true || list.indices.contains { $0 != i && list[$0].role == list[i].role && list[$0].text == list[i].text }
+    }
+
+    private static func beside(_ i: Int, in list: [Element]) -> [Int] {
+        let y = list[i].frame.center.y, reach = max(10, list[i].frame.height / 2)
+        return list.indices.filter { $0 != i && abs(list[$0].frame.center.y - y) <= reach }
     }
 }
