@@ -82,7 +82,7 @@ final class TypedPanelUI {
             ModeLine(live: live)
             if let startup, let settings, let mic = handsFree {
                 SimplePanel(host: panel.host, startup: startup, settings: settings,
-                            cards: cards, mic: mic, openSettings: { onOpenDecisionSettings?() },
+                            cards: cards, mic: mic, openSettings: { [weak ui] choice in ui?.onShowDecisionSettings?(choice) },
                             changeMode: { on in
                     Task { @MainActor in
                         await mic.setOn(on)
