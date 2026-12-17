@@ -57,17 +57,19 @@ public struct GateRequest: Sendable, Equatable {
     public var recognisedText: String?
     /// The text of the dialog or sheet the target sits in, for the OK/Continue/Yes rule.
     public var dialogText: String?
+    /// Some or all of that text may be missing: the app reports none, or more than one look reads.
+    public var dialogCut: Bool
     /// The front tab's host in a browser, from `Observation.pageHost`. Not used yet: a list of
     /// safe hosts can relax the browser Return rule later.
     public var pageHost: String?
 
     public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
                 app: AppIdentity? = nil, modelRiskHigh: Bool = false, modelUnsure: Bool = false, defaultButton: Element? = nil,
-                focusedControl: Element? = nil, recognisedText: String? = nil, dialogText: String? = nil, pageHost: String? = nil) {
+                focusedControl: Element? = nil, recognisedText: String? = nil, dialogText: String? = nil, dialogCut: Bool = false, pageHost: String? = nil) {
         self.action = action; self.heldModifiers = heldModifiers; self.target = target
         self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh; self.modelUnsure = modelUnsure
         self.defaultButton = defaultButton; self.focusedControl = focusedControl
-        self.recognisedText = recognisedText; self.dialogText = dialogText; self.pageHost = pageHost
+        self.recognisedText = recognisedText; self.dialogText = dialogText; self.dialogCut = dialogCut; self.pageHost = pageHost
     }
 }
 
@@ -143,14 +145,16 @@ public enum LockedListGate {
     static let assentWords: Set<[String]> = [["ok"], ["okay"], ["continue"], ["yes"], ["confirm"]]
 
     /// The findings for pressing one button: its label and any text recognised inside it, judged
-    /// together, plus the dialog rule (OK in a dialog that mentions deleting is a delete).
-    static func buttonFindings(label: String, recognised: String?, dialog: String?) -> [GateFinding] {
+    /// together, plus the dialog rule (OK in a dialog that mentions deleting is a delete, and OK to something
+    /// that can't be read in full asks).
+    static func buttonFindings(label: String, recognised: String?, dialog: String?, cut: Bool) -> [GateFinding] {
         let all = [label, recognised ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
         var out = labelCategories(all)
-        if assentWords.contains(words(label)), let dialog, !dialog.isEmpty {
-            out += labelCategories(dialog).map {
+        if assentWords.contains(words(label)) {
+            out += labelCategories(dialog ?? "").map {
                 GateFinding($0.category, "the button agrees to a dialog about a \($0.category.rawValue) action")
             }
+            if cut || words(dialog ?? "").isEmpty { out.append(GateFinding(.unsure, "SpaceWalk can't read all of what the button agrees to")) }
         }
         return out
     }
@@ -268,12 +272,12 @@ public enum LockedListGate {
         guard let pressed, !words(pressed.text).isEmpty else {
             return [GateFinding(.send, "\(combo.label) presses \(what), which can't be read")]
         }
-        return buttonFindings(label: pressed.text, recognised: nil, dialog: r.dialogText)
+        return buttonFindings(label: pressed.text, recognised: nil, dialog: r.dialogText, cut: r.dialogCut)
     }
 
     /// A click on a button. In apps that send or delete, a button with no readable label asks.
     private static func clickFindings(_ t: Element, _ r: GateRequest) -> [GateFinding] {
-        var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText)
+        var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText, cut: r.dialogCut)
         let bundle = r.app?.bundleId.lowercased() ?? ""
         let unlabelled = words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
         if unlabelled, t.role.lowercased() == "button", messagingApps.contains(bundle) || browserApps.contains(bundle) {

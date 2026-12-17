@@ -298,6 +298,7 @@ extension Observation {
         a.snapshotId = ""; b.snapshotId = ""
         a.takenAt = 0; b.takenAt = 0
         a.tookMs = 0; b.tookMs = 0
+        a.texts = []; b.texts = []
         return a == b
     }
 }

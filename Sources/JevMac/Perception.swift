@@ -109,11 +109,11 @@ public actor MacPerception: Perceiving, ElementResolving {
             return obs
         }
         let field = app.pid > 0 ? AX.focusedField(pid: app.pid) : nil
-        var elements: [Element] = [], offscreen: [Element] = [], withheld: [Element] = [], truncated = false
+        var elements: [Element] = [], offscreen: [Element] = [], withheld: [Element] = [], texts: [TextLine] = [], truncated = false
         var newRefs: [String: AXUIElement] = [:]
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             let r = window.map { AXWalker.walk(pid: app.pid, window: $0) } ?? AXWalker.Result()
-            elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; truncated = r.truncated; newRefs = r.refs
+            elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; texts = r.texts; truncated = r.truncated; newRefs = r.refs
             if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")", inFront: app.pid == front.pid) {
                 elements = merged.elements; withheld = merged.withheld; newRefs = merged.refs; lastTextMs = merged.ocrMs
             }
@@ -128,8 +128,9 @@ public actor MacPerception: Perceiving, ElementResolving {
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             for (i, e) in MenuBar.entries(pid: app.pid).enumerated() { menus.append(MenuItem(id: String(format: "m%02d", i + 1), path: e.title)) }
         }
-        let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: field,
+        var obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: field,
                               elements: elements, offscreen: offscreen, withheld: withheld, pageHost: host, menus: menus, truncated: truncated, tookMs: (Mono.now() - t0) * 1000)
+        obs.texts = texts
         log?.recordSnapshot(axCalls: AX.callCount)
         cached = obs
         refs = newRefs; refsSnapshot = obs.snapshotId; refsPid = app.pid

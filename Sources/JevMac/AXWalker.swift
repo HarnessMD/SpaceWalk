@@ -122,7 +122,7 @@ public enum AXWalker {
                 else if pressable, !text.isEmpty { offscreen.append(f) }
             }
             if node.role == kAXStaticTextRole, onScreen, !tooSmall, let frame = node.frame, let text = node.value ?? node.title, !text.isEmpty,
-               result.texts.count < Config.maxElements * 2 {
+               result.texts.count < Config.maxTexts {
                 result.texts.append(TextLine(text: clean(text), confidence: 1, frame: frame))
             }
             // Children: a container is never a candidate, but what is inside it is. Off-screen

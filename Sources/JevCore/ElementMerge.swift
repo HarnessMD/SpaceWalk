@@ -125,13 +125,16 @@ public struct ElementTracker: Sendable {
 
     /// Finds an element again in a newer list, by what it is and where, never by its id: without a tracker, ids
     /// are numbered anew on every look. Nil when it is gone, or when anything else could be it.
-    public static func find(_ target: Element, from old: [Element], in new: [Element]) -> Element? {
+    /// - Parameter texts: the plain text of both looks, to tell rows apart by.
+    public static func find(_ target: Element, from old: [Element], in new: [Element], texts: (old: [TextLine], new: [TextLine]) = ([], [])) -> Element? {
         let o = old.firstIndex { $0.id == target.id } ?? old.count
         let old = o < old.count ? old : old + [target]
-        // Nothing changed at all, so two of a kind are still told apart by their place.
-        if old.count == new.count, zip(old, new).allSatisfy({ sameKind($0, $1) && $0.frame == $1.frame }) { return new[o] }
+        // Nothing changed at all, so two of a kind are still told apart by their place. A list can show other rows in
+        // the same cells, and then only the text beside them differs.
+        if old.count == new.count, !repeated(o, in: old) || rowTexts(old[o], texts.old) == rowTexts(new[o], texts.new),
+           zip(old, new).allSatisfy({ sameKind($0, $1) && $0.frame == $1.frame }) { return new[o] }
         let matches = new.indices.filter { couldBe(old[o], new[$0]) }
-        guard matches.count == 1, let n = matches.first, old.indices.filter({ couldBe(old[$0], new[n]) }).count == 1, sameRow(o, in: old, n, in: new) else { return nil }
+        guard matches.count == 1, let n = matches.first, old.indices.filter({ couldBe(old[$0], new[n]) }).count == 1, sameRow(o, in: old, n, in: new, texts: texts) else { return nil }
         return new[n]
     }
 
@@ -147,18 +150,28 @@ public struct ElementTracker: Sendable {
 
     /// A list scrolled by exactly one row puts each "Delete" where the one before it was. So a label
     /// that is on screen more than once must also have the same things beside it.
-    private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element]) -> Bool {
+    private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element], texts: (old: [TextLine], new: [TextLine]) = ([], [])) -> Bool {
         guard repeated(a, in: old) || repeated(b, in: new) else { return true }
         func row(_ i: Int, _ list: [Element]) -> [String] { beside(i, in: list).map { "\(list[$0].role)|\(list[$0].text)" }.sorted() }
-        let was = row(a, old)
-        return !was.isEmpty && was == row(b, new)
+        let was = row(a, old), said = rowTexts(old[a], texts.old)
+        return !(was.isEmpty && said.isEmpty) && was == row(b, new) && said == rowTexts(new[b], texts.new)
+    }
+
+    /// The plain text on an element's row, its own included.
+    private static func rowTexts(_ e: Element, _ texts: [TextLine]) -> [String] {
+        texts.filter { onRow(of: e, $0.frame) }.map(\.text).sorted()
+    }
+
+    private static func onRow(of e: Element, _ frame: Frame) -> Bool {
+        abs(frame.center.y - e.frame.center.y) <= max(10, e.frame.height / 2)
     }
 
     /// Whether another row could look just like the element's own: its label is on screen more than once, and so
-    /// is everything beside it. Plain text is not in the list, so it cannot tell such rows apart.
-    static func couldBeAnotherRow(_ target: Element, in list: [Element]) -> Bool {
+    /// is everything beside it, plain text included.
+    static func couldBeAnotherRow(_ target: Element, in list: [Element], texts: [TextLine] = []) -> Bool {
         guard let i = list.firstIndex(where: { $0.id == target.id }) else { return true }
         return repeated(i, in: list) && beside(i, in: list).allSatisfy { repeated($0, in: list) }
+            && rowTexts(target, texts).allSatisfy { t in texts.filter { $0.text == t }.count > 1 }
     }
 
     private static func repeated(_ i: Int, in list: [Element]) -> Bool {
@@ -166,7 +179,6 @@ public struct ElementTracker: Sendable {
     }
 
     private static func beside(_ i: Int, in list: [Element]) -> [Int] {
-        let y = list[i].frame.center.y, reach = max(10, list[i].frame.height / 2)
-        return list.indices.filter { $0 != i && abs(list[$0].frame.center.y - y) <= reach }
+        list.indices.filter { $0 != i && onRow(of: list[i], list[$0].frame) }
     }
 }

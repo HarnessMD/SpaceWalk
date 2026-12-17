@@ -110,6 +110,9 @@ public struct Observation: Codable, Sendable, Equatable {
     /// Visible controls left out of `elements` because their label is on the deny list ("Send",
     /// "Delete"). Never offered to a decider; the gate uses them for its confirmation card.
     public var withheld: [Element]
+    /// The window's plain text as the app reports it, for the gate and for telling rows apart. Not among the coding
+    /// keys, so it is never sent or logged with the rest.
+    public var texts: [TextLine] = []
     /// The front tab's host name in a browser ("en.wikipedia.org"), never the path, query, or
     /// title (plan section 5 privacy rule, host added 2026-09-20 for goal mode).
     public var pageHost: String?
