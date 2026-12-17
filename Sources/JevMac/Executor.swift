@@ -136,8 +136,9 @@ public actor MacExecutor: Executing {
             if let changed = await waitFor(timeoutMs: 1500, change) { return outcome(c, t0, .acknowledged, how, .verified, .snapshotDiff, changed, "") }
         } else if let key = AX.menuShortcut(item) {
             // Through the HID tap, not posted to the pid: Chrome drops app-level accelerators
-            // posted to its process (as it drops posted scroll wheels). The app is frontmost, checked above.
-            Keys.press(key.keyCode, flags: key.flags, pid: nil)
+            // posted to its process (as it drops posted scroll wheels). The app is frontmost, checked above,
+            // but SpaceWalk's panel may have the keyboard: then only the app's process gets the keys.
+            Keys.press(key.keyCode, flags: key.flags, pid: Apps.keyboardIsOurs ? app.pid : nil)
             how = "'\(path)' via \(key.label)"
             if let changed = await waitFor(timeoutMs: 1500, change) { return outcome(c, t0, .acknowledged, how, .verified, .snapshotDiff, changed, "") }
         } else {
@@ -167,7 +168,7 @@ public actor MacExecutor: Executing {
 
     private func openApp(_ c: Candidate, _ t0: TimeInterval, bundleId: String, name: String) async -> ExecutionOutcome {
         let before = Apps.frontmost()
-        if !bundleId.isEmpty, before.bundleId == bundleId {
+        if !bundleId.isEmpty, before.bundleId == bundleId, !NSRunningApplication.current.isActive {
             return outcome(c, t0, .acknowledged, "already frontmost", .verified, .frontmostApp, before.name, "")
         }
         let (front, wasRunning) = await bringToFront(bundleId: bundleId, name: name)
@@ -345,7 +346,7 @@ public actor MacExecutor: Executing {
         // Return), so back and forward keep working; otherwise the URL opens in a new tab.
         let front = Apps.frontmost()
         var how = "opened"
-        if Browser.isBrowser(front.bundleId), let cur = Browser.currentURL(pid: front.pid), !cur.isEmpty, !cur.contains("newtab"), !cur.hasPrefix("chrome://") {
+        if !Apps.keyboardIsOurs, Browser.isBrowser(front.bundleId), let cur = Browser.currentURL(pid: front.pid), !cur.isEmpty, !cur.contains("newtab"), !cur.hasPrefix("chrome://") {
             Keys.press(Keys.lKey, flags: .maskCommand, pid: front.pid)
             try? await Task.sleep(for: .milliseconds(80))
             await Keys.type(url, pid: front.pid)

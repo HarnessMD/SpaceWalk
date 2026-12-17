@@ -133,6 +133,7 @@ struct LoggedDecider: Decider {
             log.log("typed_decision", more.merging([
                 "outcome": .string(outcome), "ms": .number((Mono.now() - began) * 1000),
                 "candidates": .number(Double(batch.candidates.count)), "elements": .number(Double(batch.observation.elements.count)),
+                "app": .string(batch.observation.app.bundleId), "offered": .object(Dictionary(batch.candidates.map { ($0.action.kind, 1.0) }, uniquingKeysWith: +).mapValues { .number($0) }),
             ]) { a, _ in a })
         }
         do {

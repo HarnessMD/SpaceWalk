@@ -244,21 +244,40 @@ public enum AX {
 /// `frontmostApplication` only updates when the main run loop pumps, so a command-line process
 /// (`say`) would keep reporting the app that was in front when it started. Falls back to
 /// NSWorkspace when Accessibility is not granted.
+///
+/// Never SpaceWalk itself. macOS names SpaceWalk as the focused app while the panel has the keyboard or a
+/// dialog of ours is open, and requests were then decided from our own panel's three controls. The app the
+/// person means is the one behind it.
 public enum Apps {
     nonisolated(unsafe) private static let systemWide = AXUIElementCreateSystemWide()
 
     public static func frontmost() -> AppIdentity {
+        let app = [focused(), NSWorkspace.shared.frontmostApplication].compactMap { $0 }.first { $0.processIdentifier != getpid() } ?? behindUs()
+        return app.map { AppIdentity(name: $0.localizedName ?? "?", bundleId: $0.bundleIdentifier ?? "", pid: $0.processIdentifier) }
+            ?? AppIdentity(name: "?", bundleId: "", pid: 0)
+    }
+
+    /// Whether key presses that name no process would land in SpaceWalk's own window.
+    static var keyboardIsOurs: Bool { focused()?.processIdentifier == getpid() }
+
+    private static func focused() -> NSRunningApplication? {
         var v: CFTypeRef?
-        if AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &v) == .success, let v, CFGetTypeID(v) == AXUIElementGetTypeID() {
-            var pid: pid_t = 0
-            if AXUIElementGetPid(v as! AXUIElement, &pid) == .success, pid > 0, let a = NSRunningApplication(processIdentifier: pid) {
-                return AppIdentity(name: a.localizedName ?? "?", bundleId: a.bundleIdentifier ?? "", pid: pid)
-            }
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &v) == .success, let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(v as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+        return NSRunningApplication(processIdentifier: pid)
+    }
+
+    /// SpaceWalk is the active app: the app with the next window down, or Finder when no window is open.
+    /// Only owners and layers are read, never titles.
+    private static func behindUs() -> NSRunningApplication? {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in windows where w[kCGWindowLayer as String] as? Int == 0 {
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { continue }
+            return app
         }
-        if let a = NSWorkspace.shared.frontmostApplication {
-            return AppIdentity(name: a.localizedName ?? "?", bundleId: a.bundleIdentifier ?? "", pid: a.processIdentifier)
-        }
-        return AppIdentity(name: "?", bundleId: "", pid: 0)
+        return running(bundleId: "com.apple.finder")
     }
 
     static func running(bundleId: String) -> NSRunningApplication? {
