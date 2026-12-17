@@ -35,3 +35,7 @@ Model weights are never committed to this repository; they are downloaded with p
 
 - **Decision-2.0-Eos-0.8B (default local decider, 1.4 GB fp16):** [FluidInference/decision-2.0-eos-coreml](https://huggingface.co/FluidInference/decision-2.0-eos-coreml/tree/7bf832369ecdca988a2376e0212b65b0680163f0) at pinned revision `7bf832369ecdca988a2376e0212b65b0680163f0` (Core ML port of [vllm-sr/Decision-2.0-Eos-0.8B](https://huggingface.co/vllm-sr/Decision-2.0-Eos-0.8B), vLLM Semantic Router). Licence: Apache-2.0, declared in [README.md](https://huggingface.co/FluidInference/decision-2.0-eos-coreml/blob/7bf832369ecdca988a2376e0212b65b0680163f0/README.md).
 - **Decision-2.0-Kai-0.6B (optional compact profile, 1.1 GB fp16):** [FluidInference/decision-2.0-kai-coreml](https://huggingface.co/FluidInference/decision-2.0-kai-coreml/tree/73344136ce1d0b68be69ebc5ad2c014ff868ea66) at pinned revision `73344136ce1d0b68be69ebc5ad2c014ff868ea66` (Core ML port of [vllm-sr/Decision-2.0-Kai-0.6B](https://huggingface.co/vllm-sr/Decision-2.0-Kai-0.6B), vLLM Semantic Router). Licence: Apache-2.0, declared in [README.md](https://huggingface.co/FluidInference/decision-2.0-kai-coreml/blob/73344136ce1d0b68be69ebc5ad2c014ff868ea66/README.md).
+
+## Cuse and TipTour (MIT)
+
+The click ranking in StepCandidates adapts the rare-word scoring idea from [Cuse](https://github.com/muneebkhan08/Cuse/blob/main/Cuse/Jev/JevGrounding.swift), derived from TipTour. Copyright 2026 Muneeb Khan (Cuse), portions 2026 Milind Soni (TipTour) and 2025 Farza (Clicky). [MIT licence](LICENSES/Cuse-MIT.txt).
