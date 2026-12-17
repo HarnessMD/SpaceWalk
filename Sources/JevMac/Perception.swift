@@ -34,11 +34,13 @@ public struct AppLookup: Sendable {
 public actor MacPerception: Perceiving, ElementResolving {
     private var cached: Observation?
     private var refs: [String: AXUIElement] = [:]
-    private var refsSnapshot = ""
     private var refsPid: pid_t = 0
-    /// The references behind the last looks somebody asked for, for `isSame`. Background reads are left out: many
-    /// can come in while a confirmation card is open.
-    private var handedOut: [(snapshotId: String, refs: [String: AXUIElement])] = []
+    /// When the screen was last read, when somebody last asked for a look, and when one last checked for changes.
+    private var lookedAt = 0.0, askedAt = 0.0, checkedAt = 0.0
+    private var idleLooks: Task<Void, Never>?
+    /// The last looks somebody asked for, with their references, for `isSame` and `resolve`. Background reads are left
+    /// out: many can come in while a confirmation card is open.
+    private var handedOut: [(seen: Observation, refs: [String: AXUIElement], pid: pid_t)] = []
     private let log: RunLog?
     private let walk: Bool
     private var warming: Task<Void, Never>?
@@ -76,7 +78,8 @@ public actor MacPerception: Perceiving, ElementResolving {
         let seen = current()
         shownText = newText
         wantText()
-        if handedOut.last?.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen.snapshotId, refs)] }
+        askedAt = Mono.now()
+        if handedOut.last?.seen.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen, refs, refsPid)] }
         return seen
     }
 
@@ -86,7 +89,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     }
 
     public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool {
-        func ref(_ id: String, _ snapshotId: String) -> AXUIElement? { handedOut.last { $0.snapshotId == snapshotId }?.refs[id] }
+        func ref(_ id: String, _ snapshotId: String) -> AXUIElement? { handedOut.last { $0.seen.snapshotId == snapshotId }?.refs[id] }
         let a = ref(id, snapshotId), b = ref(other, otherSnapshotId)
         let same = a.flatMap { a in b.map { CFEqual(a, $0) } }
         // An app that hands out a new reference on every look would have its steps refused, so count them.
@@ -96,12 +99,13 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     private func snapshot() -> Observation {
         let t0 = Mono.now()
+        lookedAt = t0
         AX.callCount = 0
         let front = apps.frontmost()
         // A pid can be used again by another app, so the bundle must match too.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true {
             let obs = Observation.unavailable(pinned)
-            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
+            cached = obs; refs = [:]; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let app = pinned ?? front
@@ -111,7 +115,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         if isBlackedOut(app, window: window, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
-            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
+            cached = obs; refs = [:]; refsPid = app.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let field = app.pid > 0 ? AX.focusedField(pid: app.pid) : nil
@@ -139,7 +143,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         obs.texts = texts
         log?.recordSnapshot(axCalls: AX.callCount)
         cached = obs
-        refs = newRefs; refsSnapshot = obs.snapshotId; refsPid = app.pid
+        refs = newRefs; refsPid = app.pid
         return obs
     }
 
@@ -160,6 +164,14 @@ public actor MacPerception: Perceiving, ElementResolving {
     public func readText(_ on: Bool) async {
         guard screen?.background == true, on != inRequest else { return }
         inRequest = on
+        idleLooks?.cancel()
+        idleLooks = !on ? nil : Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(Self.idleLookS))
+                guard !Task.isCancelled, let self else { return }
+                await self.idleLook()
+            }
+        }
         if !on { screen?.capture.ring.removeAll(); screen?.forget(); cached = nil }
     }
 
@@ -246,6 +258,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         // Whoever asks is waiting for the screen to go quiet and will look then. A background refresh now would
         // hold this one up, and on a heavy page be out of date before it is read.
         warming?.cancel()
+        checkedAt = Mono.now()
         let t0 = Mono.now(), app = pinned ?? apps.frontmost()
         // A pid can be used again by another app, as in `snapshot`.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true { return nil }
@@ -283,16 +296,41 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     private func refresh() { _ = current() }
 
+    static let idleLookS = 5.0
+
+    /// Not every app reports its changes, so a request looks again when nothing else has for a while.
+    private func idleLook() { if Mono.now() - lookedAt >= Self.idleLookS * 0.9 { lookAgain(events: 0) } }
+
+    /// After small changes (`PerceptionWatcher`): the last look is out of date. The screen is read only while a request
+    /// runs, and not while a step is about to run or the loop waits for the screen to go quiet: a read would hold
+    /// them up, and both look for themselves.
+    /// - Returns: how long the read took, in ms.
+    @discardableResult
+    func lookAgain(events: Int) -> Double {
+        cached = nil
+        let now = Mono.now()
+        guard inRequest, now - askedAt > 1, now - checkedAt > 0.3 else { return 0 }
+        refresh()
+        let took = (Mono.now() - now) * 1000
+        log?.log("look_again", ["events": .number(Double(events)), "took_ms": .number(took)])
+        return took
+    }
+
+    /// Only in a look that was handed out: a background read in between has its own ids and must not stop a step.
     public func resolve(elementId: String, snapshotId: String) async -> ElementRef? {
-        guard snapshotId == refsSnapshot, let ref = refs[elementId],
-              let e = (cached?.elements ?? []).first(where: { $0.id == elementId }) ?? (cached?.offscreen ?? []).first(where: { $0.id == elementId })
+        guard let look = handedOut.last(where: { $0.seen.snapshotId == snapshotId }), let ref = look.refs[elementId],
+              let e = (look.seen.elements + look.seen.offscreen).first(where: { $0.id == elementId })
         else { return nil }
-        return ElementRef(element: e, ref: ref, pid: refsPid)
+        return ElementRef(element: e, ref: ref, pid: look.pid)
     }
 }
 
 /// Keeps perception warm: app activation and AX focus/window notifications on the frontmost app
 /// trigger a background refresh. Main-thread only (AXObserver needs the main run loop).
+///
+/// Titles, values, layout, menus and scrolling change far more often, 20 times a second on a busy test page. They are
+/// joined: one refresh at most every second, and never more than a tenth of the time spent reading. It hears that
+/// something changed, never what. Web pages report no change of plain text, so a look still goes out of date by itself.
 ///
 /// One per app run. Two, each refreshing its own perception, read a heavy page twice at the same time and
 /// made both reads slower.
@@ -303,6 +341,11 @@ public final class PerceptionWatcher {
     private var observer: AXObserver?
     private var observedPid: pid_t = 0
     private var tokens: [NSObjectProtocol] = []
+    private var scrolls: Any?
+    private var changes = 0
+    private var joining: Task<Void, Never>?
+    static let smallChanges: Set<String> = [kAXTitleChangedNotification, kAXValueChangedNotification, kAXLayoutChangedNotification,
+                                            kAXRowCountChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification]
 
     /// - Parameters:
     ///   - perception: refreshed after each change.
@@ -314,7 +357,28 @@ public final class PerceptionWatcher {
         await perception.warm()
     }
 
+    /// Runs for every notification, so it only counts.
+    private func smallChange() {
+        changes += 1
+        guard joining == nil else { return }
+        joining = Task { [weak self] in
+            while let self, self.changes > 0, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))   // let the burst go on
+                let events = self.changes
+                self.changes = 0
+                for other in self.others { await other.invalidate() }
+                let took = await self.perception.lookAgain(events: events)
+                try? await Task.sleep(for: .milliseconds(Int(max(850, took * 9))))
+            }
+            self?.joining = nil
+        }
+    }
+
     public func start() {
+        // No notification says that a page scrolled. This needs no permission and only counts too.
+        scrolls = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
+            MainActor.assumeIsolated { self?.smallChange() }
+        }
         let nc = NSWorkspace.shared.notificationCenter
         tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
@@ -326,6 +390,9 @@ public final class PerceptionWatcher {
     public func stop() {
         tokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         tokens = []
+        if let scrolls { NSEvent.removeMonitor(scrolls) }
+        scrolls = nil
+        joining?.cancel()
         detach()
     }
 
@@ -338,15 +405,17 @@ public final class PerceptionWatcher {
         guard pid != observedPid, pid > 0, AXIsProcessTrusted() else { return }
         detach()
         var obs: AXObserver?
-        let cb: AXObserverCallback = { _, _, _, refcon in
+        let cb: AXObserverCallback = { _, _, name, refcon in
             guard let refcon else { return }
-            let me = Unmanaged<PerceptionWatcher>.fromOpaque(refcon).takeUnretainedValue()
-            Task { await me.changed() }
+            let me = Unmanaged<PerceptionWatcher>.fromOpaque(refcon).takeUnretainedValue(), name = name as String
+            MainActor.assumeIsolated {
+                if PerceptionWatcher.smallChanges.contains(name) { me.smallChange() } else { Task { await me.changed() } }
+            }
         }
         guard AXObserverCreate(pid, cb, &obs) == .success, let o = obs else { return }
         let app = AX.app(pid)
         let me = Unmanaged.passUnretained(self).toOpaque()
-        for n in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXWindowCreatedNotification] {
+        for n in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXWindowCreatedNotification] + Self.smallChanges {
             AXObserverAddNotification(o, app, n as CFString, me)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
