@@ -248,6 +248,30 @@ public actor MacPerception: Perceiving, ElementResolving {
         if let reading { keep(reading) }
     }
 
+    public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint {
+        func holds(_ f: Frame) -> Bool { point.x >= f.x && point.x <= f.x + f.width && point.y >= f.y && point.y <= f.y + f.height }
+        guard walk, let window = AX.focusedWindow(AX.app(app.pid)) else { return .unreadable }
+        // SpaceWalk's own windows are seen by the second check. The Dock keeps a clear one over the whole screen.
+        let top = ScreenCapture.windowsOnScreen().first { w in
+            w.pid != ProcessInfo.processInfo.processIdentifier && w.bundleId != "com.apple.dock" && w.frame.map(holds) == true
+        }
+        guard apps.frontmost().isSame(as: app), top?.pid == app.pid else { return .otherWindow }
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &found) == .success else { return .unreadable }
+        var node = found, names: [String] = []
+        for _ in 0..<32 {
+            guard let n = node, let role = AX.string(n, kAXRoleAttribute) else { return .unreadable }
+            // The focused window can be a sheet, so it is compared before the role.
+            if CFEqual(n, window) { return .nothingToPress(label: names.joined(separator: " ")) }
+            if role == kAXWindowRole { return .otherWindow }
+            if AXWalker.alwaysPressable.contains(role) || AXWalker.textRoles.contains(role) || role == kAXRowRole || role == kAXCellRole { return .control }
+            names += [AX.string(n, kAXTitleAttribute), AX.string(n, kAXDescriptionAttribute), role == kAXStaticTextRole ? AX.string(n, kAXValueAttribute) : nil]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+            node = AXHitTester.parent(n)
+        }
+        return .unreadable
+    }
+
     public func frontPid() async -> Int32 { apps.frontmost().pid }
 
     static let fingerprintNodes = 250, fingerprintMs = 60.0

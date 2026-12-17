@@ -51,6 +51,7 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
     public func readText(_ on: Bool) async { await base.readText(on) }
     public func screenText() async -> ScreenText { await base.screenText() }
     public func rereadText() async { await base.rereadText() }
+    public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint { await base.under(point, in: app) }
 
     /// The app the runner last observed: keys and text go to its process.
     public var targetPid: pid_t? { lock.withLock { pid } }

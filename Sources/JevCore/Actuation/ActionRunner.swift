@@ -404,12 +404,15 @@ public actor ActionRunner {
             guard let t = target else { return .refused(gone) }
             // Asked every time, so the log shows how often an app fails it.
             let same = await perception.isSame(d.id, in: step.decidedOn?.snapshotId ?? "", as: t.id, in: observation.snapshotId)
-            if !same, ElementTracker.couldBeAnotherRow(d, in: step.decidedOn?.elements ?? [], texts: step.decidedOn?.texts ?? [])
+            if t.isRecognisedText {
+                // No reference tells this text from another like it, so it must be the only one, in both looks.
+                guard let before = step.decidedOn, Self.isOnlyOne(d, in: before), Self.isOnlyOne(t, in: observation) else { return .refused(gone) }
+            } else if !same, ElementTracker.couldBeAnotherRow(d, in: step.decidedOn?.elements ?? [], texts: step.decidedOn?.texts ?? [])
                 || ElementTracker.couldBeAnotherRow(t, in: observation.elements, texts: observation.texts) { return .refused(gone) }
         }
 
         // 1. The safety decision, on the fresh screen.
-        let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation))
+        let verdict = await judge(step, target: target, on: observation)
         note(.gate(action: label, verdict: verdict))
         var fresh = observation
         switch verdict {
@@ -438,7 +441,7 @@ public actor ActionRunner {
             if step.action.elementId != nil {
                 // The Yes was for that very thing, not for another one like it.
                 guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements, texts: (observation.texts, fresh.texts)),
-                      await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId) else {
+                      await isStill(t, in: observation, again, in: fresh) else {
                     return epoch == started ? .refused(Self.screenChanged(plain))
                                             : .cancelled(cutBefore)
                 }
@@ -447,7 +450,7 @@ public actor ActionRunner {
             // The Yes answered one request. Judge again on the fresh screen: anything the
             // person did not see on the card (another app, a new reason) is not approved.
             let approved = Set(findings.map(\.category))
-            switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh)) {
+            switch await judge(step, target: fresh.element(id: step.action.elementId ?? ""), on: fresh) {
             case .deny(let why): return .refused(why)
             case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
                 return epoch == started ? .refused(Self.changedWhileAnswering)
@@ -491,6 +494,16 @@ public actor ActionRunner {
         }
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
+        // Nothing here can be pressed in the background, and SpaceWalk doesn't borrow the pointer. It has just read the
+        // spot again and checked it, so it marks it.
+        if let t = target2, t.isRecognisedText {
+            let at = ScreenPoint(t.frame)
+            lastPoint = at
+            cursor(AgentCursorState(.showing, at: at, label: plain))
+            showing = true
+            showingFrame = t.frame
+            return .refused(Self.onlyText(t.text))
+        }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
         // Keys, and text for the focused field, are not aimed at anything.
         let pace = step.action.elementId == nil ? Pace.atOnce : Self.pace(step.action, target: target2, verdict: verdict)
@@ -531,6 +544,34 @@ public actor ActionRunner {
         if case .outcome(let o) = result { return o }
         note(.failed(action: label, detail: "the pointer click was not sent"))
         return .failed(Self.couldNotFinish)
+    }
+
+    /// The safety decision. Text that was only recognised has no control to judge, so what is under it must be the
+    /// same app's window with nothing else to press, and the names found there are judged with it.
+    private func judge(_ step: Step, target: Element?, on o: Observation) async -> GateVerdict {
+        var request = Self.gateRequest(step, held: held, target: target, on: o)
+        if let t = target, t.isRecognisedText {
+            switch await perception.under(ScreenPoint(t.frame), in: o.app) {
+            case .nothingToPress(let label): request.recognisedText = label
+            case .control: return .deny(Self.wrongPoint("the click would land on something else"))
+            case .otherWindow: return .deny(Self.covered(t, app: o.app.name))
+            case .unreadable: return .deny(Self.wrongPoint("I can't tell what's under that spot"))
+            }
+        }
+        return LockedListGate.judge(request)
+    }
+
+    /// Whether the thing found after a Yes is the very one the Yes was for.
+    private func isStill(_ t: Element, in observation: Observation, _ again: Element, in fresh: Observation) async -> Bool {
+        if again.isRecognisedText { return Self.isOnlyOne(again, in: fresh) }
+        return await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId)
+    }
+
+    /// Whether no control or other text on the screen says the same.
+    static func isOnlyOne(_ e: Element, in o: Observation) -> Bool {
+        let words = LockedListGate.words(e.text)
+        return !words.isEmpty && !(o.elements + o.offscreen + o.withheld).contains { $0.id != e.id && LockedListGate.words($0.text) == words }
+            && !o.texts.contains { LockedListGate.words($0.text) == words }
     }
 
     /// Everything the gate needs, from one observation. The default button, the focused control
@@ -723,6 +764,9 @@ public actor ActionRunner {
     /// The Guide fallback from design 02 C, shown when a click needs the real pointer and Drive is
     /// off. The cursor is left showing the target (Pam's wording).
     public static let needsDrive = "I can't click that without using your pointer. It's marked on screen: click it yourself, or turn on Drive mode in Settings > Safety."
+
+    /// Text the app reports no control for: marked, not clicked.
+    static func onlyText(_ text: String) -> String { "The app gives me nothing to press at “\(text)”. It's marked on screen: click it yourself." }
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 

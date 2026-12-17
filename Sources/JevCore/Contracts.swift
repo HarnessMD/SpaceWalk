@@ -61,6 +61,9 @@ public struct Element: Codable, Sendable, Equatable {
         self.editable = editable; self.secure = secure; self.frame = frame; self.container = container
     }
 
+    /// Text only seen in a picture of the screen: the app reports nothing there that could be pressed.
+    public var isRecognisedText: Bool { role == "text" && fromPixels == true }
+
     /// The label a window's close button gets (it carries no title of its own).
     public static let closeWindowLabel = "close window"
 }
