@@ -164,12 +164,22 @@ private struct ModelPage: View {
             option(false, "On this Mac", "Slower", "Free, no key. Downloads about 1.4 GB once.")
             if hosted {
                 HStack {
-                    SecureField("Paste your Jev key", text: Binding(get: { key }, set: {
+                    SecureField("", text: Binding(get: { key }, set: {
                         key = $0
                         valid = false
                         validationID = UUID()
                         error = nil
                     }))
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .overlay(alignment: .leading) {
+                        if key.isEmpty {
+                            Text("Paste your Jev key").foregroundStyle(.secondary)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 8).frame(height: 28)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                     .privacySensitive().accessibilityLabel("Jev key")
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
