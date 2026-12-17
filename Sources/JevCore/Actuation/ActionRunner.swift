@@ -151,6 +151,9 @@ public actor ActionRunner {
         public var travelMsPerScreenWidth = 600
         /// The cursor rests on the target ring at least this long before the action.
         public var restMs = 250
+        /// The most an ordinary step waits, travel included. A harmless one does not wait, and one that needed a
+        /// Yes keeps the whole travel and rest. The user's choice (SWL-43): the wait is also their moment to press Esc.
+        public var ordinaryMs = 150
         /// The borrowing notice comes at least this long before a real-pointer event.
         public var borrowNoticeMs = 1000
         /// The confirmation deadline. The runner owns it: no answer by then is `timedOut`.
@@ -162,6 +165,16 @@ public actor ActionRunner {
             guard let a, screenWidth > 0 else { return 0 }
             let d = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).squareRoot()
             return Int((Double(travelMsPerScreenWidth) * min(d / screenWidth, 2)).rounded())
+        }
+
+        /// How long the cursor travels, and how long the action waits for it.
+        func wait(_ pace: Pace, from a: ScreenPoint?, to b: ScreenPoint?) -> (travel: Int, total: Int) {
+            let travel = b.map { travelMs(from: a, to: $0) } ?? 0
+            switch pace {
+            case .atOnce: return (0, 0)
+            case .ordinary: return (min(travel, ordinaryMs), min(travel + restMs, ordinaryMs))
+            case .full: return (travel, travel + restMs)
+            }
         }
     }
 
@@ -328,6 +341,20 @@ public actor ActionRunner {
         return results
     }
 
+    /// How long an action aimed at an element waits for the agent cursor.
+    enum Pace { case atOnce, ordinary, full }
+
+    /// Harmless means it only scrolls, or puts the cursor in a text field, and the gate had nothing to ask.
+    static func pace(_ action: AgentAction, target: Element?, verdict: GateVerdict) -> Pace {
+        guard verdict == .allow else { return .full }
+        switch action {
+        case .scroll: return .atOnce
+        case .click(_, .left) where target?.editable == true: return .atOnce
+        case .delegate(let c): if case .scroll = c.action { return .atOnce } else { return .ordinary }
+        default: return .ordinary
+        }
+    }
+
     private func perform(_ step: Step) async -> Outcome {
         var step = step
         let started = epoch
@@ -436,13 +463,13 @@ public actor ActionRunner {
                 note(.failed(action: label, detail: "no executor"))
                 return .refused(Self.internalFault)
             }
-            // A delegated step aimed at an element (a scroll there) waits for the cursor too.
+            // A delegated step aimed at an element waits for the cursor too, unless it only scrolls.
             if let t = c.targetElementId.flatMap({ fresh.element(id: $0) }) {
                 let to = ScreenPoint(t.frame)
-                let travel = timing.travelMs(from: lastPoint, to: to)
+                let wait = timing.wait(Self.pace(step.action, target: t, verdict: verdict), from: lastPoint, to: to)
                 lastPoint = to
-                cursor(AgentCursorState(.acting, at: to, travelMs: travel, label: plain))
-                await sleep(travel + timing.restMs)
+                cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
+                if wait.total > 0 { await sleep(wait.total) }
                 guard epoch == started else { return .cancelled(cutBefore) }
             }
             ownActivationUntil = .infinity
@@ -456,11 +483,11 @@ public actor ActionRunner {
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
-        // Anything aimed at an element waits for the agent cursor to get there first.
-        let aimed = step.action.elementId != nil
+        // Keys, and text for the focused field, are not aimed at anything.
+        let pace = step.action.elementId == nil ? Pace.atOnce : Self.pace(step.action, target: target2, verdict: verdict)
         // First in the background: the user's pointer is never touched.
         if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
-            switch await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, waitForCursor: aimed, typing: typing) {
+            switch await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: pace, typing: typing) {
             case .outcome(let o): return o
             case .needsPointer: break
             }
@@ -484,7 +511,7 @@ public actor ActionRunner {
             showingFrame = target2?.frame
             return .refused(Self.needsDrive)
         }
-        let result = await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, waitForCursor: true, typing: typing)
+        let result = await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: .full, typing: typing)
         // The banner ends only if it was shown: a step refused before the borrowing notice
         // (a covered target) sends no borrow events at all.
         if pointerBorrowed {
@@ -741,7 +768,7 @@ public actor ActionRunner {
     }
 
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, target: Element?, app: String, started: Int, waitForCursor: Bool, typing: Bool) async -> ActResult {
+    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, target: Element?, app: String, started: Int, pace: Pace, typing: Bool) async -> ActResult {
         // The target app behind another window: no cursor over the front app, only a label
         // that names the app (Kevin, Pam), and nothing posted.
         func coveredRefusal() -> ActResult {
@@ -773,10 +800,10 @@ public actor ActionRunner {
             catch { hidden = true; scope(.unknown) }
         }
         // The cursor travels and rests on the target before the action. A step that does not
-        // wait (keys, typing into the focused field) shows the ring at the target at once.
+        // wait (keys, typing into the focused field, a harmless step) shows the ring at the target at once.
         let to: ScreenPoint? = hidden ? nil : (plan.point ?? lastPoint)
-        let travel = waitForCursor ? (to.map { timing.travelMs(from: lastPoint, to: $0) } ?? 0) : 0
-        var waitMs = waitForCursor ? travel + timing.restMs : 0
+        let wait = timing.wait(pace, from: lastPoint, to: to)
+        var waitMs = wait.total
         if plan.movesPointer {
             waitMs = max(waitMs, timing.borrowNoticeMs)
             let borrow = PointerBorrow(app: app, why: plain ?? "use your pointer", expectedMs: waitMs + 100 * plan.groups.count)
@@ -786,7 +813,7 @@ public actor ActionRunner {
         }
         if let to { lastPoint = to }
         cursor(hidden ? AgentCursorState(.acting, at: nil, label: Self.coveredLabel(plain, app: app))
-                      : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: travel, label: plain))
+                      : AgentCursorState(typing && !plan.movesPointer ? .typing : .acting, at: to, travelMs: wait.travel, label: plain))
         if waitMs > 0 {
             await sleep(waitMs)
             // Moving the mouse while the pointer is borrowed ends the borrowing, like any takeover.

@@ -1086,14 +1086,14 @@ struct ActionRunnerTests {
         #expect(await ex.runner.queue.isEmpty)
     }
 
-    @Test func delegatedStepsAtAnElementWaitForTheCursor() async {
+    @Test func aDelegatedScrollDoesNotWaitForTheCursor() async {
         let waits = Waits()
         let events = EventLog()
         let r = Self.runner(RecordingEventSink(), events: events, inner: FakeInner(), sleep: { await waits.add($0) })
         let c = Candidate(id: "c4", snapshotId: "s1", action: .scroll(direction: .down, amount: .page), targetElementId: "e02", expectedPostcondition: "")
         await r.enqueue([.init(.delegate(c))])
         _ = await r.run()
-        #expect(await waits.ms == [250])
+        #expect(await waits.ms.isEmpty)
         #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, label: "Scroll down in Bold")))
     }
 
@@ -1152,16 +1152,14 @@ struct ActionRunnerTests {
         #expect(b?.app == "Notes" && b?.why == "Click Bold" && (b?.expectedMs ?? 0) >= 1000)
     }
 
-    @Test func theCursorTravelsAndRestsBeforeActing() async {
+    @Test func aScrollDoesNotWaitForTheCursor() async {
         let waits = Waits()
         let events = EventLog()
         let r = Self.runner(RecordingEventSink(), events: events, sleep: { await waits.add($0) })
-        // e01 sits at x 0..80, e02 at x 100..180: 100 pt apart on a 1440 pt screen.
         await r.enqueue([.init(.scroll(lines: 1, elementId: "e01")), .init(.scroll(lines: 1, elementId: "e02"))])
         _ = await r.run()
-        let travel = Int((600.0 * 100 / 1440).rounded())
-        #expect(await waits.ms == [250, travel + 250])
-        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, travelMs: travel, label: "Scroll down in Bold")))
+        #expect(await waits.ms.isEmpty)
+        #expect(events.cursor.contains(AgentCursorState(.acting, at: Self.bold, label: "Scroll down in Bold")))
     }
 
     @Test func keysDoNotWaitAndShowTheRingAtOnce() async {
@@ -1202,12 +1200,12 @@ struct ActionRunnerTests {
         #expect(events.cursor.contains(AgentCursorState(.clicked, at: Self.bold)))
     }
 
-    @Test func backgroundClicksWaitForTheCursorToo() async {
+    @Test func anOrdinaryClickWaitsForTheCursorBriefly() async {
         let waits = Waits()
         let r = Self.runner(RecordingEventSink(), pointer: false, sleep: { await waits.add($0) })
         await r.enqueue([.init(.click(elementId: "e01")), .init(.click(elementId: "e02"))])
         _ = await r.run()
-        #expect(await waits.ms == [250, Int((600.0 * 100 / 1440).rounded()) + 250])
+        #expect(await waits.ms == [150, 150])
     }
 
     @Test func travelScalesWithDistance() {
