@@ -115,6 +115,9 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
             $0.analyzer = analyzer; $0.inputCont = cont; $0.analyzerFormat = format
         }
 
+        // Loads the model now, before the microphone opens. Left to the first sound it took up to 7.7 s on a busy Mac,
+        // and the first words were lost: a hold waits 350 ms for its last words, and `stop` gives up after 5 s.
+        try await analyzer.prepareToAnalyze(in: format)
         try await analyzer.start(inputSequence: stream)
         eventCont.yield(.status("analyzer started"))
         let task = resultsTask(self)
