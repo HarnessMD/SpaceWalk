@@ -164,7 +164,7 @@ public struct HostedCostSnapshot: Codable, Sendable, Equatable {
 
 /// Enforces a daily USD spend cap on hosted decider calls, resetting each UTC calendar day.
 public actor HostedCostTracker {
-    public static let defaultDailyCapCents = 50 // US $0.50 / day
+    public static let defaultDailyCapCents = 500 // US $5 / day
 
     private let now: @Sendable () -> Date
     private var dailyCapCents: Int
