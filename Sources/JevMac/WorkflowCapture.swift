@@ -79,18 +79,28 @@ public final class WorkflowCapture {
     private static let mailAndChat: Set<String> = [
         "gmail.com", "outlook.com", "outlook.live.com", "fastmail.com", "hey.com", "tuta.com", "whatsapp.com", "slack.com", "messenger.com", "voice.google.com",
         "discord.com", "telegram.org", "t.me", "signal.org", "zoom.us", "facebook.com", "instagram.com", "linkedin.com", "x.com", "twitter.com",
+        "snapchat.com", "web.wechat.com", "wx.qq.com", "app.element.io", "frontapp.com",
     ]
-    /// As part of a host (mail.google.com, teams.microsoft.com) or of a path (icloud.com/mail).
+    /// As part of a host (mail.google.com, teams.microsoft.com), of a path (icloud.com/mail) or after the # (example.com/#inbox).
     private static let mailAndChatWords: Set<String> = [
         "mail", "webmail", "email", "outlook", "owa", "inbox", "chat", "teams", "message", "messages", "messaging", "messenger", "dm", "direct",
     ]
+
+    /// Chrome signs its ordinary windows "… - Google Chrome", with " - Profile" after it when there are several.
+    /// Guest and Isolated windows add "(Guest)" or "(Isolated)" instead, so anything else after it counts as private.
+    static func chromeSigned(_ title: String) -> Bool {
+        guard let sign = title.range(of: "Google Chrome", options: .backwards) else { return false }
+        let rest = title[sign.upperBound...]
+        return rest.isEmpty || rest.hasPrefix(" - ")
+    }
 
     /// A web page that may be recorded: its address can be read, and it is not mail or chat.
     static func isOrdinary(page address: String) -> Bool {
         guard let url = URL(string: address), let host = url.host()?.lowercased(), !host.isEmpty else { return false }
         if url.scheme == "chrome" { return ["newtab", "new-tab-page"].contains(host) }
         guard ["http", "https"].contains(url.scheme), !mailAndChat.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return false }
-        return mailAndChatWords.isDisjoint(with: host.components(separatedBy: ".") + url.pathComponents.map { $0.lowercased() })
+        let fragment = (url.fragment ?? "").lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+        return mailAndChatWords.isDisjoint(with: host.components(separatedBy: ".") + url.pathComponents.map { $0.lowercased() } + fragment)
     }
 
     /// Where a browser window shows web pages, or nil when one of them may not be recorded. There can be several: a
@@ -220,8 +230,7 @@ public final class WorkflowCapture {
         if Self.isBrowser(id) {
             let listed = ScreenCapture.titles(pid: app.pid, at: AX.frame(window))
             guard !Blackout().covers(app: app, title: title, listed: listed, english: Browser.isEnglish(id, pid: app.pid)),
-                  // Chrome signs its windows. One that isn't signed is not shown to be ordinary.
-                  id.lowercased() != "com.google.chrome" || title.contains("Google Chrome") else { return nil }
+                  id.lowercased() != "com.google.chrome" || Self.chromeSigned(title) else { return nil }
         }
         let focus = AX.focusedElement(pid: running.processIdentifier)
         if let focus, Self.secure(focus) { return nil }
