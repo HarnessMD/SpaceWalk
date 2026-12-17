@@ -312,6 +312,37 @@ public enum Apps {
     }
 }
 
+/// Accessibility notifications from one app at a time. Stop it before letting go of it.
+@MainActor
+final class AppObserver {
+    private var observer: AXObserver?
+    private var pid: pid_t = 0
+    private let names: [String], heard: (String) -> Void
+    init(_ names: [String], heard: @escaping (String) -> Void) { self.names = names; self.heard = heard }
+
+    /// Listens to this app instead of the last one.
+    func attach(pid new: pid_t) {
+        guard new != pid, new > 0, AXIsProcessTrusted() else { return }
+        detach()
+        var obs: AXObserver?
+        let cb: AXObserverCallback = { _, _, name, refcon in
+            guard let refcon else { return }
+            let me = Unmanaged<AppObserver>.fromOpaque(refcon).takeUnretainedValue(), name = name as String
+            MainActor.assumeIsolated { me.heard(name) }
+        }
+        guard AXObserverCreate(new, cb, &obs) == .success, let o = obs else { return }
+        let app = AX.app(new), me = Unmanaged.passUnretained(self).toOpaque()
+        for n in names { AXObserverAddNotification(o, app, n as CFString, me) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+        observer = o; pid = new
+    }
+
+    func detach() {
+        if let o = observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
+        observer = nil; pid = 0
+    }
+}
+
 /// Browser helpers: the front tab's URL through the address bar or the web area's AXURL.
 public enum Browser {
     static let bundleIds = Config.browserBundleIds

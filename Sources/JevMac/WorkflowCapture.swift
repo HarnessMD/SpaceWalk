@@ -163,6 +163,12 @@ public final class WorkflowCapture {
         let input: DecisionBatch
         let completed: TimeInterval
         let value: String?
+        /// When the app, or the person's own input, was first heard to change something after this look began.
+        var changed: TimeInterval?
+        /// Whether the screen was still like this at that time, as far as we can tell.
+        func stands(at time: TimeInterval) -> Bool {
+            time - completed < 1 || (time - completed < 6 && (changed ?? .infinity) >= time)
+        }
     }
     private let perception = MacPerception()
     private let selected: [NSRunningApplication]
@@ -170,11 +176,18 @@ public final class WorkflowCapture {
     private let update: ([WorkflowStep]) -> Void
     private var steps: [WorkflowStep] = []
     private var monitor: Any?
-    private var task: Task<Void, Never>?
+    private var looking: Task<Void, Never>?, idle: Task<Void, Never>?, pause: Task<Void, Never>?
+    private var activation: NSObjectProtocol?
+    private lazy var app = AppObserver(PerceptionWatcher.bigChanges + PerceptionWatcher.smallChanges) { [weak self] _ in self?.changed() }
+    private var lookWanted = false
+    /// The first change heard since the look that is under way began.
+    private var changedMeanwhile: TimeInterval?
+    private var switchedAt: TimeInterval = 0
     private var last: Look?
     private var edit: Look? { didSet { if edit == nil { typed.close() } } }
     private var editLength = 0
-    private var editedAt = Date.distantPast
+    /// Nothing was typed for a second: the next look ends the edit.
+    private var typingPaused = false
     private var scrolling = Date.distantPast
     private var originalLabels = Set<String>()
     private var typed = TypedText()
@@ -200,20 +213,78 @@ public final class WorkflowCapture {
             MainActor.assumeIsolated { self?.receive(event) }
         }
         guard monitor != nil else { return false }
-        task = Task {
+        activation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.activated() }
+        }
+        // For an app that says nothing when it changes.
+        idle = Task { [weak self] in
             while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                self?.look()
             }
         }
+        activated()
         return true
+    }
+
+    /// Only the apps that were picked are listened to.
+    private func activated() {
+        switchedAt = ProcessInfo.processInfo.systemUptime
+        if let front = NSWorkspace.shared.frontmostApplication, selected.contains(front), Self.allowed(front) {
+            app.attach(pid: front.processIdentifier)
+        } else { app.detach() }
+        changed()
+    }
+
+    /// Runs for every notification, so it only notes the time.
+    private func changed() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if last != nil, last?.changed == nil { last?.changed = now }
+        if changedMeanwhile == nil { changedMeanwhile = now }
+        look()
+    }
+
+    /// One look for all that asked since the last one, with a rest as long as the look took.
+    private func look() {
+        lookWanted = true
+        guard monitor != nil, looking == nil else { return }
+        looking = Task { [weak self] in
+            while let self, self.lookWanted, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))   // let the burst go on
+                guard !Task.isCancelled else { return }
+                self.lookWanted = false
+                self.changedMeanwhile = nil
+                let start = ProcessInfo.processInfo.systemUptime
+                await self.refresh()
+                let took = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                try? await Task.sleep(for: .milliseconds(Int(max(100, took))))
+            }
+            guard !Task.isCancelled else { return }
+            self?.looking = nil
+        }
+    }
+
+    /// Something was typed: a second without more ends the edit.
+    private func keepTyping() {
+        typingPaused = false
+        pause?.cancel()
+        pause = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.typingPaused = true
+            self.look()
+        }
     }
 
     public func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        task?.cancel()
-        task = nil
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        activation = nil
+        app.detach()
+        for t in [looking, idle, pause] { t?.cancel() }
+        looking = nil; idle = nil; pause = nil
         last = nil
         edit = nil
     }
@@ -276,6 +347,7 @@ public final class WorkflowCapture {
             return
         }
         typing = true
+        keepTyping()
         guard let focus = current?.focus else { missedText = true; return }
         if let pending, !CFEqual(pending, focus) { settle() }
         pending = focus
@@ -340,7 +412,7 @@ public final class WorkflowCapture {
         let raw = await perception.observe(app: before.app)
         guard !Task.isCancelled, let now = context() else { forget(); return }
         // The title changed under a look because of what is being typed: look again, and keep the text from before.
-        if pending != nil, !before.matches(now), before.sameField(now) { return }
+        if pending != nil, !before.matches(now), before.sameField(now) { lookWanted = true; return }
         guard before.matches(now), !raw.unavailable, raw.focusedField?.secure != true, !raw.elements.isEmpty else {
             forget(); return
         }
@@ -349,7 +421,7 @@ public final class WorkflowCapture {
         if let pending, now.focus.map({ CFEqual(pending, $0) }) != true { settle() }
         let value = raw.focusedField == nil ? nil : now.focus.flatMap { AX.string($0, kAXValueAttribute) }
         guard !IsSecureEventInputEnabled(), monitor != nil else { forget(); return }
-        if let old = last, old.context.app.pid != now.app.pid, ProcessInfo.processInfo.systemUptime - old.completed < 1 {
+        if let old = last, old.context.app.pid != now.app.pid, old.stands(at: switchedAt - 1) {   // the click or keys that switched came a moment before
             append(old, "switch", Self.mask(now.app.name)) {
                 if case .openApp(let id, _) = $0.action { return id == now.app.bundleId }
                 return false
@@ -358,8 +430,8 @@ public final class WorkflowCapture {
         if let old = last, old.context.sameField(now), old.context.title == now.title || pending != nil,
            let value, let previous = old.value, value != previous {
             recordEdit(old, value)
-        } else if Date().timeIntervalSince(editedAt) > 1 { edit = nil }
-        last = Look(context: now, input: batch(raw, pages: pages, focus: now.focus), completed: ProcessInfo.processInfo.systemUptime, value: value)
+        } else if typingPaused { edit = nil; typingPaused = false }
+        last = Look(context: now, input: batch(raw, pages: pages, focus: now.focus), completed: ProcessInfo.processInfo.systemUptime, value: value, changed: changedMeanwhile)
     }
 
     private func forget() {
@@ -374,7 +446,7 @@ public final class WorkflowCapture {
         if let edit, edit.context.sameField(old.context), steps.last?.kind == "type" {
             steps.removeLast()
         } else { typed.close(); edit = old; editLength = 0 }
-        editedAt = Date()
+        keepTyping()
         guard let edit, let base = edit.value else { return }
         let prefix = zip(base, value).prefix { $0 == $1 }.count
         let tail = value.dropFirst(prefix)
@@ -404,9 +476,10 @@ public final class WorkflowCapture {
     }
 
     private func receive(_ event: NSEvent) {
+        defer { changed() }
         let current = context()
         if event.type == .keyDown { noteKey(event, current) }
-        guard let last, event.timestamp >= last.completed, event.timestamp - last.completed < 1,
+        guard let last, event.timestamp >= last.completed, last.stands(at: event.timestamp),
               let current, last.context.matches(current), let cg = event.cgEvent else { return }
         let o = last.input.observation
         if event.type == .keyDown {
