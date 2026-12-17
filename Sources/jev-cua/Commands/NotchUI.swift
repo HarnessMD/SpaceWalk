@@ -30,8 +30,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private var timer: Timer?
     private var fold: Task<Void, Never>?
     private var transient: String?
-    /// `transient` is the end of a request that went well.
-    private var done = false
+    /// Set while `transient` says how the panel's request ended: whether it was done.
+    private var done: Bool?
     private var previous: String?
     private var lastFrame: NSRect?
     private var pauseExpanded = false
@@ -75,7 +75,6 @@ final class NotchWindow: NSObject, OverlayRenderer {
         line.font = .systemFont(ofSize: 13, weight: .medium)
         line.textColor = .white
         line.maximumNumberOfLines = 1
-        line.lineBreakMode = .byTruncatingHead
         button.target = self
         button.action = #selector(performAction)
         button.isBordered = false
@@ -142,18 +141,18 @@ final class NotchWindow: NSObject, OverlayRenderer {
             transient = nil
         } else if let result, result != previous, pauseReason == nil {
             transient = result
-            done = false
+            done = nil
             scheduleFold(seconds: 1.8)
         }
         previous = result
         update()
     }
 
-    /// The panel's request has ended: a tick, or why it was not done.
+    /// The panel's request has ended: a tick, or why it was not done. The window may be closed, so a reason stays longer.
     func finish(_ notice: String?) {
         transient = notice ?? "Done"
         done = notice == nil
-        scheduleFold(seconds: 1.8)
+        scheduleFold(seconds: notice == nil ? 1.8 : 4)
         update()
     }
 
@@ -208,7 +207,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
             hearing = true
             text = model.rawText
         } else {
-            if transient != nil, done || (model.chips.last?.state == .verified && model.notice == nil) {
+            if transient != nil, done == false {
+                glyph = "!"
+            } else if transient != nil, done == true || (model.chips.last?.state == .verified && model.notice == nil) {
                 glyph = "✓"
                 color = .systemGreen
             }
@@ -235,6 +236,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let paused = pauseReason != nil || callPaused
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         line.stringValue = text ?? ""
+        line.lineBreakMode = hearing ? .byTruncatingHead : .byTruncatingTail   // the newest words, else the start
         line.isHidden = !open
         meter.isHidden = !hearing
         meter.level = reduced ? 0.03 : model.level
