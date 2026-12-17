@@ -102,9 +102,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         // The window that is checked is the window that is walked, even if the focus moves in between.
         let window = app.pid > 0 ? AX.focusedWindow(AX.app(app.pid)) : nil
         let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
-        // Only a browser's private window needs the window list: its own title may not give it away.
-        let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
-        if blackout.covers(app: app, title: title, listed: listed, english: Browser.isBrowser(app.bundleId) && Browser.isEnglish(app.bundleId, pid: app.pid)) {
+        if isBlackedOut(app, window: window, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
             cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil
@@ -138,8 +136,43 @@ public actor MacPerception: Perceiving, ElementResolving {
         return obs
     }
 
+    private func isBlackedOut(_ app: AppIdentity, window: AXUIElement?, title: String?) -> Bool {
+        // Only a browser's private window needs the window list: its own title may not give it away.
+        let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
+        return blackout.covers(app: app, title: title, listed: listed, english: Browser.isBrowser(app.bundleId) && Browser.isEnglish(app.bundleId, pid: app.pid))
+    }
+
     public func invalidate() async {
         cached = nil
+    }
+
+    static let fingerprintNodes = 250, fingerprintMs = 60.0
+
+    /// Breadth first, so it sees a new window, sheet, page or row sooner than a change deep inside one. The
+    /// same rules as a look decide what may be read, and only the hash leaves here.
+    public func fingerprint(app pinned: AppIdentity?) async -> Int? {
+        let t0 = Mono.now(), app = pinned ?? apps.frontmost()
+        // A pid can be used again by another app, as in `snapshot`.
+        if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true { return nil }
+        guard walk, app.pid > 0, !Config.denyApps.contains(app.bundleId), let window = AX.focusedWindow(AX.app(app.pid)) else { return nil }
+        let title = AX.string(window, kAXTitleAttribute)
+        guard !isBlackedOut(app, window: window, title: title) else { return nil }
+        var hasher = Hasher()
+        hasher.combine(app.pid); hasher.combine(title)
+        if let field = AX.focusedField(pid: app.pid) { hasher.combine(field.role); hasher.combine(field.label); hasher.combine(field.valuePreview) }
+        let tree = LiveAXTree()
+        var queue = [window], next = 0
+        while next < queue.count, next < Self.fingerprintNodes {
+            // A partial one would differ from the last by where it stopped, not by what is on the screen.
+            guard (Mono.now() - t0) * 1000 < Self.fingerprintMs else { return nil }
+            defer { next += 1 }
+            guard let (node, children) = tree.read(queue[next]) else { continue }
+            hasher.combine(node.role); hasher.combine(node.title); hasher.combine(node.description); hasher.combine(node.value); hasher.combine(node.enabled)
+            if let f = node.frame { hasher.combine(f.x); hasher.combine(f.y); hasher.combine(f.width); hasher.combine(f.height) }
+            hasher.combine(children.count)
+            if queue.count < Self.fingerprintNodes { queue += children }
+        }
+        return hasher.finalize()
     }
 
     /// Invalidate and refresh in the background (observer-driven, plan section 5).

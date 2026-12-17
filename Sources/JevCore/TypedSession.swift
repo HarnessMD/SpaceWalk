@@ -43,7 +43,9 @@ public actor TypedSession: Replanning {
                 try? await Task.sleep(for: .milliseconds(Self.dryRunShowMs))
             }
             mode.stepBegins { [dry = mode.isDryRun] first in
-                log?.log("first_input", ["trigger": .string(pick.trigger.kind.rawValue), "since_trigger_ms": .number((first.at - pick.trigger.at) * 1000),
+                // since_last_step_ms has the whole gap between two steps in it: the wait, the look and the decision.
+                log?.log("first_input", ["since_last_step_ms": pick.lastStepEnded.map { .number((first.at - $0) * 1000) } ?? .null,
+                                         "trigger": .string(pick.trigger.kind.rawValue), "since_trigger_ms": .number((first.at - pick.trigger.at) * 1000),
                                          "since_decision_ms": .number((first.at - at) * 1000), "kind": .string(pick.candidate.action.kind),
                                          "asked": .bool(first.asked), "dry_run": .bool(dry)])
             }

@@ -17,7 +17,9 @@ public actor TypedLoop {
         /// The runner's mark from before the decision.
         public var mark: Int
         /// What set this decision off, and when it was seen.
-        public var trigger: Trigger
+        public var trigger = Trigger(kind: .request, at: Mono.now())
+        /// When the step before this one ended. nil for the first.
+        public var lastStepEnded: Double?
     }
     public struct Trigger: Sendable {
         /// The request itself, a change on the screen, or another look at a screen that had not changed.
@@ -58,10 +60,13 @@ public actor TypedLoop {
 
     public struct Limits: Sendable {
         public var steps = 12, waits = 3
-        /// Time for the screen to react after an action, and between looks while waiting.
+        /// The most time the screen gets to react after an action, and the time between looks while waiting.
         public var settleMs = 300, waitMs = 500
         /// Looks at a page or app that was just opened and shows nothing yet, `waitMs` apart.
         public var emptyLooks = 6
+        /// The wait after an action ends early once the screen has changed and then stayed the same for
+        /// `quietMs`, checked every `checkMs`.
+        public var checkMs = 50, quietMs = 100
         public init() {}
     }
 
@@ -128,17 +133,18 @@ public actor TypedLoop {
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
         var changed = false, steps = 0, waits = 0, emptyLooks = 0
-        var trigger = Trigger(kind: .request, at: now), previous: Observation?
+        var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
         while true {
             let mark = await mark()
             await perception.invalidate()
-            let seen = await perception.observe(app: await app())
+            let front = await app(), seen = await perception.observe(app: front)
             guard mine == epoch else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
-            if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
-            previous = seen
+            if let noticed { trigger = Trigger(kind: .screen, at: noticed) }
+            else if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
+            previous = seen; noticed = nil
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
             // A page that is still loading has nothing to choose from, and the decider gave up on it.
             if !dryRun, let last, last.action.leavesTheScreen, seen.elements.isEmpty, !seen.unreadable, emptyLooks < limits.emptyLooks {
@@ -153,6 +159,8 @@ public actor TypedLoop {
                                       lastResult: last?.outcome.result, lastVerification: last?.outcome.verification)
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
             if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
+            // Taken while the decider thinks, so it costs the step nothing.
+            async let before = limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
             do { answer = try await decider.decide(batch) } catch {
                 return await isCurrent(mine, mark) ? .undecided : .cancelled
@@ -191,7 +199,8 @@ public actor TypedLoop {
                 }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0; emptyLooks = 0
-                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger))
+                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended))
+                ended = Mono.now()
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
@@ -202,7 +211,9 @@ public actor TypedLoop {
                     shown.append((pick.action, pick.plainWords))
                     if pick.action.leavesTheScreen { return .stuck }
                 }
-                try? await Task.sleep(for: .milliseconds(limits.settleMs))
+                // A second Return, Escape or Back is never caught as a repeat. The field it left and a short quiet
+                // must not pass for its result, so these get the whole wait.
+                noticed = await settle(from: pick.action.needsFullSettle ? nil : await before, mine)
             }
             guard mine == epoch else { return .cancelled }
         }
@@ -224,6 +235,26 @@ extension TypedLoop {
               url.host?.replacingOccurrences(of: "www.", with: "") == front, ["", "/"].contains(url.path) else { return false }
         if case .candidate(let id) = picked { return id == sites[0].id }
         return true
+    }
+
+    /// Waits for the screen to change and go quiet. One that shows no change, never goes quiet or gives no
+    /// fingerprint gets the whole `settleMs`.
+    /// - Returns: when the first change was seen, for the log.
+    private func settle(from before: Int?, _ mine: Int) async -> Double? {
+        let end = Mono.now() + Double(limits.settleMs) / 1000
+        var last = before, noticed: Double?, quietSince: Double?
+        var left: Int { max(0, Int(((end - Mono.now()) * 1000).rounded(.up))) }
+        while mine == epoch {
+            guard left > 0 else { break }
+            guard let was = last, let now = await perception.fingerprint(app: await app()) else {
+                try? await Task.sleep(for: .milliseconds(left))
+                break
+            }
+            if now != was { last = now; quietSince = Mono.now(); noticed = noticed ?? quietSince }
+            else if let quietSince, (Mono.now() - quietSince) * 1000 >= Double(limits.quietMs) { break }
+            try? await Task.sleep(for: .milliseconds(min(limits.checkMs, left)))
+        }
+        return noticed
     }
 
     /// What makes two steps the same one, without element ids: those are numbered again on every look. Two
@@ -250,6 +281,13 @@ extension TypedLoop {
 }
 
 private extension Action {
+    /// Repeatable, and a second one can do harm: submit twice, or leave a page too many. Scrolling cannot.
+    var needsFullSettle: Bool {
+        switch self {
+        case .pressEnter, .pressEscape, .goBack: true
+        default: false
+        }
+    }
     var types: Bool { if case .typeText = self { true } else { false } }
 }
 
