@@ -429,6 +429,11 @@ public actor ActionRunner {
         switch verdict {
         case .deny(let why): return .refused(why)
         case .confirm(let findings):
+            if let speech = SpeechTiming.current {
+                guard await speech.waitIfNeeded(), epoch == started, state == .running else {
+                    return .cancelled("The request was interrupted.")
+                }
+            }
             // Typed text must be the user's own words, with the span the card underlines.
             guard let origin = Self.origin(step, app: observation.app.name) else { return .refused(Self.notYourWords) }
             note(.asked(action: label, categories: findings.map(\.category)))
@@ -495,6 +500,7 @@ public actor ActionRunner {
                 // Nothing to point at (opening an app, a menu command): the panel and the notch still name the step.
                 cursor(AgentCursorState(.acting, label: plain))
             }
+            guard SpeechTiming.current?.claim() != false else { return .cancelled("You kept speaking.") }
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
             ownActivationUntil = now() + Self.ownActivationGrace
@@ -962,6 +968,9 @@ public actor ActionRunner {
                 return .outcome(.cancelled(cutDuring))
             }
             for event in group {
+                if posted == 0, SpeechTiming.current?.claim() == false {
+                    return .outcome(.cancelled("You kept speaking."))
+                }
                 do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
                     return .needsPointer
                 } catch EventSinkError.covered {

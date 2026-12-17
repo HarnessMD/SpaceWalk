@@ -42,7 +42,9 @@ public actor TypedSession: Replanning {
                 onEvent(.agentCursor(AgentCursorState(.acting, label: pick.candidate.plainWords)))
                 try? await Task.sleep(for: .milliseconds(Self.dryRunShowMs))
             }
+            let speech = SpeechTiming.current
             mode.stepBegins { [dry = mode.isDryRun] first in
+                if !dry, let log { speech?.input(log, at: first.at) }
                 // since_last_step_ms has the whole gap between two steps in it: the wait, the look and the decision.
                 log?.log("first_input", ["since_last_step_ms": pick.lastStepEnded.map { .number((first.at - $0) * 1000) } ?? .null,
                                          "trigger": .string(pick.trigger.kind.rawValue), "since_trigger_ms": .number((first.at - pick.trigger.at) * 1000),
@@ -162,6 +164,7 @@ struct LoggedDecider: Decider {
         }
         do {
             let answer = try await inner.decide(batch)
+            SpeechTiming.current?.decision(log, at: Mono.now())
             let outcome = switch answer.action {
             case .candidate: "candidate"
             case .done: "done"
