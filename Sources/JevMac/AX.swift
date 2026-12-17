@@ -437,7 +437,11 @@ public enum Browser {
     }
 
     public static func documentURL(pid: pid_t) -> String? {
-        guard let web = webArea(pid: pid) else { return nil }
+        webArea(pid: pid).flatMap(address)
+    }
+
+    /// The address of one web area.
+    static func address(of web: AXUIElement) -> String? {
         for name in ["AXURL", kAXURLAttribute, kAXDocumentAttribute] {
             guard let v = AX.attr(web, name) else { continue }
             if let u = v as? URL { return u.absoluteString }

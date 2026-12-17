@@ -70,6 +70,48 @@ public final class WorkflowCapture {
         .union(LockedListGate.systemApps).union(LockedListGate.browserApps)
         .union(LockedListGate.editorsWithTerminal)
 
+    /// The browsers whose private windows we can tell apart: Safari's say "Private Browsing", Chrome's "(Incognito)".
+    /// Every other browser stays blocked.
+    private static let browsers: Set<String> = ["com.apple.safari", "com.google.chrome"]
+    private static func isBrowser(_ bundleId: String) -> Bool { browsers.contains(bundleId.lowercased()) }
+
+    /// Mail and chat on the web, by domain. The social sites are here because chats open on top of their other pages.
+    private static let mailAndChat: Set<String> = [
+        "gmail.com", "outlook.com", "outlook.live.com", "fastmail.com", "hey.com", "tuta.com", "whatsapp.com", "slack.com", "messenger.com", "voice.google.com",
+        "discord.com", "telegram.org", "t.me", "signal.org", "zoom.us", "facebook.com", "instagram.com", "linkedin.com", "x.com", "twitter.com",
+    ]
+    /// As part of a host (mail.google.com, teams.microsoft.com) or of a path (icloud.com/mail).
+    private static let mailAndChatWords: Set<String> = [
+        "mail", "webmail", "email", "outlook", "owa", "inbox", "chat", "teams", "message", "messages", "messaging", "messenger", "dm", "direct",
+    ]
+
+    /// A web page that may be recorded: its address can be read, and it is not mail or chat.
+    static func isOrdinary(page address: String) -> Bool {
+        guard let url = URL(string: address), let host = url.host()?.lowercased(), !host.isEmpty else { return false }
+        if url.scheme == "chrome" { return ["newtab", "new-tab-page"].contains(host) }
+        guard ["http", "https"].contains(url.scheme), !mailAndChat.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return false }
+        return mailAndChatWords.isDisjoint(with: host.components(separatedBy: ".") + url.pathComponents.map { $0.lowercased() })
+    }
+
+    /// Where a browser window shows web pages, or nil when one of them may not be recorded. There can be several: a
+    /// side panel, or two tabs next to each other.
+    private static func pages(in window: AXUIElement) -> [Frame]? {
+        var queue = [window], next = 0, found: [Frame] = []
+        while next < queue.count {
+            guard next < 1500 else { return nil }   // not all of it was seen
+            let el = queue[next]; next += 1
+            switch AX.string(el, kAXRoleAttribute) {
+            case "AXWebArea":
+                guard let address = Browser.address(of: el), isOrdinary(page: address), let frame = AX.frame(el) else { return nil }
+                found.append(frame)
+            case nil: return nil
+            case kAXRadioButtonRole, kAXButtonRole, kAXTextFieldRole, kAXStaticTextRole, kAXImageRole, kAXMenuRole: break   // holds no page
+            default: queue += AX.children(el)
+            }
+        }
+        return found.isEmpty ? nil : found
+    }
+
     /// Every app macOS lists as able to open web links: browsers that are on none of our lists.
     private static var webApps = Set<String>()
     private static func findWebApps() {
@@ -86,8 +128,8 @@ public final class WorkflowCapture {
     private static func allowed(_ app: NSRunningApplication) -> Bool {
         // Every Mac has a browser, so an empty list means macOS did not answer: then nothing is allowed.
         guard let id = app.bundleIdentifier?.lowercased(), !id.isEmpty, !webApps.isEmpty else { return false }
-        return app.activationPolicy == .regular && app.processIdentifier != getpid()
-            && !blocked.contains(id) && !id.hasPrefix("com.jetbrains.")
+        guard app.activationPolicy == .regular, app.processIdentifier != getpid() else { return false }
+        return isBrowser(id) || !blocked.contains(id) && !id.hasPrefix("com.jetbrains.")
             // A web page saved as an app carries its browser's id: com.google.Chrome.app.<id>.
             && !webApps.union(LockedListGate.browserApps).contains { id == $0 || id.hasPrefix($0 + ".") }
     }
@@ -174,9 +216,15 @@ public final class WorkflowCapture {
               let title = AX.string(window, kAXTitleAttribute),
               !Blackout().covers(bundleId: id, title: title), !title.localizedCaseInsensitiveContains("private")
         else { return nil }
+        let app = AppIdentity(name: running.localizedName ?? id, bundleId: id, pid: running.processIdentifier)
+        if Self.isBrowser(id) {
+            let listed = ScreenCapture.titles(pid: app.pid, at: AX.frame(window))
+            guard !Blackout().covers(app: app, title: title, listed: listed, english: Browser.isEnglish(id, pid: app.pid)),
+                  // Chrome signs its windows. One that isn't signed is not shown to be ordinary.
+                  id.lowercased() != "com.google.chrome" || title.contains("Google Chrome") else { return nil }
+        }
         let focus = AX.focusedElement(pid: running.processIdentifier)
         if let focus, Self.secure(focus) { return nil }
-        let app = AppIdentity(name: running.localizedName ?? id, bundleId: id, pid: running.processIdentifier)
         return Context(app: app, window: window, focus: focus, title: title)
     }
 
@@ -225,7 +273,21 @@ public final class WorkflowCapture {
     }
     private static let namedKeys: Set<UInt16> = [36, 53, 48, 76, 123, 124, 125, 126]
 
-    private func batch(_ raw: JevCore.Observation) -> DecisionBatch {
+    /// - Parameters:
+    ///   - pages: where the web pages are, in a browser.
+    ///   - focus: the focused control, in a browser.
+    private func batch(_ raw: JevCore.Observation, pages: [Frame]?, focus: AXUIElement?) -> DecisionBatch {
+        func isInPage(_ f: Frame) -> Bool {
+            (pages ?? []).contains { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height).contains(CGPoint(x: f.x + f.width / 2, y: f.y + f.height / 2)) }
+        }
+        // The address bar lists pages the person was on before, over the page itself.
+        let inAddressBar = pages != nil && focus.flatMap(AX.frame).map { !isInPage($0) } ?? false
+        /// Outside the page, a name can be the title of another tab or of a page from the history: a mail's subject, say.
+        func maybeOtherPage(_ e: Element) -> Bool {
+            guard pages != nil else { return false }
+            let inPage = isInPage(e.frame)
+            return !Self.controls.contains(e.role) ? !inPage || inAddressBar : !inPage && ["radio", "tab"].contains(e.role)
+        }
         var o = raw
         o.app.name = Self.mask(o.app.name)
         o.focusedField?.valuePreview = nil
@@ -237,14 +299,16 @@ public final class WorkflowCapture {
         func clean(_ elements: [Element]) -> [Element] {
             elements.filter { !$0.secure }.map { el in
                 var e = el
-                e.text = label(el.text, isControl: Self.controls.contains(el.role))
+                e.text = maybeOtherPage(el) ? "[masked]" : label(el.text, isControl: Self.controls.contains(el.role))
                 e.container = el.container.map { label($0) }
                 return e
             }
         }
         o.elements = clean(raw.elements)
         o.withheld = clean(raw.withheld)
-        o.menus = raw.menus.map { MenuItem(id: $0.id, path: label($0.path)) }
+        // A browser's other menus (History, Bookmarks, Tab, Profiles) name pages and people.
+        o.menus = raw.menus.filter { m in pages == nil || ["File ›", "Edit ›", "View ›"].contains { m.path.hasPrefix($0) } }
+            .map { MenuItem(id: $0.id, path: label($0.path)) }
         let spans = Spans.extract(from: request)
         let options = StepCandidates.build(from: o, words: request, spans: spans).filter {
             if case .openApp(let id, _) = $0.action {
@@ -260,6 +324,9 @@ public final class WorkflowCapture {
 
     private func refresh() async {
         guard let before = context() else { forget(); return }
+        // The address is read on both sides of the look, so a page that loads meanwhile is never kept.
+        let inBrowser = Self.isBrowser(before.app.bundleId)
+        guard !inBrowser || Self.pages(in: before.window) != nil else { forget(); return }
         await perception.invalidate()
         let raw = await perception.observe(app: before.app)
         guard !Task.isCancelled, let now = context() else { forget(); return }
@@ -268,6 +335,8 @@ public final class WorkflowCapture {
         guard before.matches(now), !raw.unavailable, raw.focusedField?.secure != true, !raw.elements.isEmpty else {
             forget(); return
         }
+        let pages = inBrowser ? Self.pages(in: now.window) : nil
+        guard !inBrowser || pages != nil else { forget(); return }
         if let pending, now.focus.map({ CFEqual(pending, $0) }) != true { settle() }
         let value = raw.focusedField == nil ? nil : now.focus.flatMap { AX.string($0, kAXValueAttribute) }
         guard !IsSecureEventInputEnabled(), monitor != nil else { forget(); return }
@@ -281,7 +350,7 @@ public final class WorkflowCapture {
            let value, let previous = old.value, value != previous {
             recordEdit(old, value)
         } else if Date().timeIntervalSince(editedAt) > 1 { edit = nil }
-        last = Look(context: now, input: batch(raw), completed: ProcessInfo.processInfo.systemUptime, value: value)
+        last = Look(context: now, input: batch(raw, pages: pages, focus: now.focus), completed: ProcessInfo.processInfo.systemUptime, value: value)
     }
 
     private func forget() {
