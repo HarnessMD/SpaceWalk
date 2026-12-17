@@ -65,7 +65,8 @@ final class TypedPanelUI {
         }
         let live = LiveState(isOn: !dryRun)
         self.live = live
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: startup == nil ? 380 : 470, height: 260),
+        let size = NSSize(width: 480, height: 360)
+        let window = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                              styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
@@ -75,19 +76,36 @@ final class TypedPanelUI {
         window.level = NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            // As wide as the panel below it. Without a width the window measured this text at its narrowest, one
-            // long column, and grew taller than the screen: the confirmation card had no room for its buttons.
-            ModeLine(live: live).frame(width: 470)
-            PanelHostView(
-                host: panel.host,
-                startup: startup,
-                settings: settings,
-                onOpenDecisionSettings: onOpenDecisionSettings
-            )
-        })
-        window.center()
-        UserScreen.bring(window)
+        // AppKit owns the outer size. A wrapping notice must not change the
+        // window's minimum height or push the controls below the screen.
+        let hosting = NSHostingView(rootView: ScrollView(.vertical) {
+            VStack(spacing: 8) {
+                ModeLine(live: live)
+                PanelHostView(
+                    host: panel.host,
+                    startup: startup,
+                    settings: settings,
+                    onOpenDecisionSettings: onOpenDecisionSettings
+                )
+            }
+            .frame(width: 470, alignment: .topLeading)
+            .padding(.bottom, 20)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .padding(.top, 38)
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .ignoresSafeArea())
+        hosting.sizingOptions = []
+        window.contentView = hosting
+        window.setContentSize(size)
+        window.contentMinSize = size
+        window.contentMaxSize = size
+        if let area = UserScreen.current?.visibleFrame {
+            window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2,
+                                          y: area.midY - window.frame.height / 2))
+        } else {
+            window.center()
+        }
         window.orderFrontRegardless()
         let host = panel.host
         cards.onStopAll = { host.stopAll() }
