@@ -147,12 +147,13 @@ public enum AXWalker {
         }
         // Dedupe by (role, text, frame), then collapse identical descriptions (role, text, where).
         var seenKeys = Set<String>()
-        var seenDesc = Set<String>()
+        var seenDesc: [String: Int] = [:]
         var kept: [Found<S.Ref>] = []
         for f in found {
             guard seenKeys.insert(f.key).inserted else { continue }
             let desc = "\(f.element.role)|\(f.element.text)|\(f.element.where)"
-            guard seenDesc.insert(desc).inserted else { result.collapsed += 1; continue }
+            if let first = seenDesc[desc] { result.collapsed += 1; kept[first].element.hasTwin = true; continue }
+            seenDesc[desc] = kept.count
             kept.append(f)
             if kept.count >= Config.maxElements { result.truncated = result.truncated || kept.count < found.count; break }
         }
