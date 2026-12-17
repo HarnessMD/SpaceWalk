@@ -14,7 +14,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private let mark = NSView()
     private let second = NSView()
     private let symbol = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private let spinner = BrightSpinner()
     private var display: NSScreen?
     private var expanded = false
     var stopped = false { didSet { if oldValue != stopped { update() } } }
@@ -68,10 +68,6 @@ final class NotchWindow: NSObject, OverlayRenderer {
             bar.wantsLayer = true
             bar.layer?.cornerRadius = 1
         }
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.appearance = NSAppearance(named: .darkAqua)
-        spinner.isDisplayedWhenStopped = false
         symbol.font = .systemFont(ofSize: 13, weight: .bold)
         line.font = .systemFont(ofSize: 13, weight: .medium)
         line.textColor = .white
@@ -232,7 +228,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         meter.level = reduced ? 0.03 : model.level
         button.isHidden = action == nil
         let working = label == "Stop"
-        if working && !reduced { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        spinner.spinning = working && !reduced
         if working && reduced { glyph = "•"; color = .systemPurple }
         symbol.stringValue = glyph
         symbol.textColor = color
@@ -373,5 +369,41 @@ final class LevelMeterView: NSView {
             b.backgroundColor = tint.withAlphaComponent(0.35 + 0.65 * norm).cgColor
         }
         CATransaction.commit()
+    }
+}
+
+/// White on the black notch. The system's spinner is grey there and hard to see.
+private final class BrightSpinner: NSView {
+    private let arc = CAShapeLayer()
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+        wantsLayer = true
+        isHidden = true
+        arc.frame = bounds
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: 8, y: 8), radius: 6, startAngle: 0, endAngle: 1.5 * .pi, clockwise: false)
+        arc.path = path
+        arc.fillColor = nil
+        arc.strokeColor = NSColor.white.cgColor
+        arc.lineWidth = 2
+        arc.lineCap = .round
+        layer?.addSublayer(arc)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
+
+    var spinning = false {
+        didSet {
+            guard oldValue != spinning else { return }
+            isHidden = !spinning
+            guard spinning else { return arc.removeAllAnimations() }
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = 0
+            turn.toValue = -2 * Double.pi
+            turn.duration = 0.9
+            turn.repeatCount = .infinity
+            turn.isRemovedOnCompletion = false
+            arc.add(turn, forKey: "turn")
+        }
     }
 }

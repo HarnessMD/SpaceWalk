@@ -184,7 +184,10 @@ enum Run {
         let startupRef = StartupHostRef(), handsFreeRef = HandsFreeRef()
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
-                if let typed = typedRef.value { typed.submit(words) } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
+                if let typed = typedRef.value {
+                    if !ui.hasNotch { typed.show() }   // nothing runs out of sight
+                    typed.submit(words)
+                } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
         }
         let loop = VoiceLoop(
@@ -869,6 +872,8 @@ final class RunUI: NSObject {
         }
     }
 
+    var hasNotch: Bool { renderer is NotchWindow }
+
     /// Connects the notch to the panel's task and to listening. Every button does what the panel's own does.
     func bindNotch(_ host: PanelHost, handsFree: HandsFree?) {
         guard let notch = renderer as? NotchWindow else { return }
@@ -1168,6 +1173,7 @@ final class RunUI: NSObject {
             guard on == LiveInput.isSwitchedOn else { return }   // turned off while this was waiting
             self.model.live = on; self.model.dryRun = !on
             if on { self.renderer?.show() }
+            if on, asked { self.onShowPanel?() }   // coming back by itself, it opens nothing
             self.show(notice: notice)
             self.render()
         }
