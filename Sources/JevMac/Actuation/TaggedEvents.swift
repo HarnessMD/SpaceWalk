@@ -16,9 +16,10 @@ public enum SpaceWalkEvent {
 }
 
 /// SpaceWalk acts for real only in two cases: in a virtual machine with SPACEWALK_LIVE_INPUT set to the
-/// phrase below, or while the person has the app's "Live actions" menu switch on. The variable alone is not
-/// enough: a `.env` file can set it. The switch is off at every launch, is kept in memory only, and no file,
-/// variable or argument sets it. Everything that acts asks here each time: the live sink, `MacExecutor`
+/// phrase below, or while the app's "Live actions" switch is on. The variable alone is not enough: a `.env` file
+/// can set it. The switch starts off and is kept in memory. The double-clicked app turns it on by itself once the
+/// person has finished onboarding, which says so; every other run leaves it to the person. `dryRunVariable` or
+/// `--dry-run` keeps any run a dry run: development and test runs use it. Everything that acts asks here each time: the live sink, `MacExecutor`
 /// (a dry run without it) and the suites.
 public enum LiveInput {
     public static let variable = "SPACEWALK_LIVE_INPUT"
@@ -29,9 +30,16 @@ public enum LiveInput {
         return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
     }()
 
+    /// Set to anything but "0", this run stays a dry run and has no switch. It can only make a run safer, so a
+    /// `.env` file may set it too.
+    public static let dryRunVariable = "SPACEWALK_DRY_RUN"
+    public static func staysDryRun(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        env[dryRunVariable].map { !$0.isEmpty && $0 != "0" } ?? false
+    }
+
     private static let switchedOn = Mutex(false)
     public static var isSwitchedOn: Bool { switchedOn.withLock { $0 } }
-    /// Only the "Live actions" menu item turns this on, after the person has confirmed.
+    /// Only the app turns this on: for a person who has finished onboarding, or who confirmed the menu item.
     @MainActor public static func setSwitch(_ on: Bool) { switchedOn.withLock { $0 = on } }
 
     public static func isAllowed(_ env: [String: String] = ProcessInfo.processInfo.environment, inVM: Bool = isVirtualMachine,

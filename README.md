@@ -4,9 +4,9 @@
 
 > **Status: pre-alpha.** We're building it in the open, live on stream, starting from these docs. Code lands here as it's written. Expect things to be missing, broken and changing.
 >
-> **What is here today:** a first demo. A small local model reads the app you're using and plans the steps. On a normal Mac it is a dry run: it shows each step and does none of them. [TESTING.md](TESTING.md) says how to build it, what to try and what doesn't work yet.
+> **What is here today:** a first demo. A small local model reads the app you're using and plans the steps. It listens hands-free and, once you finish its setup, clicks and types for real. [TESTING.md](TESTING.md) says how to build it, what to try and what doesn't work yet.
 
-> ⚠️ **Live input is off until you turn it on.** This app is designed to control your mouse and keyboard, and the full safety gate isn't done yet (phase 6 in the [roadmap](ROADMAP.md)). It starts as a dry run on a normal Mac. If you turn on Live actions, stay and watch it. The safest place is a macOS virtual machine with nothing important signed in.
+> ⚠️ **It acts for real.** This app is designed to control your mouse and keyboard, and the full safety gate isn't done yet (phase 6 in the [roadmap](ROADMAP.md)). After setup it's live every time you open it, so stay and watch it. To only see what it would do, open it with `--dry-run` ([TESTING.md](TESTING.md)). The safest place is a macOS virtual machine with nothing important signed in.
 
 ## Follow and contribute
 - ⭐ **Star or watch** this repo to follow the build.

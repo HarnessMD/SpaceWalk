@@ -26,6 +26,11 @@ public enum SpokenCommand {
         return rest(words[i...])
     }
 
+    /// Whether it starts with the name, apart from small words before it.
+    public static func isNamed(_ raw: String) -> Bool {
+        name(raw.split(whereSeparator: \.isWhitespace).map { Transcript.normalizeToken(String($0)) }.drop { fillers.contains($0) }) != nil
+    }
+
     /// "stop", also with the name or a few small words around it ("no, stop that", "SpaceWalk, stop please").
     /// Wider than a request on purpose: stopping too often does no harm.
     public static func isStop(_ raw: String) -> Bool {

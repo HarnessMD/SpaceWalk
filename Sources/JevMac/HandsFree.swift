@@ -1,4 +1,5 @@
 import Combine
+import CoreGraphics
 import Foundation
 import JevCore
 
@@ -21,6 +22,9 @@ public final class HandsFree: ObservableObject {
     @Published public private(set) var started = false
     /// The screen is locked, the Mac sleeps or another user is in front.
     private var away: Set<String> = []
+    public var isAway: Bool { !away.isEmpty }
+    /// The person is back: the screen is unlocked and awake, and this user is in front.
+    public var onBack: (() -> Void)?
     /// A permission is missing.
     public var shut = false { didSet { apply() } }
 
@@ -67,8 +71,18 @@ public final class HandsFree: ObservableObject {
     }
 
     public func setAway(_ on: Bool, because reason: String) {
+        let was = !away.isEmpty
         if on { away.insert(reason) } else { away.remove(reason) }
         apply()
+        if was, away.isEmpty { onBack?() }
+    }
+
+    /// At launch: the notifications tell only what changes from now on. Call it once they are being watched, so
+    /// coming back is seen.
+    public func checkAway() {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { setAway(true, because: "locked"); return }
+        if session["CGSSessionScreenIsLocked"] as? Bool ?? false { setAway(true, because: "locked") }
+        if !(session[kCGSessionOnConsoleKey as String] as? Bool ?? true) { setAway(true, because: "another user") }
     }
 
     /// Hands-free or press and hold. Choosing hands-free also ends a mute: it was asked for just now.

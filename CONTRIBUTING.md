@@ -18,7 +18,7 @@ scripts/build.sh   # build
 scripts/test.sh    # run the unit tests: no permissions, keys or network needed
 ```
 
-The tests are safe on any Mac. Running the app itself is not: use a VM or a spare Mac. The VM guide is still to be written, and is a good first issue.
+The tests are safe on any Mac. Running the app itself is not: it acts for real. Use a VM or a spare Mac, and open development builds with `open dist/SpaceWalk.app --args --dry-run`. The VM guide is still to be written, and is a good first issue.
 
 ## Pull requests
 - One PR per feature or fix, small and about one thing. Link the issue. No stacked PRs.

@@ -1,6 +1,7 @@
 #!/bin/bash
 # The fast loop for trying main on this Mac: quit SpaceWalk, pull main, rebuild
-# dist/SpaceWalk.app with scripts/bundle.sh (Developer ID if there is one), open it.
+# dist/SpaceWalk.app with scripts/bundle.sh (Developer ID if there is one), open it as a dry run.
+#   scripts/dev.sh --live   open it like a double-click: it listens and acts for real. For people, not agents.
 # Prints one line. The build log is kept only when the build fails.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,5 +43,5 @@ fi
 signed=$(grep -q 'signed with Developer ID' "$log" && echo "Developer ID" || echo "ad-hoc")
 rm -f "$log"
 
-open dist/SpaceWalk.app
+if [ "${1:-}" = --live ]; then open dist/SpaceWalk.app; else open dist/SpaceWalk.app --args --dry-run; fi
 say "SpaceWalk $(git rev-parse --short HEAD) is open from dist/SpaceWalk.app (signed $signed)."
