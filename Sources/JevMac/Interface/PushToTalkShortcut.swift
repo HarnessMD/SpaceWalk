@@ -6,18 +6,17 @@ import os
 /// Single source of truth for SpaceWalk's global push-to-talk shortcut (`display` for visual UI,
 /// `spoken` for VoiceOver / accessibility labels, and Carbon + AppKit key codes for registration).
 ///
-/// Default is `⌃⇧Space` (`ctrl+shift+space`, spoken `"Control Shift Space"`), avoiding macOS's
-/// default `⌃Space` / `⌃⌥Space` input-source switchers, `⌘Space` Spotlight, `⌥⌘Space` Finder
-/// search, `⌃⌘Space` Emoji picker, `⌥Space` non-breaking space, the legacy CLI `⌃⌥J`, and
-/// SpaceWalk's `⌃⌥⌘.` kill switch.
+/// Control+Fn uses modifier changes. Other shortcuts use the Carbon registration.
 public struct PushToTalkShortcut: Sendable, Equatable, Hashable, Codable {
-    public static let defaultSpec = "ctrl+shift+space"
+    public static let defaultSpec = "ctrl+fn"
+    public var isControlFn: Bool { spec == "ctrl+fn" }
     public static let defaultsKey = "pushToTalkShortcut"
     public static let defaultShortcut: PushToTalkShortcut = parse(defaultSpec)!
 
     /// Non-clashing alternatives offered when the user's shortcut collides with an enabled macOS
     /// system shortcut or when selecting another key (`ctrl+alt+j` and `⌃⌥Space` excluded).
     public static let presets: [PushToTalkShortcut] = [
+        defaultShortcut,
         parse("ctrl+shift+space")!,
         parse("opt+shift+space")!,
         parse("ctrl+opt+shift+space")!,
@@ -57,6 +56,11 @@ public struct PushToTalkShortcut: Sendable, Equatable, Hashable, Codable {
             .filter { !$0.isEmpty }
         guard parts.count >= 2, let keyName = parts.last else { return nil }
 
+        if parts == ["ctrl", "fn"] || parts == ["control", "fn"] {
+            return PushToTalkShortcut(spec: "ctrl+fn", carbonModifiers: UInt32(controlKey),
+                                      cocoaFlagsRawValue: NSEvent.ModifierFlags([.control, .function]).rawValue,
+                                      keyCode: UInt32(kVK_Function), display: "⌃Fn", spoken: "Control Fn")
+        }
         var hasCtrl = false
         var hasOpt = false
         var hasShift = false

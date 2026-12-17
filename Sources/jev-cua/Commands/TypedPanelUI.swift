@@ -272,7 +272,7 @@ final class PanelCloseNote: NSObject, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = "SpaceWalk is still running"
         let listening = ui.handsFree.map { $0.isOn && !$0.muted } ?? false
-        alert.informativeText = "You closed the panel. " + (listening ? "SpaceWalk still listens. Press \(ui.hotKeyDisplay) to mute it." : "SpaceWalk stays in the menu bar.") + "\n\n"
+        alert.informativeText = "You closed the panel. " + (listening ? "SpaceWalk still listens. Mute it from the menu bar." : "SpaceWalk stays in the menu bar.") + "\n\n"
             + "To open the panel again or to quit, click SpaceWalk's microphone icon in the menu bar."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Quit SpaceWalk")

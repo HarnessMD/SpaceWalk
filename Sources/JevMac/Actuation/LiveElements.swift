@@ -36,6 +36,8 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
         return o
     }
 
+    public func prepareFirstLook(app: AppIdentity?) async { await base.prepareFirstLook(app: app) }
+    public func recentScreen(for words: String) async -> [String] { await base.recentScreen(for: words) }
     public func invalidate() async { await base.invalidate() }
 
     public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool {

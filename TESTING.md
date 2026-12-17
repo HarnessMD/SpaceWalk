@@ -1,6 +1,6 @@
 # Try SpaceWalk
 
-Once you finish its setup, SpaceWalk listens hands-free and **acts for real**: it clicks, types and opens apps. To only see what it would do, open it as a **dry run**:
+Once you finish its setup, SpaceWalk **acts for real**. By default you hold Control+Fn to talk, then it clicks, types and opens apps. To only see what it would do, open it as a **dry run**:
 
 ```
 open dist/SpaceWalk.app --args --dry-run
@@ -46,7 +46,11 @@ SpaceWalk asks for these four when it opens, one button each, and doesn't work u
 
 ## Five things to try
 
-These describe a dry run. Click into the app first, so that it's in front. Then type the request in the panel, or hold ⌃⇧Space (Control-Shift-Space), say it, and let go. After a double-click SpaceWalk listens hands-free instead: just say it. It then takes only what starts like a command ("open Safari") or with its name ("SpaceWalk, …"). After you stop it or take over, only its name starts it again.
+These describe a dry run. Click into the app first, so that it's in front. Then type the request in the panel, or hold Control+Fn, say it, and let go.
+
+Hover over the notch and open the mode menu. Off returns to hold-to-talk. Listening keeps the microphone open. Always on also watches the front window and shows an eye. Control+Fn+Space switches Always on and off. Check that the shortcut works without changing the input source or opening the emoji picker. On a private window or secure field, check for a paused eye. Mute or switch Off to clear recent text. Always on keeps up to two minutes of text in memory. A request that refers back can include up to 20 lines with the screen data sent to your selected model.
+
+In hands-free modes SpaceWalk takes only what starts like a command ("open Safari") or with its name ("SpaceWalk, …"). After you stop it or take over, only its name starts it again.
 
 1. **Open an app.** In any app: "open Safari". It should show "Open Safari" and stop there.
 2. **Click something.** In Notes: "click New Note". The agent cursor should move to that button.
@@ -64,7 +68,7 @@ To stop a request, press Stop in the panel, say "stop", or push the mouse into t
 
 - **Long tasks in a dry run.** Nothing really happens, so the next screen never appears. SpaceWalk stops after a step that would leave the screen, such as opening an app.
 - **Things it can only see as a picture**, such as a canvas, a game or some web pages. It reads only what apps describe as text.
-- **Telling you apart from the room.** Another person, or a video playing aloud, can also say something that starts like a command. Mute SpaceWalk with one click or ⌃⇧Space, or choose "Hold ⌃⇧Space to talk" in its menu.
+- **Telling you apart from the room.** Another person, or a video playing aloud, can also say something that starts like a command. Mute SpaceWalk in the menu bar or choose Off in the notch.
 - **Working in an app behind another one.** This hasn't been proven on a real Mac yet.
 
 ## Privacy

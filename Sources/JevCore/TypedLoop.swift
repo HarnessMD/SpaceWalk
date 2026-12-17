@@ -168,8 +168,10 @@ public actor TypedLoop {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             let model = decider.name
             let mark = await mark()
-            await perception.invalidate()
-            let front = await app(), seen = await perception.observe(app: front)
+            let front = await app()
+            if previous == nil { await perception.prepareFirstLook(app: front) }
+            else { await perception.invalidate() }
+            let seen = await perception.observe(app: front)
             guard mine == epoch else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
@@ -191,7 +193,7 @@ public actor TypedLoop {
                 continue
             }
 
-            let batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
+            var batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
             if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
@@ -216,9 +218,13 @@ public actor TypedLoop {
             if let local = StepCandidates.localClose(batch) {
                 answer = local
             } else {
+                if trigger.kind == .request {
+                    batch.observation.recentlyOnScreen = await perception.recentScreen(for: raw)
+                    guard mine == epoch else { return .cancelled }
+                }
                 do {
                     if let attempt {
-                        let call = Task { [decider] in try await attempt.decide(decider, batch) }
+                        let call = Task { [decider, batch] in try await attempt.decide(decider, batch) }
                         pending = call
                         defer { if mine == epoch { pending = nil } }
                         answer = try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() }

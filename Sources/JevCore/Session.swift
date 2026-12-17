@@ -15,6 +15,8 @@ public protocol Perceiving: Sendable {
     /// observation is empty and `unavailable`; it is never of another app.
     func observe(app pinned: AppIdentity?) async -> Observation
     func invalidate() async
+    func prepareFirstLook(app: AppIdentity?) async
+    func recentScreen(for words: String) async -> [String]
     /// Whether two ids, each from its own look, stand for one and the same thing on the screen, whatever it
     /// says now. False when that cannot be told. A wrapper must pass this on.
     func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool
@@ -52,6 +54,8 @@ public enum UnderPoint: Sendable, Equatable {
 }
 
 extension Perceiving {
+    public func prepareFirstLook(app: AppIdentity?) async { await invalidate() }
+    public func recentScreen(for words: String) async -> [String] { [] }
     public func frontPid() async -> Int32 { await observe().app.pid }
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { nil }
     public func readText(_ on: Bool) async {}

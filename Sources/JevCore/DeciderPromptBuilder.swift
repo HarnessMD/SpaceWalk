@@ -110,6 +110,9 @@ public enum DeciderPromptBuilder {
             "elements": .array(elements),
             "truncated": .bool(obs.truncated),
         ]
+        if !obs.recentlyOnScreen.isEmpty {
+            untrustedObs["recently_on_screen"] = .array(obs.recentlyOnScreen.map(JSONValue.string))
+        }
         if let host = obs.pageHost {
             untrustedObs["page_host"] = .string(host)
         }

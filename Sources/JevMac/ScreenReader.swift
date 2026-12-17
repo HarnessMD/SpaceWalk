@@ -91,6 +91,13 @@ public struct ScreenReader: Sendable {
     }
 
     /// Nothing may be read from what is in front now, or nothing is wanted any more.
+    mutating func reset() {
+        forget()
+        tracker = ElementTracker()
+        lastText = nil
+        notBefore = Mono.now()
+    }
+
     mutating func forget() { gap = nil; reading = nil }
 
     /// What was read may be out of date: only a picture from now on counts.
