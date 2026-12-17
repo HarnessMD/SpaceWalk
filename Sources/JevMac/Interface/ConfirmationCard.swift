@@ -124,9 +124,12 @@ public struct ConfirmationCard: View {
 
     @State private var enabledID: UUID?
     private let inline: Bool
-    public init(request: ConfirmationCardModel, inline: Bool = false) {
+    private let hearsNo: Bool
+    /// `hearsNo`: hands-free listening is on, so a spoken "no" declines. Nothing spoken approves.
+    public init(request: ConfirmationCardModel, inline: Bool = false, hearsNo: Bool = false) {
         self.request = request
         self.inline = inline
+        self.hearsNo = hearsNo
     }
 
     private var previewText: some View {
@@ -183,7 +186,7 @@ public struct ConfirmationCard: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             TimelineView(.periodic(from: request.tickStart, by: 1)) { _ in
-                Text("Cancels in \(request.remaining()) s").monospacedDigit()
+                Text("Cancels in \(request.remaining()) s" + (hearsNo ? ", or say “no”" : "")).monospacedDigit()
             }
             HStack { choices }.controlSize(.large)
                 .task(id: request.id) {

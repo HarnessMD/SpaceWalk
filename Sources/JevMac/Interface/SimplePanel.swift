@@ -31,7 +31,7 @@ public struct SimplePanel: View {
     public var body: some View {
         Group {
             if let card = cards.card {
-                ConfirmationCard(request: card, inline: true)
+                ConfirmationCard(request: card, inline: true, hearsNo: mic.listening)
                     .id(card.id)
             } else if editing && !host.activity.active {
                 QuickSettings(mic: mic, settings: settings, shortcut: startup.shortcut.display,
