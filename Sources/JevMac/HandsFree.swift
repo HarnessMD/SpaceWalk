@@ -21,6 +21,8 @@ public final class HandsFree: ObservableObject {
     @Published public private(set) var started = false
     /// The screen is locked, the Mac sleeps or another user is in front.
     private var away: Set<String> = []
+    /// The person is back: the screen is unlocked and awake, and this user is in front.
+    public var onBack: (() -> Void)?
     /// A permission is missing.
     public var shut = false { didSet { apply() } }
 
@@ -67,8 +69,10 @@ public final class HandsFree: ObservableObject {
     }
 
     public func setAway(_ on: Bool, because reason: String) {
+        let was = !away.isEmpty
         if on { away.insert(reason) } else { away.remove(reason) }
         apply()
+        if was, away.isEmpty { onBack?() }
     }
 
     /// Hands-free or press and hold. Choosing hands-free also ends a mute: it was asked for just now.

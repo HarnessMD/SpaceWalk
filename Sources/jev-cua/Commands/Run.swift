@@ -109,10 +109,13 @@ enum Run {
 
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let log = try RunLog(runsRoot: cwd.appending(path: "runs"), redact: args.flag("redact"))
-        // With the panel, hands-free is the default and press and hold the alternative. Without it (the older voice
-        // path, which has no local filter) push-to-talk is, and `--always-on` opts into continuous listening.
-        let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool
-        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (savedHold ?? !args.flag("panel")))
+        // Hands-free is the double-clicked app's default, and press and hold its alternative. A dry run, or a run from
+        // a terminal, is press and hold unless `--always-on` says otherwise, whatever the person has saved: somebody
+        // testing must not open the microphone of whoever sits at this Mac.
+        Env.loadDotEnv()
+        let staysDry = args.flag("dry-run") || LiveInput.staysDryRun()
+        let savedHold = UserDefaults.standard.bool(forKey: RunUI.holdToTalkKey)
+        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || savedHold))
 
         // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
         // Preserve fail-closed `EosDeciderConfig.effectiveCaptureMode == nil` whenever always-listening is
@@ -144,7 +147,7 @@ enum Run {
         }
         let perception = MacPerception(log: log)
         // Fixed at launch: the "Live actions" switch is for the panel's requests, never for the older voice path.
-        let executor = MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: perception, liveAllowed: LiveInput.isAllowed())
+        let executor = MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: perception, liveAllowed: LiveInput.isAllowed())
         // The executor decides: on a person's own Mac this is true whatever was asked for (`LiveInput`).
         let dryRun = executor.mode == .dryRun
 
@@ -198,7 +201,14 @@ enum Run {
                 }
             },
             onRequest: args.flag("panel") ? toPanel : nil,
-            onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } }
+            onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
+            needsName: {
+                guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
+                let state = await runner.state
+                guard state == .paused || state == .stopped else { return false }
+                await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
+                return true
+            }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
@@ -258,6 +268,12 @@ enum Run {
             }
         )
         await settingsHost.restoreAtLaunch()
+        // Set-up comes first: until it is finished there is no panel, no talk key and no microphone.
+        var firstSetUp = false
+        if let permissions {
+            ui.suspend()
+            firstSetUp = await permissions.onboarding.run(settings: settingsHost)
+        }
         let settingsWindow = DecisionSettingsWindow(host: settingsHost)
         ui.onShowDecisionSettings = { choice in settingsWindow.show(selecting: choice) }
         ui.attach(
@@ -284,7 +300,7 @@ enum Run {
             TypedPanelUI(
                 perception: panelPerception,
                 decider: swappableDecider,
-                inner: MacExecutor(mode: args.flag("dry-run") ? .dryRun : .live, log: log, resolver: panelPerception),
+                inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception),
                 lock: acting,
                 ui: ui,
                 startup: startupHost,
@@ -296,7 +312,7 @@ enum Run {
             )
         }
         typedRef.value = typed
-        if let typed, dryRun, !args.flag("dry-run") {
+        if let typed, dryRun, !staysDry {
             ui.onSetLive = { on, stillHere in
                 let why = await typed.setLive(on, stillHere: stillHere)
                 log.log("live_switch", ["on": .bool(on && why == nil)])
@@ -330,12 +346,13 @@ enum Run {
             ? StartupOverlayWindow(host: startupHost, onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) })
             : nil
         startupHost.startAtLaunch()
-        if let handsFree {
-            Task { @MainActor in
-                await startupHost.refreshDeciderSelection()
-                handsFree.start()
+        if firstSetUp, settingsHost.activeChoice == .eos {   // they chose the local model, so it may download now
+            Task {
+                await startupHost.activeTask?.value
+                if startupHost.state == .notInstalled { startupHost.setup() }
             }
-        } else if !hold {
+        }
+        if handsFree == nil, !hold {
             Task { @MainActor in
                 await startupHost.activeTask?.value
                 await startupHost.refreshDeciderSelection()
@@ -352,7 +369,7 @@ enum Run {
         let keys = hold ? "hold \(stopper.hotKey.display) to talk" : "\(stopper.hotKey.display) \(handsFree == nil ? "pauses" : "mutes")"
         let backendSummary = liveClient.map { "Jev via \($0.endpoint.summary)" } ?? "local Eos 0.8B"
         print("listening (\(provider.name)); \(keys), mouse to the top-left corner stops, say \"stop\" to cancel, \"what can I say?\" for examples; \(backendSummary); log \(log.directory.lastPathComponent)")
-        ui.show()
+        ui.resume()
 
         Run.live = Live(log: log, decider: decider, swappableDecider: swappableDecider, startupHost: startupHost,
                         startupWindow: startupWindow, settingsHost: settingsHost, settingsWindow: settingsWindow,
@@ -368,18 +385,26 @@ enum Run {
                 log.log("permissions", ["all_on": .bool(open), "missing": .array(gate.missing.map { .string($0.rawValue) })])
                 stopper.setShut(!open); handsFree?.shut = !open
                 if open {
-                    onboarding.hide(); ui.resume(); typed?.show()
+                    onboarding.hide(); ui.resume(); typed?.show(); ui.restoreLive()
                 } else {
                     ui.turnOffLive(notice: "Live actions turned off because a permission was switched off.")
                     typed?.window.orderOut(nil); settingsWindow.close(); ui.suspend()
                     Task { await typed?.stopIfActing(); if loop.isHoldToTalk { await loop.setPaused(true) } }
-                    onboarding.show()
+                    onboarding.present(settings: settingsHost, permissionsOnly: true)
                 }
             }
             gate.onChange = follow
-            onboarding.onClose = { onboarding.hide() }   // the menu's "Show panel" brings it back
             if let typed { ui.onShowPanel = { gate.isOpen ? typed.show() : onboarding.show() } }
+            onboarding.onClose = { onboarding.hide() }   // the menu's "Show panel" brings it back
             if !gate.isOpen { follow(false) }   // lost while the app was starting
+            // Live from here on, at this launch and the next ones, unless the person turns it off.
+            ui.liveByDefault = true
+            handsFree?.onBack = { ui.restoreLive() }
+            ui.restoreLive()
+        }
+        if let handsFree {
+            await startupHost.refreshDeciderSelection()
+            handsFree.start()
         }
 
         // Quit from the status menu: tear down in order, then leave the run loop.
@@ -764,6 +789,7 @@ final class RunUI: NSObject {
     enum Style: String { case notch, pill, none }
     static let holdToTalkKey = "holdToTalk"
     static let showAllSpeechKey = "showAllSpeech"
+    static let liveOffKey = "liveActionsOff"
     private var renderer: (any OverlayRenderer)?
     private var statusItem: NSStatusItem?
     let badges = BadgeOverlay()
@@ -783,6 +809,8 @@ final class RunUI: NSObject {
     /// A dialog about live actions opens (true) or has closed (false): the panel floats above dialogs.
     var onLiveDialog: ((Bool) -> Void)?
     private var timesAway = 0
+    /// The double-clicked app, once onboarding is finished: live actions are on unless the person turned them off.
+    var liveByDefault = false
     /// Opens the "Decision model…" settings window (optionally pre-selecting a provider).
     var onShowDecisionSettings: ((DecisionChoice?) -> Void)?
     var hotKeyDisplay = PushToTalkShortcut.defaultShortcut.display { didSet { model.hotKey = hotKeyDisplay } }
@@ -1056,7 +1084,8 @@ final class RunUI: NSObject {
     @objc func toggleLive() {
         guard onSetLive != nil, !suspended else { return }
         let on = !model.live
-        if on {
+        if liveByDefault { UserDefaults.standard.set(!on, forKey: Self.liveOffKey) }
+        if on, !liveByDefault {   // onboarding has said all this
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Let SpaceWalk act for real?"
@@ -1076,11 +1105,16 @@ final class RunUI: NSObject {
         return alert.runModal()
     }
     /// The screen locked, the Mac slept or the user switched. The sink refuses from this line on.
-    func turnOffLive(notice: String = "Live actions turned off while you were away. To turn them on again, use the button in the panel.") {
+    func turnOffLive(notice: String? = nil) {
         timesAway += 1   // also stops a switch that is still turning on
         guard LiveInput.isSwitchedOn else { return }
         LiveInput.setSwitch(false)
-        applyLive(false, notice: notice)
+        applyLive(false, notice: notice ?? (liveByDefault ? "SpaceWalk stopped while you were away." : "Live actions turned off while you were away. To turn them on again, use the button in the panel."))
+    }
+    /// At launch, after the screen is unlocked and once a lost permission is back.
+    func restoreLive() {
+        guard liveByDefault, !model.live, !suspended, !UserDefaults.standard.bool(forKey: Self.liveOffKey) else { return }
+        applyLive(true, notice: "SpaceWalk acts for real. Press Esc twice to stop it.")
     }
     private func applyLive(_ on: Bool, notice: String) {
         guard let onSetLive else { return }

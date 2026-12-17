@@ -26,6 +26,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
     private let onMute: (@Sendable () -> Void)?
+    private let needsName: (@Sendable () async -> Bool)?
     private let onStatus: @Sendable (Status) -> Void
     public let loudThreshold: Float
     public let tickMs: Int
@@ -59,12 +60,14 @@ public final class VoiceLoop: @unchecked Sendable {
     ///   one hold, when the key comes up. Hands-free it is one phrase, when the voice stops, and only if
     ///   `SpokenCommand` says it is for SpaceWalk. Other speech is dropped here: no model, log or screen gets it.
     /// - Parameter onMute: "stop listening" was said, hands-free.
+    /// - Parameter needsName: hands-free, whether only a phrase that starts with "SpaceWalk" counts now. Asked for
+    ///   each request: after a takeover or a stop, a voice in the room must not start SpaceWalk again.
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
-                onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil) {
+                onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil) {
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
-        self.onRequest = onRequest; self.onMute = onMute; self.onStatus = onStatus
+        self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
     }
@@ -309,7 +312,9 @@ public final class VoiceLoop: @unchecked Sendable {
         guard allFinal else { await provider.commitSegment(); return }
         let request = SpokenCommand.request(in: text)
         await boundary(reason: "phrase")
-        if let request { onRequest?(request) }
+        guard let request else { return }
+        if !SpokenCommand.isNamed(text), await needsName?() ?? false { return }
+        onRequest?(request)
     }
 
     private func boundary(reason: String) async {

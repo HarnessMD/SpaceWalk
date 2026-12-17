@@ -16,15 +16,15 @@ enum Entry {
 
         // Launched by double-click or `open SpaceWalk.app`: no arguments, bundled. That is the app:
         // `run` with the agent panel. Until its four permissions are on it shows only the window that asks for them.
-        if argv.isEmpty, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
+        // `--args --dry-run` (or SPACEWALK_DRY_RUN=1) is the same app that never acts: for development and test runs.
+        if argv.isEmpty || argv == ["--dry-run"], Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
             let home = BundleLaunch.home()
             FileManager.default.changeCurrentDirectoryPath(home.path)
             Env.confine(to: home)
             runUI {
                 let gate = PermissionGate(), onboarding = OnboardingWindow(gate: gate)
                 gate.start()
-                await onboarding.untilAllOn()
-                try await Run.setup(Args(["run", "--panel"]), permissions: (gate, onboarding))
+                try await Run.setup(Args(["run", "--panel"] + argv), permissions: (gate, onboarding))
             }
         }
 

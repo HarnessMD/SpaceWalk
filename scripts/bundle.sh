@@ -27,5 +27,5 @@ else
 fi
 
 echo "built $APP"
-echo "  open $APP                                   # the agent panel; a dry run on a normal Mac (TESTING.md)"
+echo "  open $APP   # the app: it listens and acts for real; add --args --dry-run to only show steps (TESTING.md)"
 echo "  $APP/Contents/MacOS/SpaceWalk speech-probe    # any subcommand, with the bundle's permissions"
