@@ -159,6 +159,12 @@ public actor TypedLoop {
             else if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
             previous = seen; noticed = nil
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
+            // A verified no-op (for example, scrolling at the end) still needs the usual decision.
+            if !dryRun, steps == 1, let last, last.outcome.result.status == .acknowledged,
+               last.outcome.verification.outcome == .verified, !last.before.sameScreen(as: seen),
+               Self.coversRequest(raw, action: last.action, on: last.before) {
+                return await isCurrent(mine, mark) ? .done : .cancelled
+            }
             // A page that is still loading has nothing to choose from, and the decider gave up on it.
             if !dryRun, let last, last.action.leavesTheScreen, seen.elements.isEmpty, !seen.unreadable, emptyLooks < limits.emptyLooks {
                 emptyLooks += 1
@@ -245,6 +251,37 @@ public actor TypedLoop {
 }
 
 extension TypedLoop {
+    /// Match the entire command to the actual action. A verb alone cannot rule out
+    /// more work. Leave free-form text, searches and compound requests to the decider.
+    static func coversRequest(_ raw: String, action: Action, on screen: Observation) -> Bool {
+        guard !raw.contains(where: { ",;\n&".contains($0) }) else { return false }
+        var words = StepCandidates.tokens(raw)
+        if words.first == "please" { words.removeFirst() }
+        if words.last == "please" { words.removeLast() }
+        guard let verb = words.first,
+              Set(words).isDisjoint(with: ["and", "then", "before", "after", "also", "next", "until", "or"]) else { return false }
+        let rest = Array(words.dropFirst())
+        switch action {
+        case .clickElement(let id):
+            guard ["click", "tap", "press"].contains(verb),
+                  let target = screen.elements.first(where: { $0.id == id }) else { return false }
+            let name = StepCandidates.tokens(target.text)
+            guard !name.isEmpty else { return false }
+            return rest == name || rest == ["on"] + name || rest == ["the"] + name
+                || rest == ["on", "the"] + name
+        case .openApp(_, let name):
+            return ["open", "launch", "start"].contains(verb) && !rest.isEmpty && rest == StepCandidates.tokens(name)
+        case .openSite(_, let label):
+            guard ["open", "visit"].contains(verb), !rest.isEmpty else { return false }
+            return rest == StepCandidates.tokens(label)
+        case .pressEnter: return words == ["press", "enter"] || words == ["press", "return"]
+        case .pressEscape: return words == ["press", "escape"] || words == ["press", "esc"]
+        case .goBack: return words == ["go", "back"]
+        case .scroll(let direction, .page): return words == ["scroll", direction.rawValue]
+        default: return false
+        }
+    }
+
     /// Whether the request ends with these words, apart from a "please" or a "for me".
     static func nothingAfter(_ range: Range<Int>, in raw: String) -> Bool {
         let rest = Transcript.tokens(raw).dropFirst(range.upperBound).joined(separator: " ").lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
