@@ -996,6 +996,7 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() })
         _ = add("Live actions", #selector(toggleLive), tag: 13)
         _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
         add("Switch decision model", nil, tag: 12).submenu = NSMenu()

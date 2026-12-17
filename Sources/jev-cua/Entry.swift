@@ -36,6 +36,7 @@ enum Entry {
         // overrides a variable already set).
         if let endpoint = args.string("jev-endpoint") { setenv("JEV_ENDPOINT", endpoint, 1) }
         switch args.command ?? "doctor" {
+        case "record-workflow": runUI { try await WorkflowWindow.open() }
         case "run": runUI { try await Run.setup(args) }
         case "ui-preview": runUI { try await UIPreview.run(args) }
         case "doctor-alert": runUI { await BundleLaunch.doctorAlert(); NSApplication.shared.terminate(nil) }
@@ -53,6 +54,7 @@ enum Entry {
                 case "goals": try await GoalsSuite.run(args)
                 case "sessions": try await SessionsSuite.run(args)
                 case "replay": try await ReplayCommand.run(args)
+                case "recordings": try Recordings.report(args)
                 case "trials": try await TrialsCommand.run(args)
                 case "ax": try await AXCommand.run(args)
                 case "perceive": try await PerceiveCommand.run(args)
