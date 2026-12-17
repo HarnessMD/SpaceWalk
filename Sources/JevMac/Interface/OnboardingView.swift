@@ -103,7 +103,7 @@ private struct PermissionPage: View {
         }
         switch permission {
         case .microphone: return "To hear you"
-        case .speech: return "To turn your voice into words"
+        case .speech: return "To turn your voice into words, on this Mac"
         case .accessibility: return "To click and type for you"
         case .screenRecording: return "To see what’s on the screen"
         }
@@ -115,10 +115,27 @@ private struct PermissionPage: View {
         return asked.isEmpty && !returning ? "Allow all four" : "Continue"
     }
 
+    private var heading: String {
+        guard returning else { return "Say it, and your Mac does it" }
+        switch missing.count {
+        case 0: return "All four are on"
+        case 1: return "One permission is off"
+        default: return "\(missing.count) permissions are off"
+        }
+    }
+
+    private var explanation: String {
+        guard returning else { return "It listens, then clicks and types for you. That takes four permissions." }
+        switch missing.count {
+        case 0: return "SpaceWalk can carry on."
+        case 1: return "SpaceWalk needs all four. It carries on by itself once this is back."
+        default: return "SpaceWalk needs all four. It carries on by itself once they’re back."
+        }
+    }
+
     var body: some View {
-        SetupScreen(title: returning ? (missing.count == 1 ? "One permission is off" : "\(missing.count) permissions are off")
-                    : "Say it, and your Mac does it") {
-            Text(returning ? "SpaceWalk needs all four. It carries on by itself once this is back." : "It listens, then clicks and types for you. That takes four permissions.")
+        SetupScreen(title: heading) {
+            Text(explanation)
                 .foregroundStyle(.secondary).font(.system(size: 13))
             VStack(spacing: 0) {
                 ForEach(AppPermission.allCases) { permission in
@@ -150,8 +167,10 @@ private struct PermissionPage: View {
                 Spacer()
                 Button("Reopen SpaceWalk", action: restart).buttonStyle(.borderedProminent)
             } else {
-                Text(missing.isEmpty ? "All four are on." : returning ? "" : "macOS asks about each one.")
-                    .font(.callout).foregroundStyle(.secondary)
+                if !returning {
+                    Text(missing.isEmpty ? "All four are on." : "macOS asks about each one.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(button, action: proceed).buttonStyle(.borderedProminent)
                     .disabled(requesting)
@@ -203,7 +222,7 @@ private struct ModelPage: View {
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
                 }
-                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. Your requests and the text in the window it’s using go to TypeSafe, Jev’s maker. No pictures.")
+                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. Your requests and the text in the window it’s using go to TypeSafe, Jev’s maker. No pictures. Other talk is dropped on this Mac.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("The model runs here. The first start can take a few minutes.")

@@ -118,11 +118,16 @@ extension ConfirmationRequest.Origin {
     }
 }
 
-/// Host in a nonactivating panel at the overlay’s aboveLevelRawValue or higher.
+/// The inline version keeps the decision buttons below the scrolling evidence.
 public struct ConfirmationCard: View {
     let request: ConfirmationCardModel
 
-    public init(request: ConfirmationCardModel) { self.request = request }
+    @State private var enabledID: UUID?
+    private let inline: Bool
+    public init(request: ConfirmationCardModel, inline: Bool = false) {
+        self.request = request
+        self.inline = inline
+    }
 
     private var previewText: some View {
         Text(verbatim: request.preview)
@@ -149,14 +154,57 @@ public struct ConfirmationCard: View {
         }
     }
 
-    @ViewBuilder private var choices: some View {
-        Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
+    private var allow: some View {
         Button(request.approve) { request.finish(yes: true) }
             .accessibilityHint("Approve this action once")
-            .disabled(!request.origin.matches(request.preview))
+            .disabled(!request.origin.matches(request.preview) || (inline && enabledID != request.id))
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button(request.decline) { request.finish() }.keyboardShortcut(.defaultAction)
+        if inline { Spacer(minLength: 4) }
+        allow
+    }
+
+    private var inlineCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Needs your Yes", systemImage: "hand.raised.fill").font(.headline)
+                Spacer()
+                Button("Stop all", role: .destructive, action: request.stop)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if request.origin.fromScreen { source }
+                    Text(verbatim: request.question).font(.title2.bold())
+                    previewText.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                    Text(verbatim: request.reason)
+                    if !request.origin.fromScreen { source }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            TimelineView(.periodic(from: request.tickStart, by: 1)) { _ in
+                Text("Cancels in \(request.remaining()) s").monospacedDigit()
+            }
+            HStack { choices }.controlSize(.large)
+                .task(id: request.id) {
+                    // A tap aimed at Stop must not approve a newly arrived question.
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                    enabledID = request.id
+                }
+        }
+        .padding(.horizontal, 24).padding(.bottom, 20)
     }
 
     public var body: some View {
+        Group {
+            if inline { inlineCard } else { standalone }
+        }
+        .task { await request.awaitTimeout() }
+        .onDisappear { request.finish() }
+        .id(request.id)
+    }
+
+    private var standalone: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("SpaceWalk needs your approval", systemImage: "hand.raised.fill")
@@ -202,9 +250,6 @@ public struct ConfirmationCard: View {
         .padding(20).frame(width: 470, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.secondary.opacity(0.4)))
-        .task { await request.awaitTimeout() }
-        .onDisappear { request.finish() }
-        .id(request.id)
     }
 }
 
