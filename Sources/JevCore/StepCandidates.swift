@@ -45,7 +45,7 @@ public enum StepCandidates {
             }
         }
 
-        var clicks: [(element: Element, score: Int)] = []
+        var clicks: [Element] = []
         if !o.unreadable {
             if let text = spans.payload.first?.text {
                 // One per field: which words go in is the decider's separate pick among the spans.
@@ -65,18 +65,40 @@ public enum StepCandidates {
                 // control behind it to press.
                 if e.role == "text" { continue }
                 if Policy.closesMoreThanATab(e, transcript: raw) { continue }
-                clicks.append((e, overlap(e.text, said)))
+                clicks.append(e)
             }
         }
         // The best matches keep their reading order, so the same screen gives the same list.
         let room = max(0, cap - actions.count)
-        let chosen = Set(clicks.enumerated().sorted { ($1.element.score, $0.offset) < ($0.element.score, $1.offset) }.prefix(room).map(\.offset))
-        for (i, c) in clicks.enumerated() where chosen.contains(i) { add(.clickElement(elementId: c.element.id), target: c.element, post: "the screen changed") }
+        for element in selectedClicks(clicks, room: room, said: said, phrase: phrase) {
+            add(.clickElement(elementId: element.id), target: element, post: "the screen changed")
+        }
 
         return actions.prefix(cap).enumerated().map { i, a in
             Candidate(id: String(format: "c%02d", i + 1), snapshotId: o.snapshotId, action: a.action, targetElementId: a.target?.id, payload: a.payload,
                       expectedPostcondition: a.post, label: a.target.map(\.text))
         }
+    }
+
+    /// Only rank when clicks compete for space. Count each word once per eligible control.
+    private static func selectedClicks(_ clicks: [Element], room: Int, said: Set<String>, phrase: String) -> [Element] {
+        guard room > 0 else { return [] }
+        guard clicks.count > room else { return clicks }
+        let query = said.subtracting(["click", "the", "a", "an", "on", "button", "please"])
+        let labels = clicks.map { tokens($0.text) }
+        let matches = labels.map { query.intersection($0).sorted() }
+        var frequency: [String: Int] = [:]
+        for words in matches {
+            for word in words { frequency[word, default: 0] += 1 }
+        }
+        let scores = clicks.indices.map { i -> Double in
+            guard !matches[i].isEmpty else { return 0 }
+            let weight = matches[i].reduce(0.0) { $0 + 1.0 / Double(frequency[$1, default: 1]) }
+            let whole = " " + labels[i].joined(separator: " ") + " "
+            return phrase.contains(whole) ? weight * 1.5 : weight
+        }
+        let ranked = clicks.indices.sorted { scores[$0] > scores[$1] }
+        return ranked.prefix(room).sorted().map { clicks[$0] }
     }
 
     /// Installed apps the user named that are not in `Config.apps`, the longest name first. Never one on
