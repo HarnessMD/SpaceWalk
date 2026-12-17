@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import JevCore
 import JevMac
 import SwiftUI
@@ -87,7 +88,7 @@ final class TypedPanelUI {
                         await mic.setOn(on)
                         UserDefaults.standard.set(!mic.isOn, forKey: RunUI.holdToTalkKey)
                     }
-                }, showQuestion: { [weak window] in window?.orderFrontRegardless() })
+                })
             } else {
                 LegacyPanel(host: panel.host, cards: cards, startup: startup, settings: settings,
                             openSettings: onOpenDecisionSettings)
@@ -115,6 +116,24 @@ final class TypedPanelUI {
         self.closeNote = closeNote
         self.cards = cards
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
+        watchQuestion()
+    }
+
+    private var closed = false
+
+    // A hidden panel has no reliable SwiftUI appearance callbacks. Observe
+    // only the question here, then update AppKit outside the tracking scope.
+    private func watchQuestion() {
+        guard !closed else { return }
+        let question = withObservationTracking { cards.card } onChange: { [weak self] in
+            Task { @MainActor in self?.watchQuestion() }
+        }
+        guard question != nil else {
+            window.level = .normal
+            return
+        }
+        window.level = NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
+        show()
     }
 
     /// The mouse corner while voice is paused: voice has nothing to cancel, but a panel request
@@ -128,6 +147,9 @@ final class TypedPanelUI {
         UserScreen.bring(window)
         window.orderFrontRegardless()
     }
+
+    /// The notch opens the same window for both the task and its inline question.
+    func open() { show() }
 
     /// A spoken request. The panel shows it, also after it was closed: nothing runs out of sight.
     func submit(_ words: String) {
@@ -171,10 +193,11 @@ final class TypedPanelUI {
 
     /// The main window stays below modal dialogs.
     func makeRoomForDialog(_ open: Bool) {
-        window.level = .normal
+        window.level = open || cards.card == nil ? .normal : NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
     }
 
     func close() {
+        closed = true
         LiveInput.setSwitch(false)
         monitor?.stop()
         cards.retire()

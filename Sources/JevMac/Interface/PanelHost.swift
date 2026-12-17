@@ -16,8 +16,12 @@ import enum JevCore.WindowVisibility
 public final class PanelHost: PanelCommands {
     /// What the panel shows: ready, acting, paused (with the reason) or stopped.
     public private(set) var activity: PanelActivity = .ready
-    /// The words of the last request, so the panel can show what it took.
-    public private(set) var completedLabels: [String] = []
+    struct CompletedStep: Equatable {
+        let label: String
+        let verified: Bool
+    }
+    private(set) var completedSteps: [CompletedStep] = []
+    private(set) var hasUnverifiedStep = false
     public private(set) var request: String?
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
@@ -115,7 +119,7 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             guard take() else { return }
             defer { lock?.release(.panel) }
-            request = text; notice = nil; completedLabels = []
+            request = text; notice = nil; completedSteps = []; hasUnverifiedStep = false
             begin(); defer { end() }
             await runner.resume()
             await runner.beginTask()
@@ -216,10 +220,10 @@ public final class PanelHost: PanelCommands {
             case .executed(_, let outcome):
                 if outcome.result.status != .failed {
                     done += 1
-                    if outcome.verification.outcome == .verified {
-                        completedLabels.append(step ?? "Step completed")
-                        if completedLabels.count > 20 { completedLabels.removeFirst() }
-                    }
+                    let verified = outcome.verification.outcome == .verified
+                    if !verified { hasUnverifiedStep = true }
+                    completedSteps.append(CompletedStep(label: step ?? "Step completed", verified: verified))
+                    if completedSteps.count > 20 { completedSteps.removeFirst() }
                     step = nil
                 } else if !interrupted {
                     notice = outcome.result.detail

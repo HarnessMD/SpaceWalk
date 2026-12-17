@@ -10,7 +10,6 @@ public struct SimplePanel: View {
     @ObservedObject var mic: HandsFree
     let openSettings: () -> Void
     let changeMode: (Bool) -> Void
-    let showQuestion: () -> Void
     @State private var draft = ""
     @State private var editing = false
     @State private var escape: ContinuousClock.Instant?
@@ -19,7 +18,7 @@ public struct SimplePanel: View {
 
     public init(host: PanelHost, startup: LocalModelStartupHost, settings: DecisionSettingsHost,
                 cards: CardConfirmer, mic: HandsFree, openSettings: @escaping () -> Void,
-                changeMode: @escaping (Bool) -> Void, showQuestion: @escaping () -> Void) {
+                changeMode: @escaping (Bool) -> Void) {
         self.host = host
         self.startup = startup
         self.settings = settings
@@ -27,14 +26,13 @@ public struct SimplePanel: View {
         self.mic = mic
         self.openSettings = openSettings
         self.changeMode = changeMode
-        self.showQuestion = showQuestion
     }
 
     public var body: some View {
         Group {
             if let card = cards.card {
                 ConfirmationCard(request: card, inline: true)
-                    .id(card.id).onAppear { showQuestion() }
+                    .id(card.id)
             } else if editing && !host.activity.active {
                 QuickSettings(mic: mic, settings: settings, shortcut: startup.shortcut.display,
                               back: { editing = false }, more: openSettings, changeMode: changeMode)
@@ -43,7 +41,8 @@ public struct SimplePanel: View {
                     LocalModelStartupView(host: startup, onOpenDecisionSettings: openSettings) { EmptyView() }
                 }
             } else {
-                TaskSurface(activity: host.activity, request: host.request ?? "", steps: host.completedLabels,
+                TaskSurface(activity: host.activity, request: host.request ?? "", steps: host.completedSteps,
+                            unverified: host.hasUnverifiedStep,
                             notice: dismissed ? nil : host.notice, fallback: settings.fallbackNotice,
                             done: done, heard: startup.activeVoiceHold?.transcript,
                             listening: mic.listening, muted: mic.muted, call: mic.otherAppHasMic ? mic.line : nil,
@@ -57,7 +56,7 @@ public struct SimplePanel: View {
             if host.activity.active { editing = false; dismissed = false }
         }
         .task(id: host.activity) {
-            done = host.activity == .ready && !host.completedLabels.isEmpty && host.notice == nil
+            done = host.activity == .ready && !host.completedSteps.isEmpty && host.notice == nil
             if done {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 done = false
@@ -77,7 +76,8 @@ public struct SimplePanel: View {
 struct TaskSurface: View {
     let activity: PanelActivity
     let request: String
-    let steps: [String]
+    let steps: [PanelHost.CompletedStep]
+    let unverified: Bool
     let notice: String?
     let fallback: String?
     let done: Bool
@@ -90,24 +90,41 @@ struct TaskSurface: View {
     let submit: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var status: String {
+    @AppStorage("SpaceWalk.didShowFirstRequestHint") private var showedHint = false
+
+    private var microphone: String {
         if let hold { return "Hold \(hold) to talk" }
         if muted { return "Not listening" }
         if call != nil { return "Listening paused" }
         return listening ? "Listening" : "Getting ready to listen"
     }
 
+    private var status: (text: String, color: Color)? {
+        switch activity {
+        case .thinking: ("Thinking", .purple)
+        case .acting: ("Working", .purple)
+        case .paused: ("Paused", .yellow)
+        case .showing: ("Showing", .purple)
+        default: nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
+                if let status {
+                    Circle().fill(status.color).frame(width: 8, height: 8)
+                    Text(status.text).fontWeight(.medium)
+                    Spacer()
+                }
                 Button(action: mute) {
                     HStack(spacing: 7) {
                         Circle().fill(listening ? Color.green : call != nil && !muted ? .orange : .secondary)
                             .frame(width: 8, height: 8)
-                        Text(status)
+                        Text(microphone)
                     }
                 }.disabled(hold != nil).accessibilityHint(muted ? "Unmute" : "Mute")
-                Spacer()
+                if status == nil { Spacer() }
                 Button(action: edit) { Image(systemName: "gearshape").font(.system(size: 16)) }
                     .accessibilityLabel("Settings").disabled(activity.active)
             }.buttonStyle(.plain)
@@ -150,6 +167,10 @@ struct TaskSurface: View {
             } else if hold == nil, let call {
                 title(call)
                 Text("Listening starts again when it’s finished.")
+            } else if listening && hold == nil && !showedHint && request.isEmpty {
+                title("You’re set.")
+                Text("Say “Open Notes”.")
+                    .onDisappear { showedHint = true }
             } else {
                 title("What should I do?")
                 Text(hold.map { "Hold \($0) and say it." } ?? (listening ? "Just say it." : "Type below while the microphone starts."))
@@ -157,7 +178,12 @@ struct TaskSurface: View {
         } else {
             if !request.isEmpty { title(request) }
             ForEach(steps.indices, id: \.self) { i in
-                Label(steps[i], systemImage: "checkmark").foregroundStyle(.secondary)
+                if steps[i].verified {
+                    Label(steps[i].label, systemImage: "checkmark").foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: steps[i].label).foregroundStyle(.secondary)
+                        .accessibilityHint("Could not verify this step")
+                }
             }
             switch activity {
             case .paused(let step, let reason):
@@ -166,7 +192,7 @@ struct TaskSurface: View {
             case .acting(let step): working(step.isEmpty ? "Working" : step)
             case .showing(let target): Label(target + ". Nothing will be clicked.", systemImage: "eye")
             case .listening(let words, _, _): title(words)
-            default: if done && notice == nil { Text("Done.").bold() }
+            default: if done && notice == nil { Text(unverified ? "Finished." : "Done.").bold() }
             }
             if let notice { Label(notice, systemImage: "exclamationmark.circle") }
         }
@@ -191,16 +217,29 @@ struct TaskSurface: View {
                     Spacer(minLength: 0)
                 }
                 Button("Resume", action: resume).buttonStyle(.borderedProminent)
-            } else { Text("or press Esc twice").foregroundStyle(.secondary) }
+            } else { Text(listening && hold == nil ? "or press Esc twice, or say “stop”" : "or press Esc twice").foregroundStyle(.secondary) }
         } else if notice != nil && heard == nil {
             Spacer()
             Button("Dismiss", action: dismiss)
             if !request.isEmpty {
-                Button("Try again") { draft = request; dismiss() }
+                Button("Edit request") { draft = request; dismiss() }
                     .accessibilityHint("Review the request before sending it again")
             }
         } else {
-            TextField("Or type it here", text: $draft).textFieldStyle(.roundedBorder).onSubmit(send)
+            TextField("", text: $draft)
+                .textFieldStyle(.plain)
+                .foregroundStyle(.primary)
+                .overlay(alignment: .leading) {
+                    if draft.isEmpty {
+                        Text("Or type it here").foregroundStyle(.secondary)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 10).frame(height: 34)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor)))
+                .accessibilityLabel("Type a request")
+                .onSubmit(send)
             if !draft.isEmpty {
                 Button(action: send) { Image(systemName: "arrow.up.circle.fill") }.accessibilityLabel("Send")
             }
@@ -288,7 +327,7 @@ private struct QuickSettings: View {
         HStack {
             VStack(alignment: .leading) {
                 Text(title).fontWeight(.medium)
-                if let hint { Text(hint).font(.caption).foregroundStyle(.secondary) }
+                if let hint { Text(hint).font(.system(size: 12)).foregroundStyle(.secondary) }
             }
             Spacer()
             control()
