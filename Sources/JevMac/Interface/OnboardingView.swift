@@ -185,6 +185,7 @@ private struct ModelPage: View {
     let back: () -> Void
     let finish: () -> Void
     @State private var hosted = true
+    @State private var model: DecisionChoice = .luna
     @State private var key = ""
     @State private var checking = false
     @State private var validationID = UUID()
@@ -194,7 +195,18 @@ private struct ModelPage: View {
 
     var body: some View {
         SetupScreen(title: "Pick how it thinks") {
-            option(true, "Jev", "Faster", "Uses your key.")
+            HStack {
+                option(true, model.rawValue, "Faster", "Uses your key.")
+                Button(model == .luna ? "Use Jev" : "Use gpt-6-luna") {
+                    validationID = UUID()
+                    key = ""
+                    checking = false
+                    valid = false
+                    error = nil
+                    model = model == .luna ? .jev : .luna
+                    hosted = true
+                }.buttonStyle(.link)
+            }
             option(false, "On this Mac", "Slower", "Free, no key. Downloads about 1.4 GB once.")
             if hosted {
                 HStack {
@@ -208,21 +220,21 @@ private struct ModelPage: View {
                     .foregroundStyle(.primary)
                     .overlay(alignment: .leading) {
                         if key.isEmpty {
-                            Text("Paste your Jev key").foregroundStyle(.secondary)
+                            Text("Paste your \(model.provider) API key").foregroundStyle(.secondary)
                                 .allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
                     .padding(.horizontal, 8).frame(height: 28)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
-                    .privacySensitive().accessibilityLabel("Jev key")
-                    if key.isEmpty, let url = URL(string: "https://typesafe.ai") {
+                    .privacySensitive().accessibilityLabel("\(model.provider) API key")
+                    if key.isEmpty, let url = URL(string: model == .luna ? "https://platform.openai.com/api-keys" : "https://typesafe.ai") {
                         Link("Get a key", destination: url)
                     }
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
                 }
-                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. Your requests and the text in the window it’s using go to TypeSafe, Jev’s maker. No pictures. Other talk is dropped on this Mac.")
+                Text("Pasting checks your key with \(model.provider). Continue saves it in Keychain. Your requests and the text in the window it’s using go to \(model == .jev ? "TypeSafe, Jev’s maker" : "OpenAI"). No pictures. Other talk is dropped on this Mac.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("The model runs here. The first start can take a few minutes.")
@@ -247,7 +259,7 @@ private struct ModelPage: View {
             guard hosted, !candidate.isEmpty else { return }
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
             checking = true
-            let ok = await settings.test(.jev, key: candidate)
+            let ok = await settings.test(model, key: candidate)
             guard !Task.isCancelled, revision == validationID, hosted else { return }
             checking = false
             valid = ok
@@ -287,7 +299,7 @@ private struct ModelPage: View {
         guard !saving, !hosted || (valid && !checking && cap > 0) else { return }
         saving = true
         Task { @MainActor in
-            let ok = await settings.apply(hosted ? .jev : .eos,
+            let ok = await settings.apply(hosted ? model : .eos,
                                           key: hosted ? key.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                                           dailyCapCents: hosted ? cap : nil)
             saving = false

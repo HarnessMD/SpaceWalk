@@ -312,7 +312,7 @@ enum Run {
                 startup: startupHost,
                 settings: settingsHost,
                 handsFree: handsFree,
-                onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) },
+                onOpenDecisionSettings: { settingsWindow.show(selecting: .luna) },
                 dryRun: dryRun,
                 log: log
             )
@@ -350,7 +350,7 @@ enum Run {
         }
 
         let startupWindow = (typed == nil && style != .none)
-            ? StartupOverlayWindow(host: startupHost, onOpenDecisionSettings: { settingsWindow.show(selecting: .jev) })
+            ? StartupOverlayWindow(host: startupHost, onOpenDecisionSettings: { settingsWindow.show(selecting: .luna) })
             : nil
         startupHost.startAtLaunch()
         if firstSetUp, settingsHost.activeChoice == .eos {   // they chose the local model, so it may download now

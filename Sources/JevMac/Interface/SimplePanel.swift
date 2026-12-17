@@ -8,7 +8,7 @@ public struct SimplePanel: View {
     let settings: DecisionSettingsHost
     let cards: CardConfirmer
     @ObservedObject var mic: HandsFree
-    let openSettings: () -> Void
+    let openSettings: (DecisionChoice) -> Void
     let changeMode: (Bool) -> Void
     @State private var draft = ""
     @State private var editing = false
@@ -17,7 +17,7 @@ public struct SimplePanel: View {
     @State private var done = false
 
     public init(host: PanelHost, startup: LocalModelStartupHost, settings: DecisionSettingsHost,
-                cards: CardConfirmer, mic: HandsFree, openSettings: @escaping () -> Void,
+                cards: CardConfirmer, mic: HandsFree, openSettings: @escaping (DecisionChoice) -> Void,
                 changeMode: @escaping (Bool) -> Void) {
         self.host = host
         self.startup = startup
@@ -38,7 +38,7 @@ public struct SimplePanel: View {
                               back: { editing = false }, more: openSettings, changeMode: changeMode)
             } else if !host.activity.active && !startup.canOpenPushToTalk {
                 ScrollView {
-                    LocalModelStartupView(host: startup, onOpenDecisionSettings: openSettings) { EmptyView() }
+                    LocalModelStartupView(host: startup, onOpenDecisionSettings: { openSettings(.luna) }) { EmptyView() }
                 }
             } else {
                 TaskSurface(activity: host.activity, request: host.request ?? "", steps: host.completedSteps,
@@ -262,7 +262,8 @@ private struct QuickSettings: View {
     @ObservedObject var mic: HandsFree
     let settings: DecisionSettingsHost
     let shortcut: String
-    let back, more: () -> Void
+    let back: () -> Void
+    let more: (DecisionChoice) -> Void
     let changeMode: (Bool) -> Void
     @State private var busy = false
     @State private var message: String?
@@ -284,20 +285,23 @@ private struct QuickSettings: View {
                     row("Model", settings.activeChoice == .eos ? "Runs on this Mac" :
                         "Requests and screen text go to " + settings.activeChoice.provider) {
                         Menu(settings.activeChoice == .eos ? "On this Mac" : settings.activeChoice.rawValue) {
-                            Button("Jev (faster)") {
-                                if settings.savedChoices.contains(.jev) { select(.jev) } else { more() }
+                            Button("gpt-6-luna (faster)") {
+                                if settings.savedChoices.contains(.luna) { select(.luna) } else { more(.luna) }
+                            }
+                            Button("Jev") {
+                                if settings.savedChoices.contains(.jev) { select(.jev) } else { more(.jev) }
                             }
                             Button("On this Mac (slower)") { select(.eos) }
-                            Button("Other models…", action: more)
+                            Button("Other models…") { more(settings.activeChoice) }
                         }.fixedSize()
                     }
-                    if settings.activeChoice == .jev {
+                    if settings.activeChoice != .eos {
                         Divider()
-                        row("Jev key", "Saved in your Keychain") { Button("Replace", action: more).buttonStyle(.link) }
+                        row("\(settings.activeChoice.provider) key", "Saved in your Keychain") { Button("Replace") { more(settings.activeChoice) }.buttonStyle(.link) }
                         Divider()
                         row("Daily limit") {
                             Picker("Daily limit", selection: Binding(get: { settings.dailyCapCents },
-                                set: { select(.jev, cap: $0) })) {
+                                set: { select(settings.activeChoice, cap: $0) })) {
                                 ForEach(Array(Set([100, 500, 1000, settings.dailyCapCents])).sorted(), id: \.self) { cap in
                                     Text(Double(cap) / 100, format: .currency(code: "USD")).tag(cap)
                                 }
