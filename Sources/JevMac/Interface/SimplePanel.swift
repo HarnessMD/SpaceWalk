@@ -223,7 +223,7 @@ private struct QuickSettings: View {
             ScrollView {
                 VStack(spacing: 0) {
                     row("Listen") {
-                        Picker("Listen", selection: Binding(get: { mic.isOn }, set: changeMode)) {
+                        Picker("Listen", selection: Binding(get: { mic.isOn }, set: { changeMode($0) })) {
                             Text("All the time").tag(true)
                             Text("Hold \(shortcut)").tag(false)
                         }.pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -257,7 +257,7 @@ private struct QuickSettings: View {
                         if login == .requiresApproval {
                             Button("Open System Settings") { SMAppService.openSystemSettingsLoginItems() }
                         } else {
-                            Toggle("Open at login", isOn: Binding(get: { login == .enabled }, set: setLogin))
+                            Toggle("Open at login", isOn: Binding(get: { login == .enabled }, set: { setLogin($0) }))
                                 .labelsHidden().toggleStyle(.switch)
                         }
                     }
