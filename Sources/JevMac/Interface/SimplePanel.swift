@@ -178,12 +178,16 @@ struct TaskSurface: View {
         } else {
             if !request.isEmpty { title(request) }
             ForEach(steps.indices, id: \.self) { i in
-                if steps[i].verified {
-                    Label(steps[i].label, systemImage: "checkmark").foregroundStyle(.secondary)
-                } else {
-                    Text(verbatim: steps[i].label).foregroundStyle(.secondary)
-                        .accessibilityHint("Could not verify this step")
+                let step = steps[i]
+                Label {
+                    Text(verbatim: step.label)
+                } icon: {
+                    Image(systemName: "checkmark")
+                        .opacity(step.verified ? 1 : 0)
+                        .accessibilityHidden(true)
                 }
+                .foregroundStyle(.secondary)
+                .accessibilityValue(step.verified ? "Verified" : "Could not verify this step")
             }
             switch activity {
             case .paused(let step, let reason):
