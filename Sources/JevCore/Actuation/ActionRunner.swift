@@ -477,6 +477,9 @@ public actor ActionRunner {
                 cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
                 if wait.total > 0 { await sleep(wait.total) }
                 guard epoch == started else { return .cancelled(cutBefore) }
+            } else {
+                // Nothing to point at (opening an app, a menu command): the panel and the notch still name the step.
+                cursor(AgentCursorState(.acting, label: plain))
             }
             ownActivationUntil = .infinity
             let out = await inner.execute(c, observation: fresh)
@@ -669,7 +672,13 @@ public actor ActionRunner {
             case .clickElement: return "Click " + (name(target) ?? "the control")
             case .scroll(let d, _): return (d == .up ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
             case .goBack: return "Go back"
-            default: return nil
+            case .openSite(_, let site): return "Open \(site)"
+            case .webSearch(_, _, let site): return "Search \(site)"
+            case .newNote: return "Make a new note"
+            case .takePhoto: return "Take a photo"
+            case .typeText: return "Type"
+            case .pressEnter: return "Press Return"
+            case .pressEscape: return "Press Escape"
             }
         case .holdModifiers, .releaseModifiers: return nil
         }
