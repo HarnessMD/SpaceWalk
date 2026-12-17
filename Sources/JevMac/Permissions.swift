@@ -26,7 +26,7 @@ public enum PushToTalkPermissionError: Error, Sendable, Equatable {
 }
 
 /// The grants the app needs: Microphone, Speech Recognition, Accessibility, Input Monitoring, and
-/// Screen Recording for screen capture. Screen Recording is only checked here, never requested.
+/// Screen Recording for screen capture. Each is asked for from its own button in onboarding (`PermissionGate`).
 public enum Permissions {
     public static func microphone() -> PermissionState {
         map(AVCaptureDevice.authorizationStatus(for: .audio))
@@ -79,6 +79,9 @@ public enum Permissions {
     }
 
     public static func screenRecording() -> PermissionState { CGPreflightScreenCaptureAccess() ? .authorized : .denied }
+
+    /// Adds SpaceWalk to the Screen Recording list and shows macOS's dialog once.
+    public static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
 
     private static func map(_ s: AVAuthorizationStatus) -> PermissionState {
         switch s {
