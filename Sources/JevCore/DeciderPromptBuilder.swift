@@ -189,7 +189,8 @@ public enum DeciderPromptBuilder {
         }
         opts.append(("wait", "Wait for more user speech or UI update"))
         opts.append(("ask_vision", "Request vision fallback because text observation is insufficient"))
-        opts.append(("done", "User request is already finished"))
+        // Not before a step has run: picked then, it ended the request with nothing done.
+        if batch.lastResult != nil { opts.append(("done", "User request is already finished")) }
         return opts
     }
 

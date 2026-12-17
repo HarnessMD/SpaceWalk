@@ -21,6 +21,8 @@ public actor TypedLoop {
 
     public enum End: Sendable, Equatable {
         case done
+        /// The site the words ask for is already in front, before any step ran.
+        case alreadyOpen
         /// The decider calls it done, but nothing on the screen changed.
         case unchanged
         case notForMe
@@ -137,7 +139,10 @@ public actor TypedLoop {
             guard await isCurrent(mine, mark) else { return .cancelled }
             guard answer.isConsistent(with: batch) else { return .undecided }
             guard answer.forMe.value else { return .notForMe }
-            if answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
+            if last != nil, answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
+            // Before any step "done" is a guess, and it ended requests nobody had started. Only a site that is
+            // in front already needs no step.
+            if last == nil, answer.taskDone.value || answer.action == .done, Self.isAlreadyOpen(answer.action, batch) { return .alreadyOpen }
 
             switch answer.action {
             case .done: return .unchanged
@@ -180,6 +185,16 @@ public actor TypedLoop {
 }
 
 extension TypedLoop {
+    /// The words name one site, the front tab is on it, and the decider has nothing else in mind than opening it.
+    /// An address with a path is another matter: only the tab's host is known.
+    static func isAlreadyOpen(_ picked: StepAction, _ batch: DecisionBatch) -> Bool {
+        let sites = batch.candidates.filter { if case .openSite = $0.action { true } else { false } }
+        guard sites.count == 1, case .openSite(let address, _) = sites[0].action, let url = URL(string: address), let front = batch.observation.pageHost,
+              url.host?.replacingOccurrences(of: "www.", with: "") == front, ["", "/"].contains(url.path) else { return false }
+        if case .candidate(let id) = picked { return id == sites[0].id }
+        return true
+    }
+
     /// What makes two steps the same one, without element ids: those are numbered again on every look. Two
     /// buttons with the same label count as one. Nil for typing, which goes by the words, and for what may be
     /// repeated (scrolling, going back, Return and Escape).
