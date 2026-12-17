@@ -24,6 +24,9 @@ public enum AXWalker {
         public var shields: [Frame] = []
         /// The walk ran out of nodes or time, so there may be fields it never saw.
         public var cutShort = false
+        /// Controls without a name that `elements` left out as lookalikes. Only text read from the screen can tell
+        /// them apart. Their references are in `refs`.
+        public var unnamed: [Element] = []
         /// Visible static text, word for word as the app reports it.
         public var texts: [TextLine] = []
         public var truncated = false
@@ -152,7 +155,15 @@ public enum AXWalker {
         for f in found {
             guard seenKeys.insert(f.key).inserted else { continue }
             let desc = "\(f.element.role)|\(f.element.text)|\(f.element.where)"
-            if let first = seenDesc[desc] { result.collapsed += 1; kept[first].element.hasTwin = true; continue }
+            if let first = seenDesc[desc] {
+                result.collapsed += 1; kept[first].element.hasTwin = true
+                if f.element.text.isEmpty, !f.element.editable {
+                    var e = f.element
+                    e.id = String(format: "u%02d", result.unnamed.count + 1)
+                    result.unnamed.append(e); result.refs[e.id] = f.ref
+                }
+                continue
+            }
             seenDesc[desc] = kept.count
             kept.append(f)
             if kept.count >= Config.maxElements { result.truncated = result.truncated || kept.count < found.count; break }

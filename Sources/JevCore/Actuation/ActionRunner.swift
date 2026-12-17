@@ -362,7 +362,11 @@ public actor ActionRunner {
         let label = step.action.label
         // Nothing pinned yet: the app the step was decided in. While a repin waits: the app in front.
         // The gate judges the screen as it is now, never the cached look the step was decided on.
-        if !step.action.leavesTheAppInFrontAlone { await perception.invalidate() }
+        if !step.action.leavesTheAppInFrontAlone {
+            // Frames come at most a few times a second, so a name read from one can be from before the last step.
+            if step.decided?.fromPixels == true { await perception.rereadText() }
+            await perception.invalidate()
+        }
         var observation = await look(repinTo == nil ? pinnedApp ?? step.app : nil)
         // 0. The step must act in the task's app, on the element it was decided for.
         if let expected = repinTo {
@@ -427,6 +431,7 @@ public actor ActionRunner {
             guard epoch == started else { return .cancelled(cutBefore) }
             guard answer == .yes else { return .declined(answer) }
             // The screen may have changed while the card was open: the target must still be the same.
+            if target?.fromPixels == true { await perception.rereadText() }
             await perception.invalidate()
             fresh = await look(taskApp)
             if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
@@ -530,7 +535,7 @@ public actor ActionRunner {
     static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
         GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
                     modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o),
-                    dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains(where: isPlainText)),
+                    dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains { $0.fromPixels != true && isPlainText($0) }),
                     pageHost: o.pageHost)
     }
 
@@ -893,6 +898,7 @@ public actor ActionRunner {
         let dropped = cancelAll()
         lastCut = .takeover
         state = .paused
+        stopReadingText()
         note(.tookOver(dropped: dropped))
         // The ring and its Clear square mark where SpaceWalk stopped. Over another app's window
         // they would mark the wrong thing, so then they get no position (Pam).
@@ -901,11 +907,15 @@ public actor ActionRunner {
         onEvent(.cancelled(reason: reason ?? Self.pausedByYou))
     }
 
+    /// At once: the request itself ends only when its decider has answered.
+    private func stopReadingText() { Task { [perception] in await perception.readText(false) } }
+
     /// The kill switch or the Stop button: cancel everything and stop the task.
     public func stop() {
         let dropped = cancelAll()
         lastCut = .stop
         state = .stopped
+        stopReadingText()
         beginTask()
         note(.stopped(dropped: dropped))
         cursor(.hidden)

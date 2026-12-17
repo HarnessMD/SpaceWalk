@@ -276,7 +276,7 @@ enum Run {
         // app and one table of element ids, reset by every look, so sharing it with voice would let
         // one loop's look move the other's pin or turn its ids stale. Its executor resolves against
         // that perception. It is used only for a request that started live (`RequestExecutor`).
-        let panelPerception = args.flag("panel") ? MacPerception(log: log) : nil
+        let panelPerception = args.flag("panel") ? MacPerception(log: log, screen: ScreenReader(framesPerSecond: 2, background: true)) : nil
         let handsFree = args.flag("panel") ? HandsFree(isOn: !hold, loop: loop, startup: startupHost, log: log) : nil
         handsFreeRef.value = handsFree
         ui.handsFree = handsFree

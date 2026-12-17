@@ -43,6 +43,12 @@ public actor MacPerception: Perceiving, ElementResolving {
     private let walk: Bool
     private var warming: Task<Void, Never>?
     private var screen: ScreenReader?
+    /// Background reading (`ScreenReader.background`): whether a request runs, whether capture does, and when a look
+    /// last needed it.
+    private var inRequest = false, capturing = false, neededAt = 0.0, startAgainAt = 0.0
+    private var isReading = false, watchesAway = false
+    /// Grows with every reading that brings new text; `shownText` is what the last look somebody asked for had.
+    private var newText = 0, shownText = 0
     private let blackout: Blackout
     private let apps: AppLookup
     /// The app last asked for. The background refresh reads the same one, so a click in another app
@@ -54,9 +60,7 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     /// - Parameter blackout: apps and windows nothing is read from, by accessibility or from pixels.
     ///   A `screen` brings its own.
-    /// - Parameter screen: adds text read from the screen to the element list. Off by default: the
-    ///   decision loop sends elements to a hosted model, so recognised text stays out of it until the
-    ///   local decider is in place.
+    /// - Parameter screen: adds text read from the screen to the element list. Off by default.
     public init(log: RunLog? = nil, walkElements: Bool = true, blackout: Blackout = Blackout(), screen: ScreenReader? = nil, apps: AppLookup = .live) {
         self.apps = apps
         self.screen = screen
@@ -70,6 +74,8 @@ public actor MacPerception: Perceiving, ElementResolving {
     public func observe(app pinned: AppIdentity?) async -> Observation {
         if pinned != self.pinned { self.pinned = pinned; cached = nil }
         let seen = current()
+        shownText = newText
+        wantText()
         if handedOut.last?.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen.snapshotId, refs)] }
         return seen
     }
@@ -95,7 +101,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         // A pid can be used again by another app, so the bundle must match too.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true {
             let obs = Observation.unavailable(pinned)
-            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil
+            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let app = pinned ?? front
@@ -105,7 +111,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         if isBlackedOut(app, window: window, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
-            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil
+            cached = obs; refs = [:]; refsSnapshot = obs.snapshotId; refsPid = app.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let field = app.pid > 0 ? AX.focusedField(pid: app.pid) : nil
@@ -114,13 +120,13 @@ public actor MacPerception: Perceiving, ElementResolving {
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             let r = window.map { AXWalker.walk(pid: app.pid, window: $0) } ?? AXWalker.Result()
             elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; texts = r.texts; truncated = r.truncated; newRefs = r.refs
-            if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")", inFront: app.pid == front.pid) {
+            if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")", pid: app.pid, inFront: app.pid == front.pid) {
                 elements = merged.elements; withheld = merged.withheld; newRefs = merged.refs; lastTextMs = merged.ocrMs
             }
             lastWalk = (r.nodes, r.elements.count, r.offscreen.count, r.collapsed, r.truncated, r.tookMs)
             log?.log("walk", ["nodes": .number(Double(r.nodes)), "elements": .number(Double(r.elements.count)), "offscreen": .number(Double(r.offscreen.count)),
                               "collapsed": .number(Double(r.collapsed)), "truncated": .bool(r.truncated), "took_ms": .number(r.tookMs)])
-        }
+        } else { screen?.forget() }
         let host: String? = Browser.isBrowser(app.bundleId) ? Browser.currentURL(pid: app.pid).flatMap { URL(string: $0)?.host?.replacingOccurrences(of: "www.", with: "") } : nil
         // Menu-bar commands, read once per app while it stays in front (MenuBar caches); the
         // executor reads the enabled state at press time, since it changes faster than the cache.
@@ -145,6 +151,89 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func invalidate() async {
         cached = nil
+    }
+
+    // MARK: text in the background
+
+    static let captureIdleS = 30.0
+
+    public func readText(_ on: Bool) async {
+        guard screen?.background == true, on != inRequest else { return }
+        inRequest = on
+        if !on { screen?.capture.ring.removeAll(); screen?.forget(); cached = nil }
+    }
+
+    /// Capture asks every browser for its windows several times a second, so it runs only inside a request, and only
+    /// while looks find a gap.
+    private func wantText() {
+        guard let screen, screen.background, inRequest, screen.gap != nil else { return }
+        neededAt = Mono.now()
+        // Only looked up, never asked for: macOS shows its question when capture starts without it.
+        guard !capturing, neededAt >= startAgainAt, Permissions.screenRecording() == .authorized else { readNext(); return }
+        capturing = true
+        stopWhenAway()
+        screen.capture.onFrame.withLock { $0 = { [weak self] in Task { await self?.readNext() } } }
+        Task {
+            do { try await screen.capture.start() } catch { log?.log("screen_text", ["capture": "failed"]) }
+            while screen.capture.isRunning, isWanted { try? await Task.sleep(for: .milliseconds(100)) }
+            // It failed, or macOS ended it.
+            if !screen.capture.isRunning { startAgainAt = Mono.now() + Self.captureIdleS }
+            await screen.capture.stop()
+            capturing = false
+            if isWanted { wantText() } else { self.screen?.forget() }
+        }
+    }
+
+    /// Nothing is captured while the screen is locked or asleep, or another user has it, whatever the request does.
+    /// The next request may start it again.
+    private func stopWhenAway() {
+        guard !watchesAway else { return }
+        watchesAway = true
+        let stop: @Sendable (Notification) -> Void = { [weak self] _ in Task { await self?.readText(false) } }
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil, using: stop)
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil, using: stop)
+    }
+
+    private var isWanted: Bool { inRequest && Mono.now() - neededAt < Self.captureIdleS }
+
+    private func readNext() {
+        guard capturing, inRequest, !isReading, let screen, let next = screen.next() else { return }
+        isReading = true
+        Task.detached(priority: .userInitiated) { [weak self, accurate = screen.accurate] in
+            let reading = ScreenReader.read(next.frame, next.gap, accurate: accurate, last: next.last)
+            await self?.finished(reading)
+        }
+    }
+
+    private func finished(_ reading: ScreenReader.Reading?) {
+        isReading = false
+        guard let reading else { return }
+        keep(reading)
+        // A newer frame may have come in meanwhile, or a look at another window.
+        readNext()
+    }
+
+    private func keep(_ reading: ScreenReader.Reading) {
+        guard capturing, inRequest, screen?.finish(reading) == true else { return }
+        newText += 1; cached = nil
+        log?.log("screen_text", ["lines": .number(Double(reading.lines.count)), "took_ms": .number(reading.ms), "age_ms": .number((Mono.now() - reading.takenAt) * 1000)])
+    }
+
+    public func screenText() async -> ScreenText {
+        if newText != shownText { return .new }
+        guard capturing, inRequest, let screen, screen.gap != nil else { return .none }
+        // The newest frame has been read and brought nothing new.
+        return !isReading && screen.capture.ring.latest != nil && screen.next() == nil ? .none : .pending
+    }
+
+    public func rereadText() async {
+        guard let reader = screen, reader.background else { return }
+        screen?.startOver(); cached = nil
+        guard capturing, inRequest, let gap = reader.gap, let picture = await reader.capture.picture() else { return }
+        let reading = await Task.detached(priority: .userInitiated) { ScreenReader.read(picture, gap, accurate: reader.accurate, last: nil) }.value
+        if let reading { keep(reading) }
     }
 
     public func frontPid() async -> Int32 { apps.frontmost().pid }

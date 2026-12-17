@@ -11,7 +11,8 @@ import SwiftUI
 /// - Drive mode is off.
 /// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`; `CardWindow` keeps it
 ///   off the panel): only Yes approves, once; no answer within the runner's deadline is No.
-/// - The perception has no ScreenReader, so no frame reaches a model before the frames gate (#54).
+/// - No picture reaches a model. The perception reads text from the screen on this Mac while a request runs, and
+///   only that text goes to the decider, which can be a hosted one (the person's yes, 18 December 2026).
 ///
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
 /// the kill hotkey, while opening apps, menu commands and searches would still run. So no panel.

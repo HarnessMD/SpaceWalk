@@ -54,8 +54,8 @@ public actor TypedSession: Replanning {
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             // `detail` is a sentence of ours. What was read back (`observed`) can hold the typed text, so it stays out.
-            log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate)) ?? .null, "status": .string(outcome.result.status.rawValue),
-                                    "detail": log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
+            log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate, on: pick.observation)) ?? .null, "status": .string(outcome.result.status.rawValue),
+                                    "detail": LoggedDecider.isNamedFromPixels(pick.candidate, on: pick.observation) ? .null : log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
                                     "unsure": .bool(pick.unsure), "ms": .number((Mono.now() - at) * 1000)])
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
@@ -133,13 +133,19 @@ struct LoggedDecider: Decider {
     var capabilities: DeciderCapabilities { inner.capabilities }
 
     /// The chosen action without the user's words: what is typed, searched for or opened as an address comes from them.
-    static func label(_ c: Candidate) -> String {
-        switch c.action {
+    /// A name read from the screen stays out too.
+    static func label(_ c: Candidate, on o: Observation) -> String {
+        if isNamedFromPixels(c, on: o) { return "\(c.action.kind) on a control named from the screen" }
+        return switch c.action {
         case .typeText: "Type text"
         case .webSearch(_, _, let site): "Search \(site)"
         case .openSite: "Open a website"
         default: c.humanLabel
         }
+    }
+
+    static func isNamedFromPixels(_ c: Candidate, on o: Observation) -> Bool {
+        o.elements.contains { $0.id == c.targetElementId && $0.fromPixels == true }
     }
 
     func decide(_ batch: DecisionBatch) async throws -> StepDecisions {
@@ -161,7 +167,7 @@ struct LoggedDecider: Decider {
             case .askVision: "ask_vision"
             }
             var picked: [String: JSONValue] = [:]
-            if case .candidate(let id) = answer.action, let chosen = batch.candidates.first(where: { $0.id == id }) { picked["action"] = log.text(Self.label(chosen)) }
+            if case .candidate(let id) = answer.action, let chosen = batch.candidates.first(where: { $0.id == id }) { picked["action"] = log.text(Self.label(chosen, on: batch.observation)) }
             note(outcome, picked.merging(["backend": .string(answer.backend), "for_me": .bool(answer.forMe.value), "task_done": .bool(answer.taskDone.value), "p": .number(answer.actionP)]) { a, _ in a })
             return answer
         } catch {
