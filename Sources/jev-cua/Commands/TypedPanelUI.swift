@@ -9,8 +9,7 @@ import SwiftUI
 /// - The live sink refuses all input unless `LiveInput` allows it: the VM variable, or the "Live actions"
 ///   menu switch, which the person turns on and confirms in the running app (`setLive`).
 /// - Drive mode is off.
-/// - Locked actions ask on Darrell's confirmation card (`CardConfirmer`; `CardWindow` keeps it
-///   off the panel): only Yes approves, once; no answer within the runner's deadline is No.
+/// - Locked actions ask on Darrell's confirmation card inside the panel: only Yes approves, once; no answer within the runner's deadline is No.
 /// - No picture reaches a model. The perception reads text from the screen on this Mac while a request runs, and
 ///   only that text goes to the decider, which can be a hosted one (the person's yes, 18 December 2026).
 ///
@@ -30,7 +29,6 @@ final class TypedPanelUI {
     private let live: LiveState
     let lock: ActingLock
     let cards: CardConfirmer
-    let cardWindow: CardWindow
     private let closeNote: PanelCloseNote
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
@@ -72,29 +70,30 @@ final class TypedPanelUI {
                              backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.isFloatingPanel = true
-        // With the card, above the cursor overlay: the overlay never covers the panel's controls.
-        window.level = NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
+        window.isFloatingPanel = false
+        window.hidesOnDeactivate = false
+        window.level = .normal
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
         // AppKit owns the outer size. A wrapping notice must not change the
         // window's minimum height or push the controls below the screen.
-        let hosting = NSHostingView(rootView: ScrollView(.vertical) {
-            VStack(spacing: 8) {
-                ModeLine(live: live)
-                if let handsFree { ListeningLine(handsFree: handsFree) }
-                PanelHostView(
-                    host: panel.host,
-                    startup: startup,
-                    settings: settings,
-                    onOpenDecisionSettings: onOpenDecisionSettings
-                )
+        let hosting = NSHostingView(rootView: VStack(spacing: 6) {
+            ModeLine(live: live)
+            if let startup, let settings, let mic = handsFree {
+                SimplePanel(host: panel.host, startup: startup, settings: settings,
+                            cards: cards, mic: mic, openSettings: { onOpenDecisionSettings?() },
+                            changeMode: { on in
+                    Task { @MainActor in
+                        await mic.setOn(on)
+                        UserDefaults.standard.set(!mic.isOn, forKey: RunUI.holdToTalkKey)
+                    }
+                }, showQuestion: { [weak window] in window?.orderFrontRegardless() })
+            } else {
+                LegacyPanel(host: panel.host, cards: cards, startup: startup, settings: settings,
+                            openSettings: onOpenDecisionSettings)
             }
-            .frame(width: 470, alignment: .topLeading)
-            .padding(.bottom, 20)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .padding(.top, 38)
+        .padding(.top, 34)
         .frame(width: size.width, height: size.height, alignment: .top)
         .ignoresSafeArea())
         hosting.sizingOptions = []
@@ -111,11 +110,10 @@ final class TypedPanelUI {
         window.orderFrontRegardless()
         let host = panel.host
         cards.onStopAll = { host.stopAll() }
-        let closeNote = PanelCloseNote(ui: ui)
+        let closeNote = PanelCloseNote(ui: ui, cards: cards)
         window.delegate = closeNote
         self.closeNote = closeNote
         self.cards = cards
-        self.cardWindow = CardWindow(cards: cards, below: window)
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
     }
 
@@ -171,15 +169,15 @@ final class TypedPanelUI {
     /// Shows the panel's "Turn on Live actions" button. It does what the menu item does, dialog and checks included.
     func offerLive(_ turnOn: @escaping () -> Void) { live.turnOn = turnOn }
 
-    /// The panel floats above every dialog, so it would cover the question it has just asked.
+    /// The main window stays below modal dialogs.
     func makeRoomForDialog(_ open: Bool) {
-        window.level = open ? .normal : NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
+        window.level = .normal
     }
 
     func close() {
         LiveInput.setSwitch(false)
         monitor?.stop()
-        cardWindow.close()
+        cards.retire()
         cursor.close()
         window.orderOut(nil)
     }
@@ -194,16 +192,31 @@ final class LiveState: ObservableObject {
     init(isOn: Bool) { self.isOn = isOn }
 }
 
-/// The line at the top of the panel: a dry run, or acting for real.
+/// Used by panel hosts without the hands-free service.
+private struct LegacyPanel: View {
+    let host: PanelHost
+    let cards: CardConfirmer
+    let startup: LocalModelStartupHost?
+    let settings: DecisionSettingsHost?
+    let openSettings: (() -> Void)?
+
+    var body: some View {
+        if let card = cards.card {
+            ConfirmationCard(request: card, inline: true).id(card.id)
+        } else {
+            ScrollView {
+                PanelHostView(host: host, startup: startup, settings: settings,
+                              onOpenDecisionSettings: openSettings)
+            }
+        }
+    }
+}
+
+/// A simulation must never look like a live session.
 private struct ModeLine: View {
     @ObservedObject var live: LiveState
     var body: some View {
-        if live.isOn {
-            Text(TypedPanelUI.liveLine).font(.callout.bold()).foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(8).frame(maxWidth: .infinity).background(Color.red, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.top, 4).padding(.horizontal, 12)
-        } else {
+        if !live.isOn {
             HStack(alignment: .firstTextBaseline) {
                 Text(TypedPanelUI.dryRunLine).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -217,21 +230,6 @@ private struct ModeLine: View {
     }
 }
 
-/// Whether it listens now, and the one-click mute.
-private struct ListeningLine: View {
-    @ObservedObject var handsFree: HandsFree
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: handsFree.listening ? "mic.fill" : "mic.slash")
-                .foregroundStyle(handsFree.listening ? Color.red : Color.secondary).accessibilityHidden(true)
-            Text(handsFree.line).font(.callout).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if handsFree.isOn { Button(handsFree.muted ? "Unmute" : "Mute") { handsFree.toggleMute() } }
-        }
-        .padding(.top, 4).padding(.horizontal, 12)
-    }
-}
-
 /// The panel's close button hides the panel, not the app: the notch and push-to-talk stay. That has to be
 /// said, or the notch looks like something left behind by an app that has quit.
 @MainActor
@@ -239,9 +237,11 @@ final class PanelCloseNote: NSObject, NSWindowDelegate {
     static let quietKey = "panelCloseNoteOff"
     private weak var ui: RunUI?
 
-    init(ui: RunUI) { self.ui = ui }
+    private let cards: CardConfirmer
+    init(ui: RunUI, cards: CardConfirmer) { self.ui = ui; self.cards = cards }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let card = cards.card { cards.resolve(id: card.id, decision: .no) }
         sender.orderOut(nil)
         guard let ui else { return false }
         guard !UserDefaults.standard.bool(forKey: Self.quietKey) else {
@@ -250,8 +250,8 @@ final class PanelCloseNote: NSObject, NSWindowDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "SpaceWalk is still running"
-        let handsFree = ui.handsFree.map { $0.isOn && !$0.muted } ?? false
-        alert.informativeText = "You closed the panel. " + (handsFree ? "SpaceWalk still listens. Press \(ui.hotKeyDisplay) to mute it." : "You can still hold \(ui.hotKeyDisplay) to talk.") + "\n\n"
+        let listening = ui.handsFree.map { $0.isOn && !$0.muted } ?? false
+        alert.informativeText = "You closed the panel. " + (listening ? "SpaceWalk still listens. Press \(ui.hotKeyDisplay) to mute it." : "SpaceWalk stays in the menu bar.") + "\n\n"
             + "To open the panel again or to quit, click SpaceWalk's microphone icon in the menu bar."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Quit SpaceWalk")

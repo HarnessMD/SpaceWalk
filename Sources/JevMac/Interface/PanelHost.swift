@@ -17,6 +17,7 @@ public final class PanelHost: PanelCommands {
     /// What the panel shows: ready, acting, paused (with the reason) or stopped.
     public private(set) var activity: PanelActivity = .ready
     /// The words of the last request, so the panel can show what it took.
+    public private(set) var completedLabels: [String] = []
     public private(set) var request: String?
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
@@ -114,7 +115,7 @@ public final class PanelHost: PanelCommands {
         pending = Task {
             guard take() else { return }
             defer { lock?.release(.panel) }
-            request = text; notice = nil
+            request = text; notice = nil; completedLabels = []
             begin(); defer { end() }
             await runner.resume()
             await runner.beginTask()
@@ -199,11 +200,11 @@ public final class PanelHost: PanelCommands {
                 switch s.phase {
                 case .acting, .typing:
                     notice = nil; interrupted = false
-                    if let label = s.label { step = label }
+                    step = s.label
                     if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
                 case .showing:
                     // Drive off, "Look here": the cursor marks the target and nothing is clicked.
-                    if let label = s.label { step = label }
+                    step = s.label
                     if runState == .ready || runState == .running { activity = .showing(target: step ?? "") }
                 case .idle, .hidden:
                     switch activity {
@@ -215,6 +216,11 @@ public final class PanelHost: PanelCommands {
             case .executed(_, let outcome):
                 if outcome.result.status != .failed {
                     done += 1
+                    if outcome.verification.outcome == .verified {
+                        completedLabels.append(step ?? "Step completed")
+                        if completedLabels.count > 20 { completedLabels.removeFirst() }
+                    }
+                    step = nil
                 } else if !interrupted {
                     notice = outcome.result.detail
                 } else if outcome.result.detail == ActionRunner.tookOverDuring {
