@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Darwin
 
@@ -11,14 +12,25 @@ public enum MicrophoneUse {
         "com.apple.accessibility.heard", "com.apple.universalaccessd", "com.apple.audiomxd", "systemsoundserverd",
     ]
 
-    public static func byAnotherApp() -> Bool {
+    /// The app that has it. The name is missing when macOS gives none, or when it could not say who has it.
+    public struct App: Equatable, Sendable { public let name: String? }
+
+    public static func byAnotherApp() -> App? {
         var address = property(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return true }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return App(name: nil) }
         var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return true }
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return App(name: nil) }
         // The size is asked first, so the list can have shrunk since.
-        return processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).contains { takesInput($0) && isAnotherApp($0) }
+        return processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).first { takesInput($0) && isAnotherApp($0) }.map { App(name: name($0)) }
+    }
+
+    /// A browser or a call app often takes sound in a helper process: then the app it belongs to.
+    private static func name(_ process: AudioObjectID) -> String? {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        if let pid = number(process, kAudioProcessPropertyPID), let app = apps.first(where: { UInt32(bitPattern: $0.processIdentifier) == pid }) { return app.localizedName }
+        guard let id = bundleId(process) else { return nil }
+        return apps.first { $0.bundleIdentifier.map { id == $0 || id.hasPrefix($0 + ".") } ?? false }?.localizedName
     }
 
     private static func takesInput(_ process: AudioObjectID) -> Bool {

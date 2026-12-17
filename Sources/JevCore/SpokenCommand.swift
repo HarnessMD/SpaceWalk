@@ -40,6 +40,12 @@ public enum SpokenCommand {
         return words.allSatisfy { $0 == "stop" } || Spans.isKillPhrase(words.joined(separator: " ")) || isMute(raw)
     }
 
+    /// "no" on its own, which answers No to a card that is waiting. There is no spoken Yes.
+    public static func isNo(_ raw: String) -> Bool {
+        ["no", "no thanks", "no thank you", "don't", "no don't", "don't do that", "no don't do that"]
+            .contains(Transcript.normalize(raw.replacingOccurrences(of: "’", with: "'")))
+    }
+
     /// "stop listening" also mutes.
     public static func isMute(_ raw: String) -> Bool {
         ["stop listening", "mute yourself"].contains(Transcript.normalize(request(in: raw) ?? raw))
@@ -62,7 +68,7 @@ public enum SpokenCommand {
         "open", "launch", "close", "quit", "search", "google", "click", "press", "tap", "select", "type", "scroll",
         "switch", "create", "delete", "remove", "send", "reply", "save", "copy", "paste", "undo", "redo", "zoom", "refresh",
         "reload", "download", "email", "schedule", "minimize", "maximize", "rename", "navigate", "visit", "play", "pause",
-        "unmute", "mute", "submit", "skip",
+        "unmute", "mute", "submit", "skip", "message", "tell",
     ]
     /// Verbs people say all day count only with the word that makes them a command.
     private static let pairs: Set<String> = [
@@ -72,6 +78,7 @@ public enum SpokenCommand {
         "bring up", "full screen", "message my", "book a", "move the", "read the", "choose the", "pick the",
     ]
     /// Start like a command and almost never are one.
-    private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help"]
+    private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help",
+        "tell me", "tell him", "tell her", "tell them", "tell you", "tell your", "tell us", "tell it", "message received", "message from"]
     private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "play", "minimize"]
 }

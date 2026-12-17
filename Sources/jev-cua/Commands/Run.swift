@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import Combine
 import Foundation
 import JevCore
 import JevMac
@@ -183,7 +184,10 @@ enum Run {
         let startupRef = StartupHostRef(), handsFreeRef = HandsFreeRef()
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
-                if let typed = typedRef.value { typed.submit(words) } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
+                if let typed = typedRef.value {
+                    if !ui.hasNotch { typed.show() }   // nothing runs out of sight
+                    typed.submit(words)
+                } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
         }
         let loop = VoiceLoop(
@@ -208,7 +212,8 @@ enum Run {
                 guard state == .paused || state == .stopped else { return false }
                 await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
                 return true
-            }
+            },
+            onNo: { Task { @MainActor in typedRef.value?.cards.decline() } }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
         ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
@@ -321,7 +326,7 @@ enum Run {
             ui.onLiveDialog = { typed.makeRoomForDialog($0) }
             typed.offerLive { ui.toggleLive() }
         }
-        if let typed { ui.onShowPanel = { typed.show() } }
+        if let typed { ui.onShowPanel = { typed.open() }; ui.bindNotch(typed.panel.host, handsFree: handsFree) }
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
@@ -395,8 +400,8 @@ enum Run {
                 }
             }
             gate.onChange = follow
-            if let typed { ui.onShowPanel = { gate.isOpen ? typed.show() : onboarding.show() } }
             onboarding.onClose = { onboarding.hide() }   // the menu's "Show panel" brings it back
+            if let typed { ui.onShowPanel = { gate.isOpen ? typed.open() : onboarding.show() } }
             if !gate.isOpen { follow(false) }   // lost while the app was starting
             // Live from here on, at this launch and the next ones, unless the person turns it off.
             ui.liveByDefault = true
@@ -801,6 +806,7 @@ final class RunUI: NSObject {
     private weak var settingsHost: DecisionSettingsHost?
     private var experimentalAlwaysListening = false
     var handsFree: HandsFree?
+    private var notchListening: AnyCancellable?
     var onQuit: (() -> Void)?
     /// Set when the agent panel is there to show.
     var onShowPanel: (() -> Void)?
@@ -859,7 +865,46 @@ final class RunUI: NSObject {
         self.startupHost = startupHost
         self.settingsHost = settingsHost
         self.experimentalAlwaysListening = experimentalAlwaysListening
-        (renderer as? NotchWindow)?.onClick = { [weak self] in self?.toggleListening() }
+        (renderer as? NotchWindow)?.onClick = { [weak self] in
+            guard let self else { return }
+            // With the panel a click only opens it: "Show" on a waiting card uses this too, and must not mute.
+            if let onShowPanel { onShowPanel() } else { toggleListening() }
+        }
+    }
+
+    var hasNotch: Bool { renderer is NotchWindow }
+
+    /// Connects the notch to the panel's task and to listening. Every button does what the panel's own does.
+    func bindNotch(_ host: PanelHost, handsFree: HandsFree?) {
+        guard let notch = renderer as? NotchWindow else { return }
+        notch.onStop = { host.stopAll() }
+        notch.onResume = { host.resume() }
+        notch.onMute = { handsFree?.setMuted(true) }
+        notchListening = handsFree?.objectWillChange.sink { [weak notch, weak handsFree] in
+            Task { @MainActor in
+                guard let notch, let handsFree else { return }
+                notch.microphoneApp = handsFree.otherApp?.name
+                notch.callPaused = handsFree.isOn && !handsFree.muted && handsFree.otherAppHasMic
+            }
+        }
+        followTask(host, notch)
+    }
+
+    /// Re-armed after every change. Only `activity` is read inside the tracking, as in `CardWindow.watch`.
+    private func followTask(_ host: PanelHost, _ notch: NotchWindow) {
+        guard !closed else { return }
+        let activity = withObservationTracking { host.activity } onChange: { [weak self, weak host, weak notch] in
+            Task { @MainActor in if let self, let host, let notch { self.followTask(host, notch) } }
+        }
+        let was = notch.task
+        notch.task = switch activity {
+        case .thinking: "Thinking"
+        case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
+        default: nil
+        }
+        if was != nil, activity == .ready { notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
+        if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
+        if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
 
     func show() { renderer?.show(); render() }
@@ -915,7 +960,8 @@ final class RunUI: NSObject {
             recent.insert((c.humanLabel, .running, Date()), at: 0)
             if recent.count > 8 { recent.removeLast() }
         case .executed(_, let o):
-            model.statusLine = "\(o.result.detail)\(o.verification.observed.isEmpty ? "" : " · \(o.verification.observed)")"
+            // Only the voice path has a running chip. A step of the panel's request is on the notch already (`followTask`).
+            if running != nil { model.statusLine = "\(o.result.detail)\(o.verification.observed.isEmpty ? "" : " · \(o.verification.observed)")" }
             let state: OverlayModel.Chip.State = o.verification.outcome == .verified ? .verified : (o.verification.outcome == .failed ? .failed : .unknown)
             if let i = model.chips.lastIndex(where: { $0.state == .running }) { model.chips[i].state = state }
             if let i = recent.firstIndex(where: { $0.state == .running }) { recent[i].state = state }
@@ -1116,15 +1162,16 @@ final class RunUI: NSObject {
     /// At launch, after the screen is unlocked and once a lost permission is back. Never while the person is away.
     func restoreLive() {
         guard liveByDefault, !model.live, !suspended, handsFree?.isAway != true, !UserDefaults.standard.bool(forKey: Self.liveOffKey) else { return }
-        applyLive(true, notice: "SpaceWalk acts for real. Press Esc twice to stop it.")
+        applyLive(true, asked: false, notice: "SpaceWalk acts for real. Press Esc twice to stop it.")
     }
-    private func applyLive(_ on: Bool, notice: String) {
+    private func applyLive(_ on: Bool, asked: Bool = true, notice: String) {
         guard let onSetLive else { return }
         let before = timesAway
         Task { [weak self] in
             let why = await onSetLive(on) { self?.timesAway == before }
             guard let self, !self.closed else { return }
             if let why {
+                if !asked, self.timesAway != before { return self.show(notice: "SpaceWalk stopped while you were away.") }   // coming back tries again
                 let alert = NSAlert()
                 alert.messageText = "Live actions are still off"
                 alert.informativeText = why
@@ -1134,6 +1181,7 @@ final class RunUI: NSObject {
             guard on == LiveInput.isSwitchedOn else { return }   // turned off while this was waiting
             self.model.live = on; self.model.dryRun = !on
             if on { self.renderer?.show() }
+            if on, asked { self.onShowPanel?() }   // coming back by itself, it opens nothing
             self.show(notice: notice)
             self.render()
         }

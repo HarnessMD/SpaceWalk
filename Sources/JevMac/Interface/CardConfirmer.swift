@@ -65,6 +65,9 @@ public final class CardConfirmer: ConfirmationCommands {
 
     public func stopAll() { onStopAll() }
 
+    /// A spoken "no": declines the card on screen, if there is one.
+    public func decline() { if let card { resolve(id: card.id, decision: .no) } }
+
     /// Teardown, for good: every open question is answered No, the card goes, and any later
     /// question is No without waiting.
     public func retire() {

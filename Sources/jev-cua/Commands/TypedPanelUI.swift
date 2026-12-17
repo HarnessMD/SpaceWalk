@@ -151,9 +151,8 @@ final class TypedPanelUI {
     /// The notch opens the same window for both the task and its inline question.
     func open() { show() }
 
-    /// A spoken request. The panel shows it, also after it was closed: nothing runs out of sight.
+    /// A spoken request. The notch shows it, with Stop, so the panel stays where it is, open or closed.
     func submit(_ words: String) {
-        show()
         panel.host.submit(words)
     }
 
@@ -184,7 +183,6 @@ final class TypedPanelUI {
         monitor?.stop(); monitor = watch
         LiveInput.setSwitch(true)
         live.isOn = true
-        show()
         return nil
     }
 
