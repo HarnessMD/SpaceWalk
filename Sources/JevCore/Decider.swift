@@ -57,16 +57,18 @@ public struct DecisionBatch: Codable, Sendable, Equatable {
     /// Verbatim spans of the user's words that a typed action may use.
     public var spans: SpanSet
     public var lastResult: ActionResult?
+    /// The step `lastResult` belongs to, in plain words. It can name a control, so it is as untrusted as the screen.
+    public var lastStep: String?
     public var lastVerification: Verification?
     /// False while the user is speaking or when the step's risk is high or above.
     public var includeSpeculativeNext: Bool
 
     public init(snapshotId: String, intentEpoch: Int, utterance: Utterance, customInstructions: String,
                 observation: Observation, candidates: [Candidate], spans: SpanSet,
-                lastResult: ActionResult? = nil, lastVerification: Verification? = nil, includeSpeculativeNext: Bool = false) {
+                lastResult: ActionResult? = nil, lastStep: String? = nil, lastVerification: Verification? = nil, includeSpeculativeNext: Bool = false) {
         self.snapshotId = snapshotId; self.intentEpoch = intentEpoch; self.utterance = utterance
         self.customInstructions = customInstructions; self.observation = observation; self.candidates = candidates
-        self.spans = spans; self.lastResult = lastResult; self.lastVerification = lastVerification
+        self.spans = spans; self.lastResult = lastResult; self.lastStep = lastStep; self.lastVerification = lastVerification
         self.includeSpeculativeNext = includeSpeculativeNext
     }
 }
@@ -124,15 +126,17 @@ public struct StepDecisions: Codable, Sendable, Equatable {
     public var preparedNext: PreparedStep?
     public var backend: String
     public var latencyMs: Double
+    /// What the call cost, where the backend says so.
+    public var usage: Usage?
 
     public init(snapshotId: String, intentEpoch: Int, forMe: BoolDecision, requestComplete: BoolDecision,
                 action: StepAction, actionP: Double, textSpan: String? = nil, risk: RiskDecision,
                 lastActionWorked: BoolDecision? = nil, taskDone: BoolDecision, preparedNext: PreparedStep? = nil,
-                backend: String, latencyMs: Double) {
+                backend: String, latencyMs: Double, usage: Usage? = nil) {
         self.snapshotId = snapshotId; self.intentEpoch = intentEpoch; self.forMe = forMe
         self.requestComplete = requestComplete; self.action = action; self.actionP = actionP; self.textSpan = textSpan
         self.risk = risk; self.lastActionWorked = lastActionWorked; self.taskDone = taskDone
-        self.preparedNext = preparedNext; self.backend = backend; self.latencyMs = latencyMs
+        self.preparedNext = preparedNext; self.backend = backend; self.latencyMs = latencyMs; self.usage = usage
     }
 
     /// True when every id and span in the answer comes from the batch it answers. The session

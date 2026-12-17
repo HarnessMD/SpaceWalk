@@ -85,13 +85,9 @@ public final class GeminiDecision2DeciderAdapter: Decider, Sendable {
 
     static func buildQuestions(for batch: DecisionBatch) -> [String: GeminiDecisionQuestion] {
         var actionCriteria: [String: String] = [:]
-        for c in batch.candidates.prefix(maxOfferedCandidates) {
-            let labelNote = c.label.map { " (\($0))" } ?? ""
-            actionCriteria[DeciderPromptBuilder.wireCandidateKey(c.id)] = "\(c.summary)\(labelNote)"
-        }
-        actionCriteria["wait"] = "Wait for more user speech or UI update"
-        actionCriteria["ask_vision"] = "Request vision fallback because text observation is insufficient"
-        if batch.lastResult != nil { actionCriteria["done"] = "User request is already finished" }
+        var offered = batch
+        offered.candidates = Array(batch.candidates.prefix(maxOfferedCandidates))
+        for option in DeciderPromptBuilder.actionOptions(for: offered) { actionCriteria[option.key] = option.description }
 
         let riskCriteria = DeciderPromptBuilder.riskLevelDescriptions.map(\.description)
 
@@ -198,7 +194,8 @@ public final class GeminiDecision2DeciderAdapter: Decider, Sendable {
             taskDone: taskDone,
             preparedNext: nil,
             backend: backendName,
-            latencyMs: response.latencyMs
+            latencyMs: response.latencyMs,
+            usage: Usage(inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens)
         )
 
         guard step.isConsistent(with: batch) else {

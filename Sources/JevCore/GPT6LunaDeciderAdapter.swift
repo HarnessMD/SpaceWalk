@@ -177,7 +177,8 @@ public final class GPT6LunaDeciderAdapter: Decider, Sendable {
             taskDone: taskDone,
             preparedNext: nil,
             backend: backendName,
-            latencyMs: response.latencyMs
+            latencyMs: response.latencyMs,
+            usage: Usage(inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens)
         )
 
         guard step.isConsistent(with: batch) else {
