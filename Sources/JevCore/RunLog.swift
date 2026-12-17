@@ -32,6 +32,9 @@ public final class RunLog: @unchecked Sendable {
         public var duplicateDispatches: Int = 0
         /// "typesafe" or "gateway" (absent in runs before 2026-09-28, which were all TypeSafe).
         public var endpoint: String? = nil
+        public var inputToActionP50Ms: Double?
+        public var inputToActionP95Ms: Double?
+        public var hostedMisses: Int? = 0
         public var jevLatencyMs: [Double] = []
         public var lastWordToDispatchMs: [Double] = []
         public var clauseToResponseMs: [Double] = []
@@ -47,7 +50,7 @@ public final class RunLog: @unchecked Sendable {
     public let directory: URL
     public let redact: Bool
     private let handle: FileHandle?
-    private let state = OSAllocatedUnfairLock(uncheckedState: (summary: Summary?.none, seenDispatch: Set<String>()))
+    private let state = OSAllocatedUnfairLock(uncheckedState: (summary: Summary?.none, seenDispatch: Set<String>(), actionTimes: [Double]()))
     private let encoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; return e }()
 
     public init(runsRoot: URL, redact: Bool, appVersion: String = "0.1.0") throws {
@@ -84,6 +87,15 @@ public final class RunLog: @unchecked Sendable {
 
     // MARK: Summary accounting
 
+    func recordHostedStep(decision: Double?, action: Double?, missed: Bool) {
+        log("hosted_step", ["input_to_decision_ms": decision.map(JSONValue.number) ?? .null,
+                            "input_to_action_ms": action.map(JSONValue.number) ?? .null, "missed": .bool(missed)])
+        state.withLockUnchecked {
+            if let action { $0.actionTimes.append(action) }
+            if missed { $0.summary?.hostedMisses? += 1 }
+        }
+    }
+
     public func recordJev(_ resp: JevResponse) {
         state.withLockUnchecked {
             $0.summary?.jevCalls += 1
@@ -119,7 +131,7 @@ public final class RunLog: @unchecked Sendable {
     public func recordSnapshot(axCalls: Int) { state.withLockUnchecked { $0.summary?.axCallsPerSnapshot.append(axCalls) } }
 
     public func close() {
-        var summary = state.withLockUnchecked { $0.summary }
+        var summary = self.summary
         summary?.endedAt = ISO8601DateFormatter().string(from: Date())
         if let summary, let data = try? { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .prettyPrinted]; return try e.encode(summary) }() {
             try? data.write(to: directory.appending(path: "summary.json"))
@@ -127,7 +139,13 @@ public final class RunLog: @unchecked Sendable {
         try? handle?.close()
     }
 
-    public var summary: Summary? { state.withLockUnchecked { $0.summary } }
+    public var summary: Summary? {
+        let (summary, times) = state.withLockUnchecked { ($0.summary, $0.actionTimes.sorted()) }
+        guard var summary, !times.isEmpty else { return summary }
+        summary.inputToActionP50Ms = (times[(times.count - 1) / 2] + times[times.count / 2]) / 2
+        summary.inputToActionP95Ms = times[Int(ceil(Double(times.count) * 0.95)) - 1]
+        return summary
+    }
 
     static func percentile(_ values: [Double], _ p: Double) -> Double? {
         guard !values.isEmpty else { return nil }

@@ -113,6 +113,7 @@ public final class JevClient: JevDeciding, Sendable {
 
         var attempt = 0
         while true {
+            if Task.isCancelled { throw JevError.cancelled }
             attempt += 1
             let t0 = Mono.now()
             let (data, http) = try await post("/v1/systemone", body: body)

@@ -7,8 +7,7 @@ import os
 // 2. Swapping to hosted Jev or gpt-6-luna takes effect on the next step, no restart.
 // 3. Keys live in the Keychain (`CredentialStoring`) and are validated before save/activation.
 // 4. Cost cap and payload disclosure (`DeciderBackendID`, `HostedCostTracker`).
-// 5. Any hosted error, timeout, malformed answer, or cost-cap hit falls back to Eos for that
-//    step and writes a structured entry to the local audit log (`DeciderAuditLogging`).
+// 5. Realtime hosted steps never start a fallback. Timeouts propagate to every caller.
 
 // MARK: - Backend catalog & disclosure
 
@@ -192,6 +191,23 @@ public actor HostedCostTracker {
         return cap > 0 && dailySpendUSD < cap
     }
 
+    // Budget one packed request (research/18) before sending it. A cancelled call
+    // retains the estimate. A reply replaces it with actual usage in the same UTC day.
+    fileprivate struct Reservation: Sendable {
+        let day: String
+        let cost: Double
+    }
+    @TaskLocal fileprivate static var reservation: Reservation?
+
+    fileprivate func reserve(_ backend: DeciderBackendID) -> Reservation? {
+        rolloverIfNeeded()
+        let cost = 5300.0 / 1_000_000 * backend.pricePerMillionInputTokensUSD
+        guard dailySpendUSD + cost <= Double(dailyCapCents) / 100 else { return nil }
+        dailySpendUSD += cost
+        callCount += 1
+        return Reservation(day: currentDayUTC, cost: cost)
+    }
+
     /// Records token usage from one completed hosted call and returns that call's USD cost.
     @discardableResult
     public func recordUsage(backend: DeciderBackendID, inputTokens: Int, outputTokens: Int) -> Double {
@@ -199,8 +215,13 @@ public actor HostedCostTracker {
         let inCost = (Double(max(0, inputTokens)) / 1_000_000.0) * backend.pricePerMillionInputTokensUSD
         let outCost = (Double(max(0, outputTokens)) / 1_000_000.0) * backend.pricePerMillionOutputTokensUSD
         let cost = inCost + outCost
-        dailySpendUSD += cost
-        callCount += 1
+        if let reservation = Self.reservation {
+            guard !Task.isCancelled, reservation.day == currentDayUTC else { return reservation.cost }
+            dailySpendUSD += cost - reservation.cost
+        } else {
+            dailySpendUSD += cost
+            callCount += 1
+        }
         return cost
     }
 
@@ -333,12 +354,12 @@ public struct RunLogDeciderAuditLogger: DeciderAuditLogging, Sendable {
 /// - Swaps on the next step with no restart.
 /// - Validates hosted keys before saving to `CredentialStoring` (Keychain) or activating.
 /// - Enforces a daily `HostedCostTracker` cap before outbound calls.
-/// - Falls back to local `eos-0.8b` per step on hosted errors, timeouts, malformed/inconsistent
-///   answers, or cap exhaustion, writing each fallback to `DeciderAuditLogging`.
+/// - Only callers outside the realtime loop may fall back on non-timeout errors or cap exhaustion.
 public actor SwappableDecider: Decider {
     public typealias HostedFactory = @Sendable (_ apiKey: String, _ costTracker: HostedCostTracker) throws -> any Decider
 
-    public nonisolated let name = "swappable"
+    private nonisolated let selection = OSAllocatedUnfairLock(initialState: DeciderBackendID.eos)
+    public nonisolated var name: String { selection.withLock { $0.displayName } }
     private nonisolated let liveCapabilities: OSAllocatedUnfairLock<DeciderCapabilities>
 
     /// Reflects the currently active backend's capabilities (`hosted == false` on local Eos,
@@ -393,6 +414,7 @@ public actor SwappableDecider: Decider {
     /// Preserves every saved Keychain key (human decision SWL-21); use `removeKey(_:)` to delete one.
     public func useLocal() async {
         let prev = activeBackend
+        selection.withLock { $0 = .eos }
         activeBackend = .eos
         activeHostedDecider = nil
         let localCaps = localDefault.capabilities
@@ -511,6 +533,7 @@ public actor SwappableDecider: Decider {
             await costTracker.setDailyCapCents(cap)
         }
         let prev = activeBackend
+        selection.withLock { $0 = backend }
         activeBackend = backend
         activeHostedDecider = built
         let hostedCaps = built.capabilities
@@ -536,11 +559,14 @@ public actor SwappableDecider: Decider {
         if Task.isCancelled { throw DeciderError.cancelled }
 
         guard activeBackend.isHosted, let hosted = activeHostedDecider else {
+            guard HostedStep.current == nil else { throw DeciderError.cancelled }
             return try await localDefault.decide(batch)
         }
 
         let requested = activeBackend
-        guard await costTracker.canSpend() else {
+        guard !HostedStep.localStep else { throw DeciderError.cancelled }
+        let realtime = HostedStep.current != nil
+        guard let reservation = await costTracker.reserve(requested) else {
             let snap = await costTracker.snapshot()
             await auditLog.record(
                 DeciderAuditEvent(
@@ -549,13 +575,14 @@ public actor SwappableDecider: Decider {
                     snapshotId: batch.snapshotId,
                     intentEpoch: batch.intentEpoch,
                     requestedBackend: requested.rawValue,
-                    actualBackend: localDefault.name,
-                    fellBack: true,
+                    actualBackend: realtime ? requested.rawValue : localDefault.name,
+                    fellBack: !realtime,
                     reason: "daily hosted cost cap ($\(String(format: "%.2f", snap.dailyCapUSD))) reached",
                     dailySpendUSD: snap.dailySpendUSD,
                     dailyCapUSD: snap.dailyCapUSD
                 )
             )
+            if realtime { throw DeciderError.unavailable("Daily hosted cost cap reached") }
             return try await runLocalFallback(
                 batch: batch,
                 requested: requested,
@@ -563,10 +590,13 @@ public actor SwappableDecider: Decider {
             )
         }
 
-        let timeoutMs = hostedTimeoutMs
+        let timeoutMs = min(hostedTimeoutMs, 900)
         do {
             let step = try await Self.runWithTimeout(timeoutMs: timeoutMs) {
-                try await hosted.decide(batch)
+                try await HostedCostTracker.$reservation.withValue(reservation) {
+                    try Task.checkCancellation()
+                    return try await hosted.decide(batch)
+                }
             }
             guard step.isConsistent(with: batch) else {
                 throw DeciderError.malformed("hosted answer failed DecisionBatch consistency check")
@@ -594,12 +624,15 @@ public actor SwappableDecider: Decider {
         } catch is CancellationError {
             throw DeciderError.cancelled
         } catch let err as DeciderError {
+            if case .timedOut = err { throw err }
+            if realtime || Task.isCancelled { throw err }
             return try await runLocalFallback(
                 batch: batch,
                 requested: requested,
                 reason: Self.describe(err)
             )
         } catch {
+            if realtime || Task.isCancelled { throw error }
             return try await runLocalFallback(
                 batch: batch,
                 requested: requested,

@@ -108,7 +108,7 @@ import Testing
         #expect(reusedOut.backend == "jev")
     }
 
-    @Test func fallsBackToEosOnHostedErrorOrTimeoutAndWritesAuditLog() async throws {
+    @Test func fallsBackOnHostedErrorButPropagatesTimeout() async throws {
         let local = StubDecider(name: "eos-0.8b", hosted: false) { Self.step(for: $0, backend: "eos-0.8b") }
         let creds = InMemoryCredentialStore(initial: [.jev: "valid-key"])
         let audit = RecordingDeciderAuditLog()
@@ -128,7 +128,7 @@ import Testing
         #expect(await failingRouter.activeBackend == .jev, "fallback is per step; selection stays intact")
         #expect(await audit.events.contains { $0.kind == .fallbackToLocal && $0.fellBack && $0.requestedBackend == "jev" && $0.actualBackend == "eos-0.8b" })
 
-        // 2. Hosted timeout -> falls back to Eos + audit log.
+        // 2. Timeout leaves the reservation charged and never starts Eos.
         let timeoutAudit = RecordingDeciderAuditLog()
         let slowRouter = SwappableDecider(
             localDefault: local,
@@ -145,9 +145,11 @@ import Testing
             hostedTimeoutMs: 60
         )
         #expect(await slowRouter.switchToHosted(.gpt6Luna) == true)
-        let timedOutStep = try await slowRouter.decide(Self.sampleBatch())
-        #expect(timedOutStep.backend == "eos-0.8b")
-        #expect(await timeoutAudit.events.contains { $0.kind == .fallbackToLocal && $0.reason.contains("timed out") })
+        await #expect(throws: DeciderError.timedOut(afterMs: 60)) { try await slowRouter.decide(Self.sampleBatch()) }
+        #expect(await timeoutAudit.events.allSatisfy { $0.kind != .fallbackToLocal })
+        let spent = await slowRouter.costTracker.snapshot()
+        #expect(spent.callCount == 1)
+        #expect(abs(spent.dailySpendUSD - 0.00053) < 0.000001)
     }
 
     @Test func costCapPreventsOutboundCallAndFallsBackToEosWithAuditLog() async throws {

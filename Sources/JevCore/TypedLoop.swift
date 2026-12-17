@@ -52,7 +52,7 @@ public actor TypedLoop {
         case blocked(app: String)
         /// A step was refused, declined or failed. One sentence for the panel.
         case failed(String)
-        case tooManySteps
+        case tooManySteps, tooSlow
         /// A newer request, a stop or a takeover came in between.
         case cancelled
         /// A dry run went as far as it can. The steps it showed, in a person's words.
@@ -83,6 +83,9 @@ public actor TypedLoop {
     private let app: @Sendable () async -> AppIdentity?
     private let run: Run
     private let dryRun: @Sendable () -> Bool
+    private let log: RunLog?
+    private let notice: @Sendable (String) -> Void
+    private var pending: Task<StepDecisions, Error>?
     private var epoch = 0
     private var shown: [(action: Action, words: String)] = []
     /// The user's words of the latest request, for `resume`.
@@ -102,12 +105,15 @@ public actor TypedLoop {
     ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
+                log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in },
                 mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
+        self.log = log; self.notice = notice
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
     public func stop() async {
+        pending?.cancel()
         epoch += 1
         await perception.readText(false)
     }
@@ -118,13 +124,14 @@ public actor TypedLoop {
     private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch }
 
     /// The same request again, from a fresh look at the screen. Nothing happens if there was none.
-    public func resume() async -> End {
+    public func resume(input: Double = Mono.now()) async -> End {
         guard let words else { return .cancelled }
-        return await start(words)
+        return await start(words, input: input)
     }
 
     /// `raw` is the user's own words, never screen text. Replaces a request that is still running.
-    public func start(_ raw: String) async -> End {
+    public func start(_ raw: String, input: Double = Mono.now()) async -> End {
+        pending?.cancel()
         epoch += 1
         acted = []; typed = []
         words = raw
@@ -132,24 +139,34 @@ public actor TypedLoop {
         let mine = epoch, dry = dryRun()
         running += 1
         await perception.readText(true)
-        let end = await go(raw, mine, dry)
+        let end = await go(raw, mine, dry, input)
         running -= 1
         if running == 0 { await perception.readText(false) }
-        guard dry, mine == epoch, !shown.isEmpty else { return end }
+        guard dry, mine == epoch, end != .tooSlow, !shown.isEmpty else { return end }
         switch end {
         case .cancelled, .failed, .unreadable: return end
         default: return .shown(shown.map(\.words))
         }
     }
 
-    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool) async -> End {
+    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
+        var since = input, misses = 0
+        func retry(_ model: String) -> Bool {
+            misses += 1
+            guard misses < 2 else { return false }
+            notice("Still waiting for " + model)
+            since = Mono.now()
+            return true
+        }
         while true {
+            let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
+            let model = decider.name
             let mark = await mark()
             await perception.invalidate()
             let front = await app(), seen = await perception.observe(app: front)
@@ -195,10 +212,25 @@ public actor TypedLoop {
             async let before = limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
+            defer { attempt?.record(in: log) }
             if let local = StepCandidates.localClose(batch) {
                 answer = local
             } else {
-                do { answer = try await decider.decide(batch) } catch {
+                do {
+                    if let attempt {
+                        let call = Task { [decider] in try await attempt.decide(decider, batch) }
+                        pending = call
+                        defer { if mine == epoch { pending = nil } }
+                        answer = try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() }
+                    } else {
+                        answer = try await HostedStep.$localStep.withValue(true) { try await decider.decide(batch) }
+                    }
+                } catch {
+                    if attempt?.missed == true {
+                        guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
+                        guard retry(model) else { return .tooSlow }
+                        continue
+                    }
                     return await isCurrent(mine, mark) ? .undecided : .cancelled
                 }
             }
@@ -247,11 +279,17 @@ public actor TypedLoop {
                     return .repeated
                 }
                 guard steps < limits.steps else { return .tooManySteps }
-                steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 if let speech = SpeechTiming.current {
                     guard await speech.waitIfNeeded(for: pick), await isCurrent(mine, mark) else { return .cancelled }
                 }
-                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended))
+                let selection = Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended)
+                let outcome = await HostedStep.$current.withValue(dryRun ? nil : attempt) { await run(selection) }
+                if attempt?.missed == true {
+                    guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
+                    guard retry(model) else { return .tooSlow }
+                    continue
+                }
+                steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 ended = Mono.now()
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
@@ -274,6 +312,9 @@ public actor TypedLoop {
                 noticed = await settle(from: pick.action.needsFullSettle ? nil : await before, mine)
             }
             guard mine == epoch else { return .cancelled }
+            misses = 0
+            if case .candidate = answer.action { since = ended ?? Mono.now() }
+            else { since = Mono.now() }
         }
     }
 }

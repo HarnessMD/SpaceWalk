@@ -35,7 +35,7 @@ public actor TypedSession: Replanning {
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
             if mode.isDryRun, pick.candidate.targetElementId == nil {
@@ -59,6 +59,7 @@ public actor TypedSession: Replanning {
             log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate, on: pick.observation)) ?? .null, "status": .string(outcome.result.status.rawValue),
                                     "detail": LoggedDecider.isNamedFromPixels(pick.candidate, on: pick.observation) ? .null : log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
                                     "unsure": .bool(pick.unsure), "ms": .number((Mono.now() - at) * 1000)])
+            if HostedStep.current?.missed == true { return outcome }
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome
@@ -67,12 +68,14 @@ public actor TypedSession: Replanning {
     }
 
     public func replan(_ instruction: String) async {
+        let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
-        await begin { await $0.start(instruction) }
+        await begin { await $0.start(instruction, input: input) }
     }
     public func continueTask() async {
+        let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["resumed": .bool(true), "dry_run": .bool(dryRun())])
-        await begin { await $0.resume() }
+        await begin { await $0.resume(input: input) }
     }
 
     /// One request at a time: the one before is told to stop, and its step in flight ends first.
@@ -122,6 +125,7 @@ public actor TypedSession: Replanning {
         case .repeated: "I was about to do the same step again, so I stopped."
         case .unreadable(let app): "I can't read \(app) right now, so I stopped."
         case .blocked(let app): "\(app) is on the blocked list, so SpaceWalk doesn't click or type in it. Nothing was done."
+        case .tooSlow: "Two steps in a row missed the time limit, so I stopped."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
         }
@@ -166,6 +170,7 @@ struct LoggedDecider: Decider {
         }
         do {
             let answer = try await inner.decide(batch)
+            try Task.checkCancellation()
             SpeechTiming.current?.decision(log, at: Mono.now())
             let outcome = switch answer.action {
             case .candidate: "candidate"

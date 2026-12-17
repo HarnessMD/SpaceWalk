@@ -502,8 +502,10 @@ public actor ActionRunner {
                 // Nothing to point at (opening an app, a menu command): the panel and the notch still name the step.
                 cursor(AgentCursorState(.acting, label: plain))
             }
+            guard HostedStep.current?.allowsStart() != false else { return .refused("The step took too long.") }
             guard SpeechTiming.current?.claim() != false else { return .cancelled("You kept speaking.") }
             ownActivationUntil = .infinity
+            HostedStep.current?.started(at: Mono.now())
             let out = await inner.execute(c, observation: fresh)
             ownActivationUntil = now() + Self.ownActivationGrace
             // SpaceWalk itself opened an app: the pin may follow it, and only to that app.
@@ -654,7 +656,12 @@ public actor ActionRunner {
 
     /// Sends one click, then watches the window for a second and a half.
     private func send(_ click: InputEvent, to spot: ClearText, label: String, plain: String?, started: Int) async -> Outcome {
-        do { try await sink.post(click) } catch EventSinkError.covered {
+        guard HostedStep.current?.allowsStart() != false else { return .refused("The step took too long.") }
+        let sentAt = Mono.now()
+        do {
+            try await sink.post(click)
+            HostedStep.current?.started(at: sentAt)
+        } catch EventSinkError.covered {
             return .refused(Self.covered(spot.text, app: spot.look.app.name))
         } catch EventSinkError.pointerMoved {
             if epoch == started { takeOver() }   // seen here before the input monitor reported it
@@ -724,7 +731,11 @@ public actor ActionRunner {
         let box = AnswerBox()
         let confirmer = self.confirmer
         let ms = timing.confirmTimeoutMs
-        let asking = Task { box.resolve(await confirmer.confirm(request)) }
+        let asking = Task {
+            let answer = await confirmer.confirm(request)
+            if answer == .yes { HostedStep.current?.confirmed() }
+            box.resolve(answer)
+        }
         let deadline = Task { try? await Task.sleep(for: .milliseconds(ms)); if !Task.isCancelled { box.resolve(.timedOut) } }
         openQuestion = box
         let answer = await box.wait()
@@ -1021,10 +1032,18 @@ public actor ActionRunner {
                 return .outcome(.cancelled(cutDuring))
             }
             for event in group {
+                if posted == 0, HostedStep.current?.allowsStart() == false {
+                    return .outcome(.refused("The step took too long."))
+                }
                 if posted == 0, SpeechTiming.current?.claim() == false {
                     return .outcome(.cancelled("You kept speaking."))
                 }
-                do { try await sink.post(event); posted += 1 } catch EventSinkError.backgroundUnavailable where posted == 0 {
+                let sentAt = Mono.now()
+                do {
+                    try await sink.post(event)
+                    if posted == 0 { HostedStep.current?.started(at: sentAt) }
+                    posted += 1
+                } catch EventSinkError.backgroundUnavailable where posted == 0 {
                     return .needsPointer
                 } catch EventSinkError.covered {
                     note(.posted(action: label, events: posted))

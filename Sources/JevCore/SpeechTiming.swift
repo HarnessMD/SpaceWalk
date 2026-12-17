@@ -4,7 +4,7 @@ import Synchronization
 /// Scoped to the spoken request and inherited by the panel's child tasks.
 public final class SpeechTiming: Sendable {
     @TaskLocal public static var current: SpeechTiming?
-    private let start: TimeInterval?
+    let start: TimeInterval?
     private let early: Action?
     private let ordinaryAt: TimeInterval
     private struct State {

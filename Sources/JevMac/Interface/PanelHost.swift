@@ -7,6 +7,8 @@ import class JevCore.ActingLock
 import struct JevCore.AgentCursorState
 import protocol JevCore.Replanning
 import enum JevCore.SessionEvent
+import enum JevCore.Mono
+import enum JevCore.RequestTiming
 import enum JevCore.WindowVisibility
 
 /// The host behind the panel: `PanelCommands` over a real `ActionRunner` (god, phase 2).
@@ -100,6 +102,7 @@ public final class PanelHost: PanelCommands {
     /// The Resume button: the only way back after a takeover. Cancelled steps stay cancelled;
     /// the loop plans the task again from a fresh observation.
     public func resume() {
+        let input = Mono.now()
         pending = Task {
             guard take() else { return }
             defer { lock?.release(.panel) }
@@ -108,13 +111,14 @@ public final class PanelHost: PanelCommands {
             reason = nil; notice = nil; interrupted = false
             await sync()
             await runner.taskStarted()
-            await replanner.continueTask()
+            await RequestTiming.$submitted.withValue(input) { await replanner.continueTask() }
             await runner.taskEnded()
         }
     }
 
     /// A fresh instruction: resume (after a takeover or a stop), start a new task, then replan.
     public func submit(_ draft: String) {
+        let input = Mono.now()
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         pending = Task {
@@ -129,7 +133,7 @@ public final class PanelHost: PanelCommands {
             reason = nil; step = nil; done = 0; notice = nil; interrupted = false
             await sync()
             await runner.taskStarted()
-            await replanner.replan(text)
+            await RequestTiming.$submitted.withValue(input) { await replanner.replan(text) }
             await runner.taskEnded()
         }
     }
