@@ -15,6 +15,9 @@ public protocol Perceiving: Sendable {
     /// observation is empty and `unavailable`; it is never of another app.
     func observe(app pinned: AppIdentity?) async -> Observation
     func invalidate() async
+    /// Whether two ids, each from its own look, stand for one and the same thing on the screen, whatever it
+    /// says now. False when that cannot be told. A wrapper must pass this on.
+    func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool
 }
 
 extension Perceiving {
@@ -24,6 +27,8 @@ extension Perceiving {
         guard let pinned, !front.app.isSame(as: pinned) else { return front }
         return .unavailable(pinned)
     }
+    /// For perception whose ids already stand for the thing itself.
+    public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool { id == other }
 }
 
 public struct ExecutionOutcome: Sendable, Equatable {

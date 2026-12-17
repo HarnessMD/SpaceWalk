@@ -36,6 +36,9 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var refs: [String: AXUIElement] = [:]
     private var refsSnapshot = ""
     private var refsPid: pid_t = 0
+    /// The references behind the last looks somebody asked for, for `isSame`. Background reads are left out: many
+    /// can come in while a confirmation card is open.
+    private var handedOut: [(snapshotId: String, refs: [String: AXUIElement])] = []
     private let log: RunLog?
     private let walk: Bool
     private var warming: Task<Void, Never>?
@@ -66,8 +69,23 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func observe(app pinned: AppIdentity?) async -> Observation {
         if pinned != self.pinned { self.pinned = pinned; cached = nil }
+        let seen = current()
+        if handedOut.last?.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen.snapshotId, refs)] }
+        return seen
+    }
+
+    private func current() -> Observation {
         if let c = cached, (Mono.now() - c.takenAt) * 1000 < Double(Config.snapshotTtlMs) { return c }
         return snapshot()
+    }
+
+    public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool {
+        func ref(_ id: String, _ snapshotId: String) -> AXUIElement? { handedOut.last { $0.snapshotId == snapshotId }?.refs[id] }
+        let a = ref(id, snapshotId), b = ref(other, otherSnapshotId)
+        let same = a.flatMap { a in b.map { CFEqual(a, $0) } }
+        // An app that hands out a new reference on every look would have its steps refused, so count them.
+        log?.log("same_element", ["same": .bool(same == true), "known": .bool(same != nil)])
+        return same == true
     }
 
     private func snapshot() -> Observation {
@@ -131,9 +149,11 @@ public actor MacPerception: Perceiving, ElementResolving {
         warming = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))   // let the UI settle after the event
             guard !Task.isCancelled, let self else { return }
-            _ = await self.observe(app: self.pinned)
+            await self.refresh()
         }
     }
+
+    private func refresh() { _ = current() }
 
     public func resolve(elementId: String, snapshotId: String) async -> ElementRef? {
         guard snapshotId == refsSnapshot, let ref = refs[elementId],

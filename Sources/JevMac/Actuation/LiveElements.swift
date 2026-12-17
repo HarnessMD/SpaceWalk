@@ -38,6 +38,10 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
 
     public func invalidate() async { await base.invalidate() }
 
+    public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool {
+        await base.isSame(id, in: snapshotId, as: other, in: otherSnapshotId)
+    }
+
     /// The app the runner last observed: keys and text go to its process.
     public var targetPid: pid_t? { lock.withLock { pid } }
 

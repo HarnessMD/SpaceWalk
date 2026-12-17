@@ -103,10 +103,10 @@ public actor ActionRunner {
         /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
         /// that needs a Yes and has no span is refused: its text is not the user's words.
         public var span: Range<Int>?
-        /// The target element as it was when the step was decided, and the list it was in. Element ids are
+        /// The target element as it was when the step was decided, and the look it was in. Element ids are
         /// per-walk indices, so the fresh look finds it again by what it is (`ElementTracker.find`).
         public var decided: Element?
-        public var decidedAmong: [Element] = []
+        public var decidedOn: Observation?
         /// The app the step was decided in. It never runs in another one: a key has no element to check.
         public var app: AppIdentity?
         public init(_ action: AgentAction, modelRiskHigh: Bool = false, modelUnsure: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
@@ -356,7 +356,7 @@ public actor ActionRunner {
         }
         // The same element under the id this look gave it. Not found, or not for certain: refused below.
         let target = step.action.elementId.flatMap { id in
-            step.decided.map { ElementTracker.find($0, from: step.decidedAmong, in: observation.elements) } ?? observation.element(id: id)
+            step.decided.map { ElementTracker.find($0, from: step.decidedOn?.elements ?? [], in: observation.elements) } ?? observation.element(id: id)
         }
         if let target { step.action = step.action.retargeted(to: target.id) }
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
@@ -368,8 +368,12 @@ public actor ActionRunner {
         }
         if let decidedIn = step.app, !observation.app.isSame(as: decidedIn) { return .refused(Self.screenChanged(plain)) }
         targetApp = observation.app.pid
-        if let d = step.decided, target == nil {
-            return .refused(Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField)))
+        if let d = step.decided {
+            let gone = Self.screenChanged(Self.plainLabel(step.action, target: d, focused: observation.focusedField))
+            guard let t = target else { return .refused(gone) }
+            // Asked every time, so the log shows how often an app fails it.
+            let same = await perception.isSame(d.id, in: step.decidedOn?.snapshotId ?? "", as: t.id, in: observation.snapshotId)
+            if !same, ElementTracker.couldBeAnotherRow(d, in: step.decidedOn?.elements ?? []) || ElementTracker.couldBeAnotherRow(t, in: observation.elements) { return .refused(gone) }
         }
 
         // 1. The safety decision, on the fresh screen.
@@ -399,7 +403,9 @@ public actor ActionRunner {
             fresh = await look(taskApp)
             if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
             if step.action.elementId != nil {
-                guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements) else {
+                // The Yes was for that very thing, not for another one like it.
+                guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements),
+                      await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId) else {
                     return epoch == started ? .refused(Self.screenChanged(plain))
                                             : .cancelled(cutBefore)
                 }
@@ -921,10 +927,10 @@ public struct GatedExecutor: Executing {
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
     /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, among: [Element] = [], riskHigh: Bool = false, unsure: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, on seen: Observation? = nil, riskHigh: Bool = false, unsure: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
         func step(_ a: AgentAction) -> ActionRunner.Step {
             var s = ActionRunner.Step(a, modelRiskHigh: riskHigh, modelUnsure: unsure, origin: c, span: span, decided: decided, app: app)
-            s.decidedAmong = among
+            s.decidedOn = seen
             return s
         }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
@@ -949,8 +955,10 @@ public struct GatedExecutor: Executing {
                              verification: Verification(dispatchId: "", expected: candidate.expectedPostcondition, observed: "",
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
-        let steps = Self.steps(for: candidate, span: span(candidate),
-                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, among: observation.elements, riskHigh: riskHigh, unsure: unsure, app: observation.app)
+        let decided = candidate.targetElementId.flatMap { observation.element(id: $0) }
+        // Without the element there is nothing to find again but an id, and ids change with every look.
+        guard candidate.targetElementId == nil || decided != nil else { return out(.failed, ActionRunner.screenChanged(nil)) }
+        let steps = Self.steps(for: candidate, span: span(candidate), decided: decided, on: observation, riskHigh: riskHigh, unsure: unsure, app: observation.app)
         guard await runner.enqueue(steps, since: mark) else {
             return out(.failed, await runner.refusal)
         }
