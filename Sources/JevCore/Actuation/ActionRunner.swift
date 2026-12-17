@@ -383,7 +383,7 @@ public actor ActionRunner {
         }
         // The same element under the id this look gave it. Not found, or not for certain: refused below.
         let target = step.action.elementId.flatMap { id in
-            step.decided.map { ElementTracker.find($0, from: step.decidedOn?.elements ?? [], in: observation.elements) } ?? observation.element(id: id)
+            step.decided.map { ElementTracker.find($0, from: step.decidedOn?.elements ?? [], in: observation.elements, texts: (step.decidedOn?.texts ?? [], observation.texts)) } ?? observation.element(id: id)
         }
         if let target { step.action = step.action.retargeted(to: target.id) }
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
@@ -400,7 +400,8 @@ public actor ActionRunner {
             guard let t = target else { return .refused(gone) }
             // Asked every time, so the log shows how often an app fails it.
             let same = await perception.isSame(d.id, in: step.decidedOn?.snapshotId ?? "", as: t.id, in: observation.snapshotId)
-            if !same, ElementTracker.couldBeAnotherRow(d, in: step.decidedOn?.elements ?? []) || ElementTracker.couldBeAnotherRow(t, in: observation.elements) { return .refused(gone) }
+            if !same, ElementTracker.couldBeAnotherRow(d, in: step.decidedOn?.elements ?? [], texts: step.decidedOn?.texts ?? [])
+                || ElementTracker.couldBeAnotherRow(t, in: observation.elements, texts: observation.texts) { return .refused(gone) }
         }
 
         // 1. The safety decision, on the fresh screen.
@@ -431,7 +432,7 @@ public actor ActionRunner {
             if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
             if step.action.elementId != nil {
                 // The Yes was for that very thing, not for another one like it.
-                guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements),
+                guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements, texts: (observation.texts, fresh.texts)),
                       await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId) else {
                     return epoch == started ? .refused(Self.screenChanged(plain))
                                             : .cancelled(cutBefore)
@@ -528,19 +529,23 @@ public actor ActionRunner {
     /// and recognised text are not on `Observation` yet, so they stay nil and the gate asks.
     static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
         GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
-                    modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o), pageHost: o.pageHost)
+                    modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o),
+                    dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains(where: isPlainText)),
+                    pageHost: o.pageHost)
     }
 
-    /// The text around a button, for the OK/Continue/Yes rule: the other elements in the
-    /// target's named container, or with none, every static text and heading on screen.
+    private static func isPlainText(_ e: Element) -> Bool { ["text", "statictext", "heading"].contains(e.role.lowercased()) }
+
+    /// The text around a button, for the OK/Continue/Yes rule: the window's plain text, since nothing says which of
+    /// it is the dialog's, and the other elements in the target's named container, or with none every heading.
     static func dialogText(around target: Element?, in o: Observation) -> String? {
         guard let target else { return nil }
         let near = o.elements.filter { e in
             guard e.id != target.id else { return false }
             if let c = target.container { return e.container == c }
-            return ["text", "statictext", "heading"].contains(e.role.lowercased())
+            return isPlainText(e)
         }
-        let text = near.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+        let text = (near.map(\.text) + o.texts.map(\.text)).filter { !$0.isEmpty }.joined(separator: " ")
         return text.isEmpty ? nil : text
     }
 

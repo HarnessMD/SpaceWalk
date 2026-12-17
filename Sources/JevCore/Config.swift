@@ -203,6 +203,8 @@ public enum Config {
     /// Elements sent in `state` and offered in the target heads per decision; the walk keeps up
     /// to `maxElements` in reading order and the rest is dropped (logged as truncated).
     public static let maxElementsInState = 60
+    /// Lines of plain text kept from one look (`Observation.texts`).
+    public static let maxTexts = 2 * maxElements
     public static let maxElementTextChars = 60
     public static let maxAdoptedLabelChars = 80
     public static let maxTranscriptChars = 400
