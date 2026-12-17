@@ -124,11 +124,10 @@ public struct ScreenReader: Sendable {
 
     /// The windows that lie over the one being read, whose text is not its own. nil when it is not found.
     private static func covers(_ gap: Gap) -> [Frame]? {
-        let windows = ScreenCapture.windowsOnScreen(), display = AXWalker.displayFrame()   // front to back
+        let windows = ScreenCapture.windowsOnScreen()   // front to back
         guard let i = windows.firstIndex(where: { $0.pid == gap.pid && gap.frame.matches($0.frame) }) else { return nil }
         // SpaceWalk's own are not in the frame. The Dock keeps a clear window over the whole screen.
-        return windows[..<i].filter { $0.pid != ProcessInfo.processInfo.processIdentifier }.compactMap(\.frame)
-            .filter { $0.width < display.width || $0.height < display.height }
+        return windows[..<i].filter { $0.pid != ProcessInfo.processInfo.processIdentifier && $0.bundleId != "com.apple.dock" }.compactMap(\.frame)
     }
 
     /// Only for the gap it was asked for: the window may have changed or been blacked out meanwhile.

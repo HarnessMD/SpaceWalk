@@ -46,7 +46,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     /// Background reading (`ScreenReader.background`): whether a request runs, whether capture does, and when a look
     /// last needed it.
     private var inRequest = false, capturing = false, neededAt = 0.0, startAgainAt = 0.0
-    private var isReading = false
+    private var isReading = false, watchesAway = false
     /// Grows with every reading that brings new text; `shownText` is what the last look somebody asked for had.
     private var newText = 0, shownText = 0
     private let blackout: Blackout
@@ -171,6 +171,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         // Only looked up, never asked for: macOS shows its question when capture starts without it.
         guard !capturing, neededAt >= startAgainAt, Permissions.screenRecording() == .authorized else { readNext(); return }
         capturing = true
+        stopWhenAway()
         screen.capture.onFrame.withLock { $0 = { [weak self] in Task { await self?.readNext() } } }
         Task {
             do { try await screen.capture.start() } catch { log?.log("screen_text", ["capture": "failed"]) }
@@ -181,6 +182,18 @@ public actor MacPerception: Perceiving, ElementResolving {
             capturing = false
             if isWanted { wantText() } else { self.screen?.forget() }
         }
+    }
+
+    /// Nothing is captured while the screen is locked or asleep, or another user has it, whatever the request does.
+    /// The next request may start it again.
+    private func stopWhenAway() {
+        guard !watchesAway else { return }
+        watchesAway = true
+        let stop: @Sendable (Notification) -> Void = { [weak self] _ in Task { await self?.readText(false) } }
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil, using: stop)
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil, using: stop)
     }
 
     private var isWanted: Bool { inRequest && Mono.now() - neededAt < Self.captureIdleS }

@@ -535,7 +535,7 @@ public actor ActionRunner {
     static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
         GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
                     modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o),
-                    dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains(where: isPlainText)),
+                    dialogCut: o.truncated || o.texts.count >= Config.maxTexts || (o.texts.isEmpty && !o.elements.contains { $0.fromPixels != true && isPlainText($0) }),
                     pageHost: o.pageHost)
     }
 
