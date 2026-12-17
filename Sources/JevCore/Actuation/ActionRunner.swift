@@ -892,7 +892,7 @@ public actor ActionRunner {
     static func onlyText(_ text: String) -> String { "The app gives me nothing to press at “\(text)”. It's marked on screen: click it yourself." }
     static func mouseBusy(_ text: String) -> String { "You were using the mouse, so I left it alone. “\(text)” is marked on screen: click it yourself." }
     static func cannotSee(_ text: String) -> String { "I clicked “\(text)”, but I can't see whether it did anything." }
-    static func nothingHappened(_ text: String) -> String { "I clicked “\(text)” and nothing has changed yet. It's marked on screen: give it a moment before you click it yourself." }
+    static func nothingHappened(_ text: String) -> String { "I clicked “\(text)” but it may not have worked. It's marked on screen: give it a moment, and if nothing changes, click it yourself." }
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 

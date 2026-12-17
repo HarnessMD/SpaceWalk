@@ -346,19 +346,29 @@ enum PointerClick {
             guard window.pid == pid else { throw EventSinkError.covered }
             return window.id
         }
+        func buttonHeld() -> Bool {
+            [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.combinedSessionState, button: $0) }
+        }
+        // Counted too: a tap on the trackpad can be over before the button is looked at.
+        func presses() -> [UInt32] {
+            [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown].map { CGEventSource.counterForEventType(.combinedSessionState, eventType: $0) }
+        }
+        let before = presses()
         // With a button held down, the move would drag something.
-        guard let home = place(), ![CGMouseButton.left, .right, .center].contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0) }) else { throw EventSinkError.pointerMoved }
+        guard let home = place(), !buttonHeld() else { throw EventSinkError.pointerMoved }
         let target = try window(), back = ScreenPoint(x: home.x, y: home.y)
         let made = try [InputEvent.mouseMove(to: p), .mouseDown(.left, at: p), .mouseUp(.left, at: p), .mouseMove(to: back)].map(CGEventFactory.make)
         for ev in made { ev.flags = [] }   // a plain click, whatever keys are down
         post(made[0])
         try? await Task.sleep(for: .milliseconds(40))
-        guard isThere() else { throw EventSinkError.pointerMoved }
+        guard isThere(), !buttonHeld(), presses() == before else { throw EventSinkError.pointerMoved }
         // Moving there can open something on top of the spot.
         guard allowed(), (try? window()) == target else {
             post(made[3])
             throw EventSinkError.covered
         }
+        // Last look: a press of the user's own here would make two clicks.
+        guard isThere(), !buttonHeld(), presses() == before else { throw EventSinkError.pointerMoved }
         post(made[1])
         try? await Task.sleep(for: .milliseconds(30))
         let untouched = isThere()
@@ -367,7 +377,7 @@ enum PointerClick {
         post(made[2])
         guard untouched else { return }
         try? await Task.sleep(for: .milliseconds(30))
-        if isThere() { post(made[3]) }
+        if isThere(), !buttonHeld() { post(made[3]) }
     }
 }
 
