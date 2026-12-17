@@ -174,7 +174,7 @@ private struct ModelPage: View {
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
                 }
-                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. Jev receives requests and window text. No pictures.")
+                Text("Pasting checks your key with TypeSafe. Continue saves it in Keychain. TypeSafe receives your requests and window text, never pictures.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("The model runs here. The first start can take a few minutes.")
@@ -183,6 +183,9 @@ private struct ModelPage: View {
             if let error { Text(error).font(.callout).foregroundStyle(.primary) }
         } footer: {
             Button("Back", action: back)
+            Spacer()
+            Text("Esc twice stops it.").font(.callout)
+                .accessibilityLabel("Press Escape twice to stop SpaceWalk.")
             Spacer()
             Button(hosted ? "Continue" : "Download and continue", action: save)
                 .buttonStyle(.borderedProminent)
