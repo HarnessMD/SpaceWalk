@@ -29,7 +29,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>SpaceWalk listens while you hold the talk key, and turns what you say into a request. Audio stays on this Mac.</string>
+    <string>SpaceWalk listens for your requests and turns them into text on this Mac. Audio never leaves it, and you can mute it at any time.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>SpaceWalk turns your speech into text on this Mac.</string>
 </dict>

@@ -42,7 +42,7 @@ final class TypedPanelUI {
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted. A dry run does not need it.
     init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
-          startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil,
+          startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil, handsFree: HandsFree? = nil,
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
@@ -81,6 +81,7 @@ final class TypedPanelUI {
         let hosting = NSHostingView(rootView: ScrollView(.vertical) {
             VStack(spacing: 8) {
                 ModeLine(live: live)
+                if let handsFree { ListeningLine(handsFree: handsFree) }
                 PanelHostView(
                     host: panel.host,
                     startup: startup,
@@ -215,6 +216,21 @@ private struct ModeLine: View {
     }
 }
 
+/// Whether it listens now, and the one-click mute.
+private struct ListeningLine: View {
+    @ObservedObject var handsFree: HandsFree
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: handsFree.listening ? "mic.fill" : "mic.slash")
+                .foregroundStyle(handsFree.listening ? Color.red : Color.secondary).accessibilityHidden(true)
+            Text(handsFree.line).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if handsFree.isOn { Button(handsFree.muted ? "Unmute" : "Mute") { handsFree.toggleMute() } }
+        }
+        .padding(.top, 4).padding(.horizontal, 12)
+    }
+}
+
 /// The panel's close button hides the panel, not the app: the notch and push-to-talk stay. That has to be
 /// said, or the notch looks like something left behind by an app that has quit.
 @MainActor
@@ -233,7 +249,8 @@ final class PanelCloseNote: NSObject, NSWindowDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "SpaceWalk is still running"
-        alert.informativeText = "You closed the panel. You can still hold \(ui.hotKeyDisplay) to talk.\n\n"
+        let handsFree = ui.handsFree.map { $0.isOn && !$0.muted } ?? false
+        alert.informativeText = "You closed the panel. " + (handsFree ? "SpaceWalk still listens. Press \(ui.hotKeyDisplay) to mute it." : "You can still hold \(ui.hotKeyDisplay) to talk.") + "\n\n"
             + "To open the panel again or to quit, click SpaceWalk's microphone icon in the menu bar."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Quit SpaceWalk")

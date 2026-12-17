@@ -17,12 +17,15 @@ public final class VoiceLoop: @unchecked Sendable {
         public var level: Float = 0
         /// Hold-to-talk is on: `listening` is true only while the key is held.
         public var holdToTalk = false
+        /// Hands-free: the words are a request for SpaceWalk. `text` stays empty for everything else it hears.
+        public var forMe = false
     }
 
     private let provider: any SpeechProvider
     private let audio: AudioInput
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
+    private let onMute: (@Sendable () -> Void)?
     private let onStatus: @Sendable (Status) -> Void
     public let loudThreshold: Float
     public let tickMs: Int
@@ -39,7 +42,7 @@ public final class VoiceLoop: @unchecked Sendable {
         var keyDown: @Sendable () -> Bool = { true }
         var keyUpSince: TimeInterval?
         var microphoneFailed = false
-        /// Words the recognizer had not finalized when a hold was released. Its segment can span
+        /// Words the recognizer had not finalized when a hold was released (or hands-free, at a pause or a "stop"). Its segment can span
         /// the release, so it may send them again (alone, or ahead of the next hold's words); they
         /// were already acted on, so only what follows them counts.
         var carryOver: String?
@@ -51,17 +54,19 @@ public final class VoiceLoop: @unchecked Sendable {
     }
     private let state: OSAllocatedUnfairLock<State>
 
-    /// - Parameter onRequest: takes what was said in one hold, once, when the key comes up (the agent panel's
-    ///   `submit`). The session then decides nothing in hold-to-talk: it only gets the stop words, at once,
-    ///   so "stop" still works while the key is held. Always-on listening goes to the session as before.
+    /// - Parameter onRequest: takes what was said, as one request (the agent panel's `submit`). With it the session
+    ///   decides nothing: it only gets the stop words, at once. In hold-to-talk a request is everything said in
+    ///   one hold, when the key comes up. Hands-free it is one phrase, when the voice stops, and only if
+    ///   `SpokenCommand` says it is for SpaceWalk. Other speech is dropped here: no model, log or screen gets it.
+    /// - Parameter onMute: "stop listening" was said, hands-free.
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
-                onRequest: (@Sendable (String) -> Void)? = nil) {
+                onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil) {
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
-        self.onRequest = onRequest; self.onStatus = onStatus
+        self.onRequest = onRequest; self.onMute = onMute; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
-        audio.onlyWhile { [state] in state.withLockUnchecked { !$0.holdToTalk || !$0.paused } }
+        audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
     }
 
     public var status: Status { state.withLockUnchecked { $0.status } }
@@ -105,17 +110,18 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
     }
 
-    /// Pause: audio still flows to the recognizer (keeps its clock), but revisions are not
-    /// forwarded and in-flight work is cancelled. Resume starts a fresh utterance.
-    public func setPaused(_ paused: Bool) async {
+    /// Pause: the microphone goes off, and in-flight work is cancelled unless `cancel` is false.
+    /// Resume starts a fresh utterance.
+    public func setPaused(_ paused: Bool, cancel: Bool = true) async {
         let changed = state.withLockUnchecked { s -> Bool in
             guard s.paused != paused else { return false }
             s.paused = paused; s.status.listening = !paused
+            if paused, !s.holdToTalk, !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile }
             return true
         }
         guard changed else { return }
         try? audio.sync()
-        if paused { await session.cancelAll(.paused) }
+        if paused, cancel { await session.cancelAll(.paused) }
         await boundary(reason: paused ? "paused" : "resumed")
     }
 
@@ -200,14 +206,19 @@ public final class VoiceLoop: @unchecked Sendable {
     // MARK: Events
 
     private var sendsRequests: Bool { onRequest != nil && isHoldToTalk }
+    private var handsFree: Bool { onRequest != nil && !isHoldToTalk }
+    /// Hands-free, a phrase ends after this much quiet. There is no key to say so, and half a request is worse
+    /// than a late one.
+    static let phraseQuietMs = 700.0
 
     private func forward(_ rev: TranscriptRevision) async {
-        guard let onRequest, isHoldToTalk, !Spans.isKillPhrase(rev.text) else { return await session.handleTranscript(rev) }
+        guard let onRequest, !Spans.isKillPhrase(rev.text) else { return await session.handleTranscript(rev) }
         if rev.isFinal { onRequest(rev.text) }
     }
 
     private func handle(_ ev: SpeechEvent) async {
         guard case .transcript(let t) = ev else { return }
+        let handsFree = handsFree
         let rev: TranscriptRevision? = state.withLockUnchecked { s in
             guard !s.paused else { return nil }
             var text = t.segmentText
@@ -217,11 +228,19 @@ public final class VoiceLoop: @unchecked Sendable {
                 if text.isEmpty { return nil }
             }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
-            s.status.text = s.assembler.text; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
+            let forMe = handsFree ? SpokenCommand.request(in: s.assembler.text) : s.assembler.text
+            s.status.text = forMe ?? ""; s.status.forMe = handsFree && forMe != nil
+            s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return r
         }
         publish()
-        if let rev { await forward(rev) }
+        guard handsFree else { if let rev { await forward(rev) }; return }
+        // Nothing goes on before the phrase has ended, except "stop": at once, also right after other words.
+        guard let rev, let said = [rev.text, t.segmentText].first(where: SpokenCommand.isStop) else { return }
+        if SpokenCommand.isMute(said) { onMute?() }
+        state.withLockUnchecked { s in if !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile } }
+        await session.cancelAll(.killPhrase)
+        await boundary(reason: "stop")
     }
 
     private func handle(level: AudioLevel) async {
@@ -252,6 +271,7 @@ public final class VoiceLoop: @unchecked Sendable {
             }
             return
         }
+        if handsFree { return await endPhrase(now: now) }
         // A request ends when the key comes up, never at a pause: the words before it would be lost.
         if sendsRequests { return }
         // A finalized, briefly quiet utterance becomes a final revision (see UtteranceAssembler).
@@ -279,10 +299,23 @@ public final class VoiceLoop: @unchecked Sendable {
         if idle && consumed { await boundary(reason: "consumed") }
     }
 
+    /// Hands-free: the voice stopped. The phrase goes to the panel if it is for SpaceWalk, and is forgotten either way.
+    private func endPhrase(now: TimeInterval) async {
+        let (ended, allFinal, text) = state.withLockUnchecked { s in
+            (!s.paused && !s.assembler.text.isEmpty && s.assembler.quietMs(now: now) >= Self.phraseQuietMs, s.assembler.allFinal, s.assembler.text)
+        }
+        guard ended else { return }
+        // Its last words first: closed around a tail that isn't final, the tail would come again as a new phrase.
+        guard allFinal else { await provider.commitSegment(); return }
+        let request = SpokenCommand.request(in: text)
+        await boundary(reason: "phrase")
+        if let request { onRequest?(request) }
+    }
+
     private func boundary(reason: String) async {
         let hadText = state.withLockUnchecked { s -> Bool in
             let t = s.assembler.close()
-            s.status.text = ""; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
+            s.status.text = ""; s.status.forMe = false; s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return !t.isEmpty
         }
         if hadText || reason == "paused" { await session.endUtterance(reason: reason) }

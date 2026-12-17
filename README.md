@@ -29,7 +29,7 @@ _This project is not affiliated with OpenAI. "Skydive" is OpenAI's product name 
 ## How it works (planned)
 
 Every step:
-1. **Sense:** screen capture at 1–2 frames a second, the accessibility tree, Apple Vision OCR and your voice (push to talk by default).
+1. **Sense:** screen capture at 1–2 frames a second, the accessibility tree, Apple Vision OCR and your voice (hands-free by default, or press and hold a key).
 2. **Understand:** everything is merged into one list of elements. Screen text is treated as untrusted data, never as instructions.
 3. **Decide:** a small local model picks **one** action, with a confidence score. If it isn't sure, one frame goes to a vision model.
 4. **Check:** a safety gate asks you before anything that sends, deletes, pays or posts. It can't be switched off.
