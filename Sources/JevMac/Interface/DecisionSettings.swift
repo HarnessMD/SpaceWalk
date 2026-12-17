@@ -1,4 +1,5 @@
 import SwiftUI
+import class JevCore.HostedCostTracker
 
 public enum DecisionChoice: String, CaseIterable, Sendable {
     case eos = "Eos 0.8B"
@@ -166,7 +167,7 @@ public struct DecisionSettings: View {
         _keys = State(initialValue: StoredKeys(active: active, saved: saved))
         self.commands = commands
         _selected = State(initialValue: initialSelection ?? active)
-        let cap = dailyCapCents ?? 50
+        let cap = dailyCapCents ?? HostedCostTracker.defaultDailyCapCents
         _savedCap = State(initialValue: cap)
         _dollars = State(initialValue: "\(cap / 100)." + String(format: "%02d", cap % 100))
     }
@@ -291,10 +292,10 @@ public struct DecisionSettings: View {
         if replacing && keys.saved.contains(selected) { removeButton(selected) }
         HStack {
             Text("Daily cap · US $")
-            TextField("0.50", text: $dollars).textFieldStyle(.plain)
+            TextField("5.00", text: $dollars).textFieldStyle(.plain)
                 .padding(6).frame(width: 88).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("Daily cap in US dollars")
-            ForEach(["0.50", "1.00", "3.00"], id: \.self) { preset in
+            ForEach(["1.00", "3.00", "5.00"], id: \.self) { preset in
                 Button("$" + preset) { dollars = preset }
             }
         }

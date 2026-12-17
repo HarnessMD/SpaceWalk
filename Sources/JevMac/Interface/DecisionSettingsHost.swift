@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import os
 import SwiftUI
+import class JevCore.HostedCostTracker
 import class JevCore.SwappableDecider
 import enum JevCore.DeciderBackendID
 import protocol JevCore.CredentialStoring
@@ -56,6 +57,10 @@ public protocol DecisionPreferenceStoring: Sendable {
 public struct UserDefaultsDecisionPreferenceStore: DecisionPreferenceStoring {
     public static let choiceKey = "selectedDecisionModel"
     public static let dailyCapKey = "hostedDecisionDailyCapCents"
+    /// The default was $0.50 until December 2026, and it was saved along with the model, so a saved 50 is most
+    /// likely that default and not a choice. It is raised once; a 50 chosen after that stays.
+    static let oldDefaultCapCents = 50
+    private var capRaisedKey: String { capDefaultsKey + ".oldDefaultRaised" }
 
     public let choiceDefaultsKey: String
     public let capDefaultsKey: String
@@ -69,6 +74,7 @@ public struct UserDefaultsDecisionPreferenceStore: DecisionPreferenceStoring {
     }
 
     public func loadPreference() -> SavedDecisionPreference? {
+        raiseOldDefaultOnce()
         guard let rawChoice = UserDefaults.standard.string(forKey: choiceDefaultsKey),
               let choice = DecisionChoice(deciderName: rawChoice) else {
             return nil
@@ -76,6 +82,15 @@ public struct UserDefaultsDecisionPreferenceStore: DecisionPreferenceStoring {
         let rawCap = UserDefaults.standard.object(forKey: capDefaultsKey) as? Int
         let validCap = (rawCap ?? 0) > 0 ? rawCap : nil
         return SavedDecisionPreference(choice: choice, dailyCapCents: validCap)
+    }
+
+    private func raiseOldDefaultOnce() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: capRaisedKey) else { return }
+        if defaults.object(forKey: capDefaultsKey) as? Int == Self.oldDefaultCapCents {
+            defaults.set(HostedCostTracker.defaultDailyCapCents, forKey: capDefaultsKey)
+        }
+        defaults.set(true, forKey: capRaisedKey)
     }
 
     public func savePreference(_ preference: SavedDecisionPreference) {
@@ -119,7 +134,7 @@ public final class InMemoryDecisionPreferenceStore: DecisionPreferenceStoring, S
 public final class DecisionSettingsHost: DecisionSettingsCommands {
     public private(set) var activeChoice: DecisionChoice = .eos
     public private(set) var savedChoices: Set<DecisionChoice> = []
-    public private(set) var dailyCapCents: Int = 50
+    public private(set) var dailyCapCents: Int = HostedCostTracker.defaultDailyCapCents
     public private(set) var fallbackNotice: String?
 
     public var panelModel: PanelModel {
