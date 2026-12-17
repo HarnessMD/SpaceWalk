@@ -68,7 +68,7 @@ With the local model and hold-to-talk, your words and what's on your screen stay
 
 ## Live actions on this Mac
 
-To let SpaceWalk click, type and open apps for real, choose **Live actions** in its menu bar menu and confirm. It needs Accessibility and Input Monitoring. Stay at the Mac and watch: the model sometimes picks the wrong step.
+To let SpaceWalk click, type and open apps for real, click **Turn On Live Actions…** at the top of the panel, or choose **Live actions** in its menu bar menu, and confirm. It needs Accessibility and Input Monitoring. Stay at the Mac and watch: the model sometimes picks the wrong step.
 
 - **You can see it's on:** LIVE shows in the menu bar and at the top of the screen, and the panel has a red line.
 - **To stop it**, press Esc twice or click **Stop** in the panel. Clicking, typing or scrolling in the app it's using pauses it. Moving the mouse doesn't.

@@ -146,6 +146,14 @@ final class TypedPanelUI {
         return nil
     }
 
+    /// Shows the panel's "Turn on Live actions" button. It does what the menu item does, dialog and checks included.
+    func offerLive(_ turnOn: @escaping () -> Void) { live.turnOn = turnOn }
+
+    /// The panel floats above every dialog, so it would cover the question it has just asked.
+    func makeRoomForDialog(_ open: Bool) {
+        window.level = open ? .normal : NSWindow.Level(rawValue: AgentCursorOverlay.aboveLevelRawValue)
+    }
+
     func close() {
         LiveInput.setSwitch(false)
         monitor?.stop()
@@ -159,6 +167,8 @@ final class TypedPanelUI {
 @MainActor
 final class LiveState: ObservableObject {
     @Published var isOn: Bool
+    /// Nil when live actions can't be turned on here (`--dry-run`, or a virtual machine that is live already).
+    @Published var turnOn: (() -> Void)?
     init(isOn: Bool) { self.isOn = isOn }
 }
 
@@ -172,8 +182,15 @@ private struct ModeLine: View {
                 .padding(8).frame(maxWidth: .infinity).background(Color.red, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.top, 4).padding(.horizontal, 12)
         } else {
-            Text(TypedPanelUI.dryRunLine).font(.callout).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
+            HStack(alignment: .firstTextBaseline) {
+                Text(TypedPanelUI.dryRunLine).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let turnOn = live.turnOn {
+                    Spacer(minLength: 8)
+                    Button("Turn On Live Actions…", action: turnOn)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.top, 4).padding(.horizontal, 12)
         }
     }
 }

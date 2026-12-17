@@ -285,6 +285,8 @@ enum Run {
                 log.log("live_switch", ["on": .bool(on && why == nil)])
                 return why
             }
+            ui.onLiveDialog = { typed.makeRoomForDialog($0) }
+            typed.offerLive { ui.toggleLive() }
         }
         if let typed { ui.onShowPanel = { typed.show() } }
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
@@ -702,6 +704,8 @@ final class RunUI: NSObject {
     /// Turns live actions on or off; returns why it could not. Nil when there is no switch to offer.
     /// The second argument says whether the person has been at the Mac since they confirmed.
     var onSetLive: ((Bool, @escaping @MainActor () -> Bool) async -> String?)?
+    /// A dialog about live actions opens (true) or has closed (false): the panel floats above dialogs.
+    var onLiveDialog: ((Bool) -> Void)?
     private var timesAway = 0
     /// Opens the "Decision model…" settings window (optionally pre-selecting a provider).
     var onShowDecisionSettings: ((DecisionChoice?) -> Void)?
@@ -950,8 +954,9 @@ final class RunUI: NSObject {
     @objc private func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "runs")) }
     @objc private func showPanel() { onShowPanel?() }
 
-    /// Off at every launch. Turning it on asks first, and the safe answer is the default button.
-    @objc private func toggleLive() {
+    /// The menu item and the panel's button. Off at every launch. Turning it on asks first, and the safe answer
+    /// is the default button.
+    @objc func toggleLive() {
         guard onSetLive != nil else { return }
         let on = !model.live
         if on {
@@ -964,16 +969,21 @@ final class RunUI: NSObject {
             alert.addButton(withTitle: "Keep Dry Run")
             alert.addButton(withTitle: "Turn On Live Actions")
             NSApplication.shared.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard runLiveDialog(alert) == .alertSecondButtonReturn else { return }
         }
         applyLive(on, notice: on ? "Live actions are on. SpaceWalk acts for real." : "Live actions are off. This is a dry run again.")
+    }
+    private func runLiveDialog(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        onLiveDialog?(true)
+        defer { onLiveDialog?(false) }
+        return alert.runModal()
     }
     /// The screen locked, the Mac slept or the user switched. The sink refuses from this line on.
     func turnOffLive() {
         timesAway += 1   // also stops a switch that is still turning on
         guard LiveInput.isSwitchedOn else { return }
         LiveInput.setSwitch(false)
-        applyLive(false, notice: "Live actions turned off while you were away. To turn them on again, use the menu bar menu.")
+        applyLive(false, notice: "Live actions turned off while you were away. To turn them on again, use the button in the panel.")
     }
     private func applyLive(_ on: Bool, notice: String) {
         guard let onSetLive else { return }
@@ -985,7 +995,7 @@ final class RunUI: NSObject {
                 let alert = NSAlert()
                 alert.messageText = "Live actions are still off"
                 alert.informativeText = why
-                alert.runModal()
+                _ = self.runLiveDialog(alert)
                 return
             }
             guard on == LiveInput.isSwitchedOn else { return }   // turned off while this was waiting
