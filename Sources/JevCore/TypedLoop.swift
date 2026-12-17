@@ -86,6 +86,8 @@ public actor TypedLoop {
     private var shown: [(action: Action, words: String)] = []
     /// The user's words of the latest request, for `resume`.
     private var words: String?
+    /// One that was replaced can still be waiting for its decider.
+    private var running = 0
     /// What the request has done so far. Compared without the screen: an app whose screen
     /// changes all the time got the same text ten times, because no two looks were ever the same.
     private var acted: Set<String> = []
@@ -104,7 +106,13 @@ public actor TypedLoop {
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
-    public func stop() { epoch += 1 }
+    public func stop() async {
+        epoch += 1
+        await perception.readText(false)
+    }
+
+    /// How long a step waits for text that is still being read.
+    static let textWaitS = 1.5
 
     private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch }
 
@@ -120,7 +128,12 @@ public actor TypedLoop {
         acted = []; typed = []
         words = raw
         shown = []
-        let mine = epoch, dry = dryRun(), end = await go(raw, mine, dry)
+        let mine = epoch, dry = dryRun()
+        running += 1
+        await perception.readText(true)
+        let end = await go(raw, mine, dry)
+        running -= 1
+        if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, !shown.isEmpty else { return end }
         switch end {
         case .cancelled, .failed, .unreadable: return end
@@ -132,7 +145,7 @@ public actor TypedLoop {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
-        var changed = false, steps = 0, waits = 0, emptyLooks = 0
+        var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
         while true {
@@ -175,7 +188,18 @@ public actor TypedLoop {
 
             switch answer.action {
             case .done: return .unchanged
-            case .askVision: return .needsVision
+            case .askVision:
+                // It may be on the screen and not in the list, with its text still being read. Once per step.
+                guard !waitedForText else { return .needsVision }
+                waitedForText = true
+                let end = Mono.now() + Self.textWaitS
+                var text = await perception.screenText()
+                while text == .pending, Mono.now() < end {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    text = await perception.screenText()
+                }
+                guard text == .new else { return await isCurrent(mine, mark) ? .needsVision : .cancelled }
             case .wait:
                 waits += 1
                 guard waits <= limits.waits else { return .stuck }
@@ -198,7 +222,7 @@ public actor TypedLoop {
                     return .repeated
                 }
                 guard steps < limits.steps else { return .tooManySteps }
-                steps += 1; waits = 0; emptyLooks = 0
+                steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended))
                 ended = Mono.now()
                 guard mine == epoch else { return .cancelled }
@@ -292,9 +316,14 @@ private extension Action {
 }
 
 extension Observation {
-    /// Whether two looks show the same thing, whenever they were taken.
+    /// Whether two looks show the same thing, whenever they were taken. Text read from the screen is left out, since
+    /// it can arrive in between, and so are ids, which can change with it.
     func sameScreen(as other: Observation) -> Bool {
-        var a = self, b = other
+        var a = withoutScreenText(), b = other.withoutScreenText()
+        for i in a.elements.indices { a.elements[i].id = "" }
+        for i in b.elements.indices { b.elements[i].id = "" }
+        for i in a.withheld.indices { a.withheld[i].id = "" }
+        for i in b.withheld.indices { b.withheld[i].id = "" }
         a.snapshotId = ""; b.snapshotId = ""
         a.takenAt = 0; b.takenAt = 0
         a.tookMs = 0; b.tookMs = 0

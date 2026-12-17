@@ -29,16 +29,37 @@ public enum ElementMerge {
         return across > 3 && down > 0.3 * min(line.height, shield.height)
     }
 
+    /// Lines of recognised text in one list, not counting the ones that name a control.
+    static let maxRecognised = 20
+
+    private static let longNumber = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}])(?:\d{6,}|\d(?:[ .\-]?\d){8,})(?![\p{L}\p{N}])"#)
+    private static let keyLike = try! NSRegularExpression(pattern: #"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[a-z]|AKIA|AIza)[_\-]?[\w\-]{12,}|\b\p{Hex_Digit}{8}(?:-\p{Hex_Digit}{4}){3}-\p{Hex_Digit}{12}\b|[\w\-+/=]*(?=[\w+=]*\d)(?=[\w+=]*[A-Za-z])[\w+=]{20,}[\w\-+/=]*"#)
+
+    /// Text for a decider, which may be a hosted one: card, account and phone numbers, long codes and keys are taken
+    /// out. Email addresses already are when the text is read (`AXWalker.clean`).
+    static func masked(_ text: String) -> String {
+        func without(_ pattern: NSRegularExpression, _ t: String, _ word: String) -> String {
+            pattern.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: word)
+        }
+        return without(longNumber, without(keyLike, text, "key"), "number")
+    }
+
+    /// The list with one of each kind of nameless control in each part of the window, as `AXWalker` makes it.
+    public static func withoutLookalikes(_ list: [Element]) -> [Element] {
+        var seen = Set<String>()
+        return list.filter { !$0.text.isEmpty || $0.editable || seen.insert("\($0.role)|\($0.where)").inserted }
+    }
+
     /// - Parameter shields: where the user's own content and the withheld controls are. Text there is left out.
     public static func merge(_ controls: [Element], shields: [Frame], texts: [TextLine] = [], lines: [TextLine], window: Frame, maxElements: Int = Config.maxElements) -> Merged {
         var out = controls
         var added: [Element] = []
         var labels: [Int: String] = [:]      // whole labels read for unlabelled controls, before they are cut to length
-        var denied: [Element] = []
+        var denied: [Element] = [], recognised = 0
         let shields = shields + controls.filter { $0.editable || $0.secure }.map(\.frame)
         let background = window.width * window.height * backgroundShare
         for (line, seen) in texts.map({ ($0, false) }) + lines.map({ ($0, true) }) {
-            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = masked(line.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard line.confidence >= minConfidence, text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
             let (x, y) = line.frame.center
             func holds(_ f: Frame) -> Bool { x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height }
@@ -59,7 +80,9 @@ public enum ElementMerge {
                 let e = Element(id: "", role: "text", text: String(text.prefix(Config.maxElementTextChars)), where: ScreenGrid.word(line.frame, in: window),
                                 editable: false, secure: false, frame: line.frame, fromPixels: seen ? true : nil)
                 // Read from pixels it may be a button nobody reported. Text accessibility reports is only text.
-                if seen, Config.isDenied(text: text) { denied.append(e) } else { added.append(e) }
+                if seen, Config.isDenied(text: text) { denied.append(e) }
+                else if !seen { added.append(e) }
+                else if recognised < maxRecognised { recognised += 1; added.append(e) }
             }
         }
         let named = Set(labels.filter { Config.isDenied(text: $0.value) }.keys)
@@ -67,10 +90,36 @@ public enum ElementMerge {
         out = out.indices.filter { !named.contains($0) }.map { out[$0] }
         // Controls first when the cap bites, then reading order: 24 pt bands, left to right.
         let kept = out.prefix(maxElements) + added.prefix(max(0, maxElements - out.count))
-        return Merged(elements: kept.sorted { a, b in
+        return Merged(elements: inReadingOrder(Array(kept)), withheld: denied)
+    }
+
+    static func inReadingOrder(_ list: [Element]) -> [Element] {
+        list.sorted { a, b in
             let ra = Int(a.frame.y / 24), rb = Int(b.frame.y / 24)
             return ra != rb ? ra < rb : a.frame.x < b.frame.x
-        }, withheld: denied)
+        }
+    }
+}
+
+extension Observation {
+    /// The screen as accessibility alone names its controls: no recognised text, and no plain text. It tells whether
+    /// the screen has changed, since recognised text arrives late.
+    func withoutScreenText() -> Observation {
+        func plain(_ list: [Element]) -> [Element] {
+            ElementMerge.withoutLookalikes(list.compactMap { e in
+                guard e.role != "text" else { return nil }
+                var e = e
+                if e.fromPixels == true { e.text = ""; e.fromPixels = nil }
+                if e.text.isEmpty { e.hasTwin = nil }
+                return e
+            })
+        }
+        var o = self
+        // Withheld only because of what was read: to accessibility they are controls without a name.
+        let read = withheld.filter { $0.fromPixels == true && $0.role != "text" }
+        o.elements = plain(read.isEmpty ? elements : ElementMerge.inReadingOrder(elements + read))
+        o.withheld = withheld.filter { $0.fromPixels != true && $0.role != "text" }
+        return o
     }
 }
 
@@ -152,7 +201,8 @@ public struct ElementTracker: Sendable {
     /// that is on screen more than once must also have the same things beside it.
     private static func sameRow(_ a: Int, in old: [Element], _ b: Int, in new: [Element], texts: (old: [TextLine], new: [TextLine]) = ([], [])) -> Bool {
         guard repeated(a, in: old) || repeated(b, in: new) else { return true }
-        func row(_ i: Int, _ list: [Element]) -> [String] { beside(i, in: list).map { "\(list[$0].role)|\(list[$0].text)" }.sorted() }
+        // Recognised text can arrive between the two looks, so it says nothing about the row.
+        func row(_ i: Int, _ list: [Element]) -> [String] { beside(i, in: list).map { "\(list[$0].role)|\(list[$0].fromPixels == true ? "" : list[$0].text)" }.sorted() }
         let was = row(a, old), said = rowTexts(old[a], texts.old)
         return !(was.isEmpty && said.isEmpty) && was == row(b, new) && said == rowTexts(new[b], texts.new)
     }
@@ -167,10 +217,10 @@ public struct ElementTracker: Sendable {
     }
 
     /// Whether another row could look just like the element's own: its label is on screen more than once, and so
-    /// is everything beside it, plain text included.
+    /// is everything beside it, plain text included. Text read from pixels does not count: it may be wrong or late.
     static func couldBeAnotherRow(_ target: Element, in list: [Element], texts: [TextLine] = []) -> Bool {
         guard let i = list.firstIndex(where: { $0.id == target.id }) else { return true }
-        return repeated(i, in: list) && beside(i, in: list).allSatisfy { repeated($0, in: list) }
+        return repeated(i, in: list) && beside(i, in: list).allSatisfy { list[$0].fromPixels == true || repeated($0, in: list) }
             && rowTexts(target, texts).allSatisfy { t in texts.filter { $0.text == t }.count > 1 }
     }
 
@@ -179,6 +229,6 @@ public struct ElementTracker: Sendable {
     }
 
     private static func beside(_ i: Int, in list: [Element]) -> [Int] {
-        list.indices.filter { $0 != i && onRow(of: list[i], list[$0].frame) }
+        list.indices.filter { $0 != i && onRow(of: list[i], list[$0].frame) && !(list[$0].role == "text" && list[$0].fromPixels == true) }
     }
 }

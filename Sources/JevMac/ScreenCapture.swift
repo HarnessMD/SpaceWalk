@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import JevCore
+import os
 import ScreenCaptureKit
 
 /// One stored frame: our own copy of the pixels, never the stream's buffer (holding those stalls
@@ -26,6 +27,8 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     public struct Counts: Sendable, Equatable { public var kept = 0, dropped = 0 }
 
     public let ring: FrameRing<ScreenFrame>
+    /// Called on the capture queue after each frame that is kept.
+    let onFrame = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
     private let blackout: Blackout
     private let framesPerSecond: Double
     private let queue = DispatchQueue(label: "spacewalk.capture")
@@ -40,6 +43,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var updating = false, updateAgain = false
     /// Refreshes still allowed to get a first frame after a drop: a still screen sends none by itself.
     private var retries = 0
+    private var cover: Cover?, config: SCStreamConfiguration?
     private var timer: DispatchSourceTimer?
     private var launches: NSObjectProtocol?
     private var counts = Counts()
@@ -73,6 +77,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
             self.display = display
             let f = display.frame
             self.displayFrame = Frame(x: f.minX, y: f.minY, width: f.width, height: f.height)
+            self.cover = cover; self.config = config
             self.excluded = cover.windows
             self.excludedApps = cover.apps
             self.stream = stream
@@ -91,6 +96,27 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         do { try await stream.startCapture() } catch { queue.sync { _ = end() }; throw error }
     }
+
+    /// A picture taken now, under the rules the stream's frames are kept by. nil when they say no. It is not put in
+    /// the ring.
+    func picture() async -> ScreenFrame? {
+        let before = queue.sync { () -> (cover: Cover, config: SCStreamConfiguration, from: Double)? in
+            sweep()
+            guard stream != nil, !updating, let cover, let config else { return nil }
+            return (cover, config, validFrom)
+        }
+        guard let before else { return nil }
+        let at = Mono.now(), host = Self.hostTime()
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: before.cover.filter, configuration: before.config) else { return nil }
+        return queue.sync {
+            sweep()
+            guard stream != nil, !updating, validFrom == before.from, watch.allows(frameAt: host) else { return nil }
+            return ScreenFrame(image: image, takenAt: at, display: displayFrame)
+        }
+    }
+
+    /// False after `stop`, and once the system has ended the capture itself.
+    var isRunning: Bool { queue.sync { stream != nil } }
 
     public func stop() async {
         let stream = queue.sync { end() }
@@ -116,11 +142,16 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
         sweep()
         // A frame taken under the old filter can arrive after the new one is in place.
         let takenAt = sample.presentationTimeStamp.seconds
-        guard !updating, takenAt >= validFrom, watch.allows(frameAt: takenAt) else { counts.dropped += 1; retries = 3; return }
+        guard !updating, takenAt >= validFrom, watch.allows(frameAt: takenAt) else {
+            // The screen has changed and this frame cannot show how, so the earlier ones are out of date.
+            counts.dropped += 1; retries = 3; ring.removeAll()
+            return
+        }
         autoreleasepool {
             guard let image = Self.copy(pixels) else { return }
             if ring.append(ScreenFrame(image: image, takenAt: Mono.now(), display: displayFrame)) { counts.kept += 1; retries = 0 }
         }
+        onFrame.withLock { $0 }?()
     }
 
     /// Reads the window list. A blackout window the filter does not cover empties the ring (a window that
@@ -153,7 +184,7 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 if (try? await stream.updateContentFilter(cover.filter)) != nil { applied = cover }
             }
             queue.async { [applied] in
-                if let applied { self.excluded = applied.windows; self.excludedApps = applied.apps; self.validFrom = Self.hostTime() }
+                if let applied { self.cover = applied; self.excluded = applied.windows; self.excludedApps = applied.apps; self.validFrom = Self.hostTime() }
                 self.updating = false
                 if self.updateAgain { self.updateAgain = false; self.updateFilter() }
             }
@@ -163,7 +194,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private struct Cover: @unchecked Sendable { var filter: SCContentFilter; var windows: Set<UInt32>; var apps: Set<Int32> }
 
     private static func cover(_ content: SCShareableContent, display: SCDisplay, blackout: Blackout) -> Cover {
-        let apps = content.applications.filter { blackout.apps.contains($0.bundleIdentifier) }
+        // SpaceWalk's own panel, card and cursor lie over the app it works in. Nothing is read from them.
+        let own = ProcessInfo.processInfo.processIdentifier
+        let apps = content.applications.filter { blackout.apps.contains($0.bundleIdentifier) || $0.processID == own }
         let pids = Set(apps.map(\.processID))
         let others = content.windows.filter { w in !(w.owningApplication.map { pids.contains($0.processID) } ?? false) }
         let hidden = blackout.hidden(in: inspect(others.map { w in

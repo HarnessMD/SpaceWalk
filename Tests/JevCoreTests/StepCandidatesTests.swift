@@ -20,7 +20,7 @@ struct StepCandidatesTests {
                              Self.element("e05", "Password", role: "textbox", editable: true, secure: true), Self.element("e06", "Export", role: "text", pixels: true)],
                             withheld: [Self.element("w01", "Send")])
         let c = Self.build("click new folder", o)
-        #expect(Self.clicked(c) == ["e01", "e06"])
+        #expect(Self.clicked(c) == ["e01"])
         #expect(!c.contains { $0.targetElementId == "e05" || $0.targetElementId == "w01" })
         #expect(c.allSatisfy { $0.snapshotId == "s1" } && Set(c.map(\.id)).count == c.count)
         #expect(c.first { $0.targetElementId == "e01" }?.label == "New Folder")

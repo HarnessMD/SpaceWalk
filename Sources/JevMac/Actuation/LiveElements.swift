@@ -48,6 +48,10 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
     /// Hands out no ids, so the last snapshot stays the one that resolves.
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { await base.fingerprint(app: pinned) }
 
+    public func readText(_ on: Bool) async { await base.readText(on) }
+    public func screenText() async -> ScreenText { await base.screenText() }
+    public func rereadText() async { await base.rereadText() }
+
     /// The app the runner last observed: keys and text go to its process.
     public var targetPid: pid_t? { lock.withLock { pid } }
 

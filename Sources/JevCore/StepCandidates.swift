@@ -61,8 +61,9 @@ public enum StepCandidates {
             for d in [ScrollDirection.down, .up] { add(.scroll(direction: d, amount: .page), post: "the view scrolled \(d.rawValue)") }
             if Config.browserBundleIds.contains(o.app.bundleId) { add(.goBack, post: "the previous page is shown") }
             for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && !Config.isDenied(text: e.text) {
-                // Static text does nothing when clicked, unless it was only seen as pixels: then it may be a button.
-                if e.role == "text", e.fromPixels != true { continue }
+                // Static text does nothing when clicked. Text only seen as pixels may be a button, but there is no
+                // control behind it to press.
+                if e.role == "text" { continue }
                 if Policy.closesMoreThanATab(e, transcript: raw) { continue }
                 clicks.append((e, overlap(e.text, said)))
             }

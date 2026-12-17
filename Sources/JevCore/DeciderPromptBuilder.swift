@@ -78,7 +78,14 @@ public enum DeciderPromptBuilder {
     /// untrusted boundaries and defensive masking of password/secure fields.
     public static func buildState(for batch: DecisionBatch) -> JSONValue {
         let obs = batch.observation
-        let elements: [JSONValue] = obs.elements.prefix(Config.maxElementsInState).map { el in
+        // Controls first, then as much text as fits, in the order they are on screen.
+        var room = max(0, Config.maxElementsInState - obs.elements.count { $0.role != "text" })
+        let shown = obs.elements.filter { e in
+            guard e.role == "text" else { return true }
+            room -= 1
+            return room >= 0
+        }
+        let elements: [JSONValue] = shown.prefix(Config.maxElementsInState).map { el in
             var obj: [String: JSONValue] = [
                 "id": .string(el.id),
                 "role": .string(el.role),

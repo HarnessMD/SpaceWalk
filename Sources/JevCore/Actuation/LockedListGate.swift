@@ -279,10 +279,12 @@ public enum LockedListGate {
     private static func clickFindings(_ t: Element, _ r: GateRequest) -> [GateFinding] {
         var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText, cut: r.dialogCut)
         let bundle = r.app?.bundleId.lowercased() ?? ""
-        let unlabelled = words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
+        let unlabelled = t.fromPixels == true || words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
         if unlabelled, t.role.lowercased() == "button", messagingApps.contains(bundle) || browserApps.contains(bundle) {
             out.append(GateFinding(.send, "an unlabelled button in \(r.app?.name ?? bundle) could send or delete"))
         }
+        // The app gives it no name. One read from the screen can be misread or out of date, so it never spares the question.
+        if t.fromPixels == true { out.append(GateFinding(.unsure, "the control's name was read from the screen, so it may be wrong")) }
         return out
     }
 

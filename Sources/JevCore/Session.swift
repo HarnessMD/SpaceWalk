@@ -24,11 +24,23 @@ public protocol Perceiving: Sendable {
     /// covers the top of the window only, so "the same" is a hint and never proof. nil when it cannot be
     /// taken: an app nothing is read from, or one that answers too slowly.
     func fingerprint(app pinned: AppIdentity?) async -> Int?
+    /// Text is read from the screen only while a request runs.
+    func readText(_ on: Bool) async
+    /// Whether the next look has recognised text that the last one did not.
+    func screenText() async -> ScreenText
+    /// Forgets the recognised text and reads it again from a picture taken now, so that the next look has no name
+    /// from pixels that was not there a moment ago.
+    func rereadText() async
 }
+
+public enum ScreenText: Sendable { case none, pending, new }
 
 extension Perceiving {
     public func frontPid() async -> Int32 { await observe().app.pid }
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { nil }
+    public func readText(_ on: Bool) async {}
+    public func screenText() async -> ScreenText { .none }
+    public func rereadText() async {}
     /// For perception that only knows the app in front.
     public func observe(app pinned: AppIdentity?) async -> Observation {
         let front = await observe()
