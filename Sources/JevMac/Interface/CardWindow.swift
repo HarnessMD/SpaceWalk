@@ -25,11 +25,15 @@ public final class CardWindow {
 
     /// Re-armed after every change: `withObservationTracking` reports one change at a time.
     /// A change queued before `close` finds it closed and does nothing.
+    ///
+    /// Only `cards.card` is read inside the tracking. With `show` in there too, a card that had to scroll
+    /// changed its own scroll view, was shown a second time, and the first copy going away answered No.
     private func watch() {
         guard !closed else { return }
-        withObservationTracking { show(cards.card) } onChange: { [weak self] in
+        let card = withObservationTracking { cards.card } onChange: { [weak self] in
             Task { @MainActor in self?.watch() }
         }
+        show(card)
     }
 
     private func show(_ card: ConfirmationCardModel?) {

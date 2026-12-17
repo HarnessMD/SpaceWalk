@@ -76,7 +76,9 @@ final class TypedPanelUI {
         window.becomesKeyOnlyIfNeeded = true   // typing an instruction makes it key; buttons don't
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            ModeLine(live: live)
+            // As wide as the panel below it. Without a width the window measured this text at its narrowest, one
+            // long column, and grew taller than the screen: the confirmation card had no room for its buttons.
+            ModeLine(live: live).frame(width: 470)
             PanelHostView(
                 host: panel.host,
                 startup: startup,
