@@ -91,7 +91,7 @@ public final class GeminiDecision2DeciderAdapter: Decider, Sendable {
         }
         actionCriteria["wait"] = "Wait for more user speech or UI update"
         actionCriteria["ask_vision"] = "Request vision fallback because text observation is insufficient"
-        actionCriteria["done"] = "User request is already finished"
+        if batch.lastResult != nil { actionCriteria["done"] = "User request is already finished" }
 
         let riskCriteria = DeciderPromptBuilder.riskLevelDescriptions.map(\.description)
 

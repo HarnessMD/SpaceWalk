@@ -422,7 +422,7 @@ import Testing
         "action": {
           "type": "choice",
           "choice": "cand:c1",
-          "probabilities": { "cand:c1": 0.90, "wait": 0.05, "ask_vision": 0.03, "done": 0.02 },
+          "probabilities": { "cand:c1": 0.90, "wait": 0.05, "ask_vision": 0.05 },
           "confidence": 0.90
         },
         "text_span": {
@@ -457,8 +457,7 @@ import Testing
           "probabilities": [
             { "value": "cand:c1", "probability": 0.91 },
             { "value": "wait", "probability": 0.05 },
-            { "value": "ask_vision", "probability": 0.03 },
-            { "value": "done", "probability": 0.01 }
+            { "value": "ask_vision", "probability": 0.04 }
           ]
         },
         {
@@ -488,8 +487,7 @@ import Testing
           "probabilities": {
             "cand:c1": 0.93,
             "wait": 0.04,
-            "ask_vision": 0.02,
-            "done": 0.01
+            "ask_vision": 0.03
           },
           "confidence": 0.93
         },

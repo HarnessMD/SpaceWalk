@@ -841,7 +841,7 @@ public final class EosDecider: Decider, Sendable {
         }
         actionOptions.append(Decision2ChoiceOption(key: waitOptionKey, description: "Wait"))
         actionOptions.append(Decision2ChoiceOption(key: askVisionOptionKey, description: "Vision"))
-        actionOptions.append(Decision2ChoiceOption(key: doneOptionKey, description: "Done"))
+        if batch.lastResult != nil { actionOptions.append(Decision2ChoiceOption(key: doneOptionKey, description: "Done")) }
 
         var questions: [Decision2BatchQuestion] = [
             Decision2BatchQuestion(
