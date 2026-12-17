@@ -29,6 +29,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     var hoverHint: (() -> String?)?
     var trace: ((String, [String: JSONValue]) -> Void)?
     var onClick: (() -> Void)? { didSet { shape.onClick = onClick } }
+    var onMute: (() -> Void)?
     var onStop: (() -> Void)?
     var onResume: (() -> Void)?
     var pauseReason: String? {
@@ -52,6 +53,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
+        // The microphone indicator remains visible even over full-screen apps.
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = shape
         for child in [mark, second, line, meter, button] { shape.addSubview(child) }
         for bar in [mark, second] {
@@ -172,6 +175,10 @@ final class NotchWindow: NSObject, OverlayRenderer {
             text = transient ?? (hovering ? hint ?? "Listening" : nil)
         }
 
+        if hovering && model.listening && action == nil && pauseReason == nil && model.pending == nil {
+            label = "Mute"
+            action = onMute
+        }
         let open = text != nil
         let paused = pauseReason != nil
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -182,7 +189,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         button.isHidden = action == nil
         button.title = label
         button.setAccessibilityLabel(label == "Show" ? "Show confirmation" : label)
-        button.contentTintColor = label == "Stop" ? .systemPink : .white
+        button.contentTintColor = label == "Stop" ? NSColor(srgbRed: 1, green: 0.47, blue: 0.47, alpha: 1) : .white
         let trailing: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
         let leading: CGFloat = hearing ? 40 : 14
         let width = open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
@@ -201,8 +208,6 @@ final class NotchWindow: NSObject, OverlayRenderer {
         line.frame = NSRect(x: leading, y: band + 5, width: width - leading - trailing - 10, height: 18)
         button.frame = NSRect(x: width - trailing - 6, y: band, width: trailing, height: 28)
         shape.setAccessibilityLabel(open ? text : (paused ? "Paused" : "Listening"))
-        panel.collectionBehavior = open ? [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-                                        : [.canJoinAllSpaces, .stationary, .ignoresCycle]
         if frame != lastFrame || !animated {
             lastFrame = frame
             trace?("notch", ["expanded": .bool(open), "width": .number(Double(width))])
