@@ -21,7 +21,7 @@ public final class PanelHost: PanelCommands {
         let verified: Bool
     }
     private(set) var completedSteps: [CompletedStep] = []
-    private(set) var hasUnverifiedStep = false
+    public private(set) var hasUnverifiedStep = false
     public private(set) var request: String?
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
