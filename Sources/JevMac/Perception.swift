@@ -146,11 +146,16 @@ public actor MacPerception: Perceiving, ElementResolving {
         cached = nil
     }
 
+    public func frontPid() async -> Int32 { apps.frontmost().pid }
+
     static let fingerprintNodes = 250, fingerprintMs = 60.0
 
     /// Breadth first, so it sees a new window, sheet, page or row sooner than a change deep inside one. The
     /// same rules as a look decide what may be read, and only the hash leaves here.
     public func fingerprint(app pinned: AppIdentity?) async -> Int? {
+        // Whoever asks is waiting for the screen to go quiet and will look then. A background refresh now would
+        // hold this one up, and on a heavy page be out of date before it is read.
+        warming?.cancel()
         let t0 = Mono.now(), app = pinned ?? apps.frontmost()
         // A pid can be used again by another app, as in `snapshot`.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true { return nil }
@@ -198,20 +203,32 @@ public actor MacPerception: Perceiving, ElementResolving {
 
 /// Keeps perception warm: app activation and AX focus/window notifications on the frontmost app
 /// trigger a background refresh. Main-thread only (AXObserver needs the main run loop).
+///
+/// One per app run. Two, each refreshing its own perception, read a heavy page twice at the same time and
+/// made both reads slower.
 @MainActor
 public final class PerceptionWatcher {
     private let perception: MacPerception
+    private let others: [MacPerception]
     private var observer: AXObserver?
     private var observedPid: pid_t = 0
     private var tokens: [NSObjectProtocol] = []
 
-    public init(perception: MacPerception) { self.perception = perception }
+    /// - Parameters:
+    ///   - perception: refreshed after each change.
+    ///   - others: told that their last look is out of date. They read the screen when they are next asked.
+    public init(perception: MacPerception, others: [MacPerception] = []) { self.perception = perception; self.others = others }
+
+    private func changed() async {
+        for other in others { await other.invalidate() }
+        await perception.warm()
+    }
 
     public func start() {
         let nc = NSWorkspace.shared.notificationCenter
         tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
-            Task { @MainActor in self?.attach(pid: pid); await self?.perception.warm() }
+            Task { @MainActor in self?.attach(pid: pid); await self?.changed() }
         })
         attach(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
     }
@@ -234,7 +251,7 @@ public final class PerceptionWatcher {
         let cb: AXObserverCallback = { _, _, _, refcon in
             guard let refcon else { return }
             let me = Unmanaged<PerceptionWatcher>.fromOpaque(refcon).takeUnretainedValue()
-            Task { await me.perception.warm() }
+            Task { await me.changed() }
         }
         guard AXObserverCreate(pid, cb, &obs) == .success, let o = obs else { return }
         let app = AX.app(pid)

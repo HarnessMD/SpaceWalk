@@ -42,6 +42,9 @@ public final class LiveElements: Perceiving, @unchecked Sendable {
         await base.isSame(id, in: snapshotId, as: other, in: otherSnapshotId)
     }
 
+    /// Not a look: keys still go to the app last observed.
+    public func frontPid() async -> Int32 { await base.frontPid() }
+
     /// Hands out no ids, so the last snapshot stays the one that resolves.
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { await base.fingerprint(app: pinned) }
 
