@@ -68,6 +68,9 @@ public enum InputEvent: Codable, Sendable, Equatable {
     /// A click sent to the target app alone, at a point of its front window. It never touches the user's pointer
     /// either, but nothing says whether it arrived. It throws `EventSinkError.covered` when another window is on top.
     case clickInApp(at: ScreenPoint)
+    /// One click with the user's own pointer, which is put back afterwards. It throws `EventSinkError.covered` when
+    /// another window is on top, and `.pointerMoved`, with nothing clicked, when the user's hand was on the mouse.
+    case clickWithPointer(at: ScreenPoint)
     case mouseMove(to: ScreenPoint)
     /// `on` names the element the click is meant for, so the live sink can check what is
     /// under the point just before it posts.
@@ -111,6 +114,8 @@ public enum EventSinkError: Error, Equatable {
     case covered
     /// The hit test could not read what is under the point.
     case unreadable
+    /// The user moved or held the mouse while SpaceWalk was borrowing it. Nothing was clicked.
+    case pointerMoved
 }
 
 /// A sink that keeps every event in order. For tests, and for dry runs.

@@ -15,7 +15,7 @@ public struct DryRunSink: EventSink {
     }
     public func post(_ event: InputEvent) async throws {
         switch event {
-        case .press, .clickInApp, .mouseDown, .keyDown, .scroll: await sleep(showMs)
+        case .press, .clickInApp, .clickWithPointer, .mouseDown, .keyDown, .scroll: await sleep(showMs)
         case .text, .mouseMove, .mouseUp, .keyUp: break
         }
     }

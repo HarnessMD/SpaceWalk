@@ -64,6 +64,7 @@ extension ConfirmationRequest.Origin {
     let question: String
     let preview: String
     let origin: ConfirmationRequest.Origin
+    let mayMovePointer: Bool
     private let commands: any ConfirmationCommands
     private let timeout: TimeInterval
     private let deadline: TimeInterval
@@ -79,6 +80,7 @@ extension ConfirmationRequest.Origin {
         id = request.id
         preview = request.preview
         origin = request.origin
+        mayMovePointer = request.mayMovePointer
         let seconds = TimeInterval(max(0, timeoutMs)) / 1000
         timeout = seconds
         deadline = request.issuedAt + seconds
@@ -157,6 +159,14 @@ public struct ConfirmationCard: View {
         }
     }
 
+    /// In both layouts: a Yes here also allows the pointer to move.
+    @ViewBuilder private var pointerNotice: some View {
+        if request.mayMovePointer {
+            Label("SpaceWalk may move your mouse pointer for one click, then put it back. Moving the mouse cancels it.", systemImage: "cursorarrow.motionlines")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var allow: some View {
         Button(request.approve) { request.finish(yes: true) }
             .accessibilityHint("Approve this action once")
@@ -185,6 +195,7 @@ public struct ConfirmationCard: View {
                     if !request.origin.fromScreen { source }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            pointerNotice   // below the scrolling part, so always in view
             TimelineView(.periodic(from: request.tickStart, by: 1)) { _ in
                 Text("Cancels in \(request.remaining()) s" + (hearsNo ? ", or say “no”" : "")).monospacedDigit()
             }
@@ -229,6 +240,7 @@ public struct ConfirmationCard: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             if !request.origin.fromScreen { source.fixedSize(horizontal: false, vertical: true) }
             Text("Why: \(request.reason)").fixedSize(horizontal: false, vertical: true)
+            pointerNotice
             Divider()
             if let decision = request.decision {
                 switch decision {

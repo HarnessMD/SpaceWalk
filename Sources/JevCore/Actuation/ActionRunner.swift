@@ -223,6 +223,9 @@ public actor ActionRunner {
     private var targetApp: Int32?
     /// True from the borrowing notice until the real-pointer events are done (Drive mode).
     private var pointerBorrowed = false
+    /// When the user last moved the mouse. It is borrowed only once it has rested this long.
+    private var mouseMovedAt: Double = -.infinity
+    private static let mouseRestS = 0.5
     /// SpaceWalk's own process: input that goes to its panel (the next instruction, Stop,
     /// Resume) or its confirmation card is not a takeover, unless the pointer is borrowed at that
     /// moment. Any overlay of ours that sits over a target must ignore mouse events (as the
@@ -412,19 +415,17 @@ public actor ActionRunner {
         }
 
         // Text that was only recognised has no control to judge, so what is under it is looked at too.
-        var under: String?, onlyMark = false
+        var under: String?, needsPointer = false
         if let t = target, t.isRecognisedText {
             switch await spot(t, on: observation) {
             case .refused(let why): return .refused(why)
-            case .clear(let label, let takesClicks): under = label; onlyMark = !takesClicks
+            case .clear(let label, let takesClicks): under = label; needsPointer = !takesClicks
             }
         }
 
         // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation, under: under))
         note(.gate(action: label, verdict: verdict))
-        // No click would arrive, so there is nothing to ask about.
-        if onlyMark, !verdict.isDenied, let t = target { return mark(t, plain: plain, Self.onlyText(t.text)) }
         var fresh = observation, approved = Set<LockedCategory>()
         switch verdict {
         case .deny(let why): return .refused(why)
@@ -441,7 +442,8 @@ public actor ActionRunner {
                                               reason: findings.map(\.why).joined(separator: "; "),
                                               preview: Self.preview(step, target: target, held: held),
                                               origin: origin, issuedAt: now(), app: observation.app.name,
-                                              actionKind: Self.actionKind(step.action))
+                                              actionKind: Self.actionKind(step.action),
+                                              mayMovePointer: needsPointer)
             onEvent(.pendingConfirmation(step.origin))
             let answer = await ask(request)
             onEvent(.pendingConfirmation(nil))
@@ -512,7 +514,7 @@ public actor ActionRunner {
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
         if let t = target2, t.isRecognisedText {
-            return await clickText(step, t, on: fresh, approved: approved, label: label, plain: plain, started: started)
+            return await clickText(step, t, on: fresh, approved: approved, pointerOnly: needsPointer, label: label, plain: plain, started: started)
         }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
         // Keys, and text for the focused field, are not aimed at anything.
@@ -561,6 +563,8 @@ public actor ActionRunner {
     /// What is under recognised text: it must be the same app's window, with nothing else to press.
     private func spot(_ t: Element, on o: Observation) async -> Spot {
         switch await perception.under(ScreenPoint(t.frame), in: o.app) {
+        // Such a control is never offered by its own name either.
+        case .nothingToPress(let label, _) where Config.isDenied(text: label): .refused(Self.wrongPoint("that spot is something I never click"))
         case .nothingToPress(let label, let takesClicks): .clear(label: label, takesClicks: takesClicks)
         case .control: .refused(Self.wrongPoint("the click would land on something else"))
         case .otherWindow: .refused(Self.covered(t, app: o.app.name))
@@ -578,57 +582,103 @@ public actor ActionRunner {
         return .refused(why)
     }
 
+    /// Recognised text that passed every check just now, and what the window looked like then.
+    private struct ClearText { let text: Element, look: Observation, takesClicks: Bool, picture: Int }
+    private enum TextCheck { case clear(ClearText), stop(Outcome) }
+
     /// Clicks text the app reports no control for, after a Yes. The click goes to the app alone, so the user's
-    /// pointer stays put, and the app may ignore it. Sent once: if the window looks the same afterwards, the
-    /// spot is marked instead.
-    private func clickText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, label: String, plain: String?, started: Int) async -> Outcome {
+    /// pointer stays put, and the app may ignore it. Only where such a click is known not to arrive, none is sent and
+    /// the pointer is borrowed instead. One click either way: if nothing changes, the first may only be slow, so the
+    /// spot is marked and never pressed again.
+    private func clickText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, pointerOnly: Bool, label: String, plain: String?, started: Int) async -> Outcome {
         let to = ScreenPoint(t.frame), wait = timing.wait(.full, from: lastPoint, to: to)
         lastPoint = to
         cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
         if wait.total > 0 { await sleep(wait.total) }
         guard epoch == started else { return .cancelled(cutBefore) }
 
-        // Everything once more, on a picture taken now.
+        defer { endBorrowing() }
+        if pointerOnly, sink.acts {
+            // The hand that answered the card may still be on its way.
+            var waits = 0
+            while now() - mouseMovedAt < Self.mouseRestS, waits < 25 { await sleep(200); waits += 1 }
+            guard epoch == started else { return .cancelled(cutBefore) }
+            guard now() - mouseMovedAt >= Self.mouseRestS else { return mark(t, plain: plain, Self.mouseBusy(t.text)) }
+            let borrow = PointerBorrow(app: seen.app.name, why: plain ?? "use your pointer", expectedMs: timing.borrowNoticeMs + 200)
+            note(.borrowingPointer(app: borrow.app, why: borrow.why, expectedMs: borrow.expectedMs))
+            pointerBorrowed = true
+            onEvent(.pointerBorrow(borrow))
+            await sleep(timing.borrowNoticeMs)
+            guard epoch == started else { return .cancelled(cutBefore) }
+        }
+        let spot: ClearText
+        switch await checkText(step, t, on: seen, approved: approved, plain: plain, started: started) {
+        case .stop(let o): return o
+        case .clear(let c): spot = c
+        }
+        // The card promised nothing about the pointer.
+        guard pointerOnly || spot.takesClicks else { return mark(spot.text, plain: plain, Self.onlyText(spot.text.text)) }
+        let at = ScreenPoint(spot.text.frame)
+        return await send(pointerOnly ? .clickWithPointer(at: at) : .clickInApp(at: at), to: spot, label: label, plain: plain, started: started)
+    }
+
+    private func endBorrowing() {
+        guard pointerBorrowed else { return }
+        pointerBorrowed = false
+        note(.borrowEnded)
+        onEvent(.pointerBorrow(nil))
+    }
+
+    /// Everything once more, on a picture taken now: the same text, the only one, nothing else under it, and nothing
+    /// for the gate to ask that the Yes did not cover.
+    private func checkText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, plain: String?, started: Int) async -> TextCheck {
         await perception.rereadText()
         await perception.invalidate()
         let now = await look(taskApp)
-        guard epoch == started else { return .cancelled(cutBefore) }
+        guard epoch == started else { return .stop(.cancelled(cutBefore)) }
         guard !now.unavailable, now.app.isSame(as: seen.app), now.focusedField?.secure != true,
               let again = ElementTracker.find(t, from: seen.elements, in: now.elements, texts: (seen.texts, now.texts)), Self.isOnlyOne(again, in: now),
-              let before = await perception.windowPicture(new: false) else { return .refused(Self.screenChanged(plain)) }
-        let under: String
+              let picture = await perception.windowPicture(new: false) else { return .stop(.refused(Self.screenChanged(plain))) }
+        let under: String, takesClicks: Bool
         switch await spot(again, on: now) {
-        case .refused(let why): return .refused(why)
-        case .clear(_, takesClicks: false): return mark(again, plain: plain, Self.onlyText(again.text))
-        case .clear(let found, _): under = found
+        case .refused(let why): return .stop(.refused(why))
+        case .clear(let found, let takes): under = found; takesClicks = takes
         }
         var step = step
         step.action = step.action.retargeted(to: again.id)
         guard case .confirm(let findings) = LockedListGate.judge(Self.gateRequest(step, held: held, target: again, on: now, under: under)),
-              Set(findings.map(\.category)).isSubset(of: approved) else { return .refused(Self.changedWhileAnswering) }
-        guard epoch == started, state == .running else { return .cancelled(cutBefore) }
+              Set(findings.map(\.category)).isSubset(of: approved) else { return .stop(.refused(Self.changedWhileAnswering)) }
+        guard epoch == started, state == .running else { return .stop(.cancelled(cutBefore)) }
+        return .clear(ClearText(text: again, look: now, takesClicks: takesClicks, picture: picture))
+    }
 
-        let at = ScreenPoint(again.frame)
-        do { try await sink.post(.clickInApp(at: at)) } catch EventSinkError.covered {
-            return .refused(Self.covered(again, app: now.app.name))
+    /// Sends one click, then watches the window for a second and a half.
+    private func send(_ click: InputEvent, to spot: ClearText, label: String, plain: String?, started: Int) async -> Outcome {
+        do { try await sink.post(click) } catch EventSinkError.covered {
+            return .refused(Self.covered(spot.text, app: spot.look.app.name))
+        } catch EventSinkError.pointerMoved {
+            if epoch == started { takeOver() }   // seen here before the input monitor reported it
+            return .cancelled(cutBefore)
         } catch {
             note(.failed(action: label, detail: "could not send the click: \(error)"))
             return .failed(Self.couldNotFinish)
         }
         note(.posted(action: label, events: 1))
-        cursor(AgentCursorState(.clicked, at: at))
+        endBorrowing()
+        guard epoch == started else { return .cancelled(cutDuring) }
+        cursor(AgentCursorState(.clicked, at: ScreenPoint(spot.text.frame)))
         guard sink.acts else { return .done }
         var seenAfter = false
         for _ in 0..<5 {
             await sleep(300)
             guard epoch == started else { return .cancelled(cutDuring) }
             guard let after = await perception.windowPicture(new: true) else { continue }
-            if after != before { return .done }
+            if after != spot.picture { return .done }
             seenAfter = true
         }
         guard epoch == started else { return .cancelled(cutDuring) }
-        guard seenAfter else { return .failed(Self.cannotSee(again.text)) }
-        return mark(again, plain: plain, Self.nothingHappened(again.text))
+        guard seenAfter else { return .failed(Self.cannotSee(spot.text.text)) }
+        return mark(spot.text, plain: plain, Self.nothingHappened(spot.text.text))
     }
 
     /// Whether the thing found after a Yes is the very one the Yes was for.
@@ -637,10 +687,10 @@ public actor ActionRunner {
         return await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId)
     }
 
-    /// Whether no control or other text on the screen says the same.
+    /// Whether no control or other text on the screen says the same. Not known when part of the list was cut.
     static func isOnlyOne(_ e: Element, in o: Observation) -> Bool {
         let words = LockedListGate.words(e.text)
-        return !words.isEmpty && !(o.elements + o.offscreen + o.withheld).contains { $0.id != e.id && LockedListGate.words($0.text) == words }
+        return !words.isEmpty && !o.truncated && !(o.elements + o.offscreen + o.withheld).contains { $0.id != e.id && LockedListGate.words($0.text) == words }
             && !o.texts.contains { LockedListGate.words($0.text) == words }
     }
 
@@ -840,8 +890,9 @@ public actor ActionRunner {
 
     /// Text the app reports no control for: marked, not clicked.
     static func onlyText(_ text: String) -> String { "The app gives me nothing to press at “\(text)”. It's marked on screen: click it yourself." }
+    static func mouseBusy(_ text: String) -> String { "You were using the mouse, so I left it alone. “\(text)” is marked on screen: click it yourself." }
     static func cannotSee(_ text: String) -> String { "I clicked “\(text)”, but I can't see whether it did anything." }
-    static func nothingHappened(_ text: String) -> String { "I clicked “\(text)”, but nothing changed on screen. It's marked: click it yourself." }
+    static func nothingHappened(_ text: String) -> String { "I clicked “\(text)” but it may not have worked. It's marked on screen: give it a moment, and if nothing changes, click it yourself." }
 
     private enum ActResult { case outcome(Outcome), needsPointer }
 
@@ -1005,6 +1056,7 @@ public actor ActionRunner {
     public func observe(_ o: InputObservation) {
         guard !o.isOurs else { return }
         if killSwitch.trips(o, at: now()) { stop(); return }
+        if o.kind == .mouseMove { mouseMovedAt = now() }
         // The user clicked what the showing mark pointed at: they did what we asked.
         if showing, o.kind == .mouseDown, let p = o.location, let f = showingFrame,
            p.x >= f.x, p.x <= f.x + f.width, p.y >= f.y, p.y <= f.y + f.height {

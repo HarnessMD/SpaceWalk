@@ -268,7 +268,11 @@ public actor MacPerception: Perceiving, ElementResolving {
         for _ in 0..<32 {
             guard let n = node, let role = AX.string(n, kAXRoleAttribute) else { return .unreadable }
             // The focused window can be a sheet, so it is compared before the role.
-            if CFEqual(n, window) { return .nothingToPress(label: names.joined(separator: " "), takesClicks: AppClick.mayArrive(in: app)) }
+            if CFEqual(n, window) {
+                // Unknown is not "no": that would let the pointer press a spot another click may already have reached.
+                guard let arrives = AppClick.mayArrive(in: app) else { return .unreadable }
+                return .nothingToPress(label: names.joined(separator: " "), takesClicks: arrives)
+            }
             if role == kAXWindowRole { return .otherWindow }
             if AXWalker.alwaysPressable.contains(role) || AXWalker.textRoles.contains(role) || role == kAXRowRole || role == kAXCellRole { return .control }
             names += [AX.string(n, kAXTitleAttribute), AX.string(n, kAXDescriptionAttribute), role == kAXStaticTextRole ? AX.string(n, kAXValueAttribute) : nil]

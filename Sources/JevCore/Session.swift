@@ -42,7 +42,7 @@ public enum ScreenText: Sendable { case none, pending, new }
 
 public enum UnderPoint: Sendable, Equatable {
     /// The app's front window, and nothing there to press or type into. The names found on the way are judged too.
-    /// `takesClicks` is false where a click sent to the app alone is known not to arrive.
+    /// `takesClicks` is false where a click sent to the app alone is known not to arrive, so only the pointer can do it.
     case nothingToPress(label: String, takesClicks: Bool)
     /// A button, a field, a row: not the bare text it was taken for.
     case control
