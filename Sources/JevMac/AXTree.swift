@@ -8,7 +8,7 @@ public struct AXNode: Codable, Sendable, Equatable {
     public var subrole: String?
     public var title: String?
     public var description: String?
-    public var value: String?          // static text only: any other value is the user's content
+    public var value: String?          // static text and toggle state only: any other value is the user's content
     public var placeholder: String?
     public var enabled = true
     public var frame: Frame?
@@ -64,6 +64,9 @@ public struct LiveAXTree: AXTreeSource {
         }
         var value: String? = nil
         if role == kAXStaticTextRole, let v = AX.string(el, kAXValueAttribute) { value = String(v.prefix(120)) }
+        if role == kAXCheckBoxRole || role == kAXRadioButtonRole {
+            value = AX.bool(el, kAXValueAttribute).map { $0 ? "1" : "0" }
+        }
         let node = AXNode(role: role, subrole: str(1), title: str(2), description: str(3), value: value, placeholder: str(8),
                           enabled: (arr[4] as? NSNumber)?.boolValue ?? true, frame: frame)
         return (node, children)

@@ -35,7 +35,7 @@ public actor TypedSession: Replanning {
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: decider, customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
             let id = Ident.make("d"), at = Mono.now()
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
             if mode.isDryRun, pick.candidate.targetElementId == nil {
@@ -141,6 +141,8 @@ struct LoggedDecider: Decider {
     static func label(_ c: Candidate, on o: Observation) -> String {
         if isNamedFromPixels(c, on: o) { return "\(c.action.kind) on a control named from the screen" }
         return switch c.action {
+        case .spotifySearch: "Search Spotify"
+        case .openFile: "Find a document"
         case .typeText: "Type text"
         case .webSearch(_, _, let site): "Search \(site)"
         case .openSite: "Open a website"

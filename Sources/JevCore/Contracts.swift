@@ -52,6 +52,7 @@ public struct Element: Codable, Sendable, Equatable {
     public var container: String?
     /// Set when the element, or its label, was read from pixels rather than from accessibility.
     public var fromPixels: Bool?
+    public var checked: Bool?
     /// Set when the walk left out another with the same role and text in the same part of the window.
     public var hasTwin: Bool?
 
@@ -170,6 +171,8 @@ public enum TextPlacement: String, Codable, Sendable {
 
 /// Every executable action with all its arguments. Built by code from Jev's option picks.
 public enum Action: Codable, Sendable, Equatable {
+    case spotifySearch(query: String)
+    case openFile(query: String, imagesOnly: Bool)
     case openApp(bundleId: String, name: String)
     case closeApp(bundleId: String, name: String)
     case newNote
@@ -197,6 +200,8 @@ public enum Action: Codable, Sendable, Equatable {
     /// Stable name used in logs, `recent_actions`, and the early-execution allowlist.
     public var kind: String {
         switch self {
+        case .spotifySearch: "spotify_search"
+        case .openFile: "open_file"
         case .openApp: "open_app"
         case .closeApp: "close_app"
         case .newNote: "new_note"
@@ -224,6 +229,8 @@ public enum Action: Codable, Sendable, Equatable {
     /// Short human line for the overlay and `recent_actions`.
     public var summary: String {
         switch self {
+        case .spotifySearch(let name): "spotify_search \(name)"
+        case .openFile(let name, _): "open_file \(name)"
         case .openApp(_, let name): "open_app \(name)"
         case .closeApp(_, let name): "close_app \(name)"
         case .newNote: "new_note"
@@ -249,6 +256,8 @@ extension Action {
     public var humanLabel: String {
         func q(_ t: String) -> String { "“\(t.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))”" }
         switch self {
+        case .spotifySearch(let name): return "Search Spotify for \(name)"
+        case .openFile(let name, _): return "Find file \(name)"
         case .openApp(_, let name): return "Open \(name)"
         case .closeApp(_, let name): return "Quit \(name)"
         case .newNote: return "New note"

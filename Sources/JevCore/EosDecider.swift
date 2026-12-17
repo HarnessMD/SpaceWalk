@@ -694,6 +694,8 @@ public final class EosDecider: Decider, Sendable {
                 if wantsClose && (leaf.contains("close") || leaf.contains("quit")) {
                     score += namesFrontApp ? 90 : 70
                 }
+            case .spotifySearch(let name): score += 90 + matchScore(against: name)
+            case .openFile(let name, _): score += 90 + matchScore(against: name)
             case .openApp(_, let appName):
                 let nameScore = matchScore(against: appName)
                 score += nameScore + (nameScore > 0 && wantsOpen ? 50 : 0)
