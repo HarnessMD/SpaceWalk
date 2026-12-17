@@ -346,7 +346,7 @@ public actor MacExecutor: Executing {
         // Return), so back and forward keep working; otherwise the URL opens in a new tab.
         let front = Apps.frontmost()
         var how = "opened"
-        if Browser.isBrowser(front.bundleId), let cur = Browser.currentURL(pid: front.pid), !cur.isEmpty, !cur.contains("newtab"), !cur.hasPrefix("chrome://") {
+        if !Apps.keyboardIsOurs, Browser.isBrowser(front.bundleId), let cur = Browser.currentURL(pid: front.pid), !cur.isEmpty, !cur.contains("newtab"), !cur.hasPrefix("chrome://") {
             Keys.press(Keys.lKey, flags: .maskCommand, pid: front.pid)
             try? await Task.sleep(for: .milliseconds(80))
             await Keys.type(url, pid: front.pid)
