@@ -368,12 +368,14 @@ public actor MacPerception: Perceiving, ElementResolving {
 public final class PerceptionWatcher {
     private let perception: MacPerception
     private let others: [MacPerception]
-    private var observer: AXObserver?
-    private var observedPid: pid_t = 0
+    private lazy var app = AppObserver(Self.bigChanges + Self.smallChanges) { [weak self] name in
+        if Self.smallChanges.contains(name) { self?.smallChange() } else { Task { await self?.changed() } }
+    }
     private var tokens: [NSObjectProtocol] = []
     private var scrolls: Any?
     private var changes = 0
     private var joining: Task<Void, Never>?
+    static let bigChanges = [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXWindowCreatedNotification]
     static let smallChanges: Set<String> = [kAXTitleChangedNotification, kAXValueChangedNotification, kAXLayoutChangedNotification,
                                             kAXRowCountChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification]
 
@@ -412,9 +414,9 @@ public final class PerceptionWatcher {
         let nc = NSWorkspace.shared.notificationCenter
         tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
-            Task { @MainActor in self?.attach(pid: pid); await self?.changed() }
+            Task { @MainActor in self?.app.attach(pid: pid); await self?.changed() }
         })
-        attach(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+        app.attach(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
     }
 
     public func stop() {
@@ -423,32 +425,6 @@ public final class PerceptionWatcher {
         if let scrolls { NSEvent.removeMonitor(scrolls) }
         scrolls = nil
         joining?.cancel()
-        detach()
-    }
-
-    private func detach() {
-        if let o = observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
-        observer = nil; observedPid = 0
-    }
-
-    private func attach(pid: pid_t) {
-        guard pid != observedPid, pid > 0, AXIsProcessTrusted() else { return }
-        detach()
-        var obs: AXObserver?
-        let cb: AXObserverCallback = { _, _, name, refcon in
-            guard let refcon else { return }
-            let me = Unmanaged<PerceptionWatcher>.fromOpaque(refcon).takeUnretainedValue(), name = name as String
-            MainActor.assumeIsolated {
-                if PerceptionWatcher.smallChanges.contains(name) { me.smallChange() } else { Task { await me.changed() } }
-            }
-        }
-        guard AXObserverCreate(pid, cb, &obs) == .success, let o = obs else { return }
-        let app = AX.app(pid)
-        let me = Unmanaged.passUnretained(self).toOpaque()
-        for n in [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXWindowCreatedNotification] + Self.smallChanges {
-            AXObserverAddNotification(o, app, n as CFString, me)
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
-        observer = o; observedPid = pid
+        app.detach()
     }
 }
