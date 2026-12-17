@@ -29,24 +29,31 @@ final class WorkflowWindow: NSObject, NSWindowDelegate, ObservableObject {
         return item
     }
 
-    private func launch(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = Bundle.main.executableURL
-        process.arguments = arguments
-        try process.run()
+    /// Opens a new copy of the app through macOS, as `PermissionGate.reopen()` does, so it keeps its permissions.
+    /// Returns once the copy runs.
+    private func openCopy(_ arguments: [String]) async throws {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.arguments = arguments
+        _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
     }
 
     @objc private func launchRecorder() {
-        do {
-            try launch(["record-workflow", String(getpid())] + CommandLine.arguments.dropFirst())
-            quit?()
-        } catch { NSApp.presentError(error) }
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await openCopy(["record-workflow", String(getpid())] + CommandLine.arguments.dropFirst())
+                quit?()
+            } catch { NSApp.presentError(error) }
+        }
     }
 
     static func open() async throws {
         let arguments = CommandLine.arguments
-        if arguments.count > 2, let parent = pid_t(arguments[2]), parent == getppid() {
-            while getppid() == parent { try await Task.sleep(for: .milliseconds(100)) }
+        if arguments.count > 2, let old = pid_t(arguments[2]), old > 0 {
+            while kill(old, 0) == 0 { try await Task.sleep(for: .milliseconds(100)) }
         }
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 460),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -65,7 +72,7 @@ final class WorkflowWindow: NSObject, NSWindowDelegate, ObservableObject {
 
     func refresh() {
         error = ""
-        apps = NSWorkspace.shared.runningApplications.filter { WorkflowCapture.allowed($0) }
+        apps = WorkflowCapture.openApps()
             .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
         selected.formIntersection(apps.map(\.processIdentifier))
         do { files = try Recordings.list() } catch { self.error = error.localizedDescription }
@@ -74,12 +81,15 @@ final class WorkflowWindow: NSObject, NSWindowDelegate, ObservableObject {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if recording { stop(); return false }
         guard !reviewing, !busy, !listening else { return false }
-        if CommandLine.arguments.count >= 3 {
-            do { try launch(Array(CommandLine.arguments.dropFirst(3))) }
-            catch { self.error = error.localizedDescription; return false }
+        guard CommandLine.arguments.count >= 3 else { NSApp.terminate(nil); return true }
+        busy = true
+        Task {
+            do {
+                try await openCopy(Array(CommandLine.arguments.dropFirst(3)))
+                NSApp.terminate(nil)
+            } catch { self.error = error.localizedDescription; busy = false }
         }
-        NSApp.terminate(nil)
-        return true
+        return false
     }
 
     func dictate() async {
@@ -189,7 +199,7 @@ private struct WorkflowView: View {
                 if $0 { model.selected.insert(id) } else { model.selected.remove(id) }
             }))
         }
-        Text("Only text stays on this Mac. Close this window to restart SpaceWalk.").font(.caption).foregroundStyle(.secondary)
+        Text("Saves the text these apps show, not only what you click. It stays on this Mac. Close this window to restart SpaceWalk.").font(.caption).foregroundStyle(.secondary)
         HStack {
             Menu("Saved recordings (\(model.files.count))") {
                 ForEach(model.files, id: \.self) { file in
