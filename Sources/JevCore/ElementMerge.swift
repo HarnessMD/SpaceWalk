@@ -37,7 +37,7 @@ public enum ElementMerge {
 
     /// Text for a decider, which may be a hosted one: card, account and phone numbers, long codes and keys are taken
     /// out. Email addresses already are when the text is read (`AXWalker.clean`).
-    static func masked(_ text: String) -> String {
+    public static func masked(_ text: String) -> String {
         func without(_ pattern: NSRegularExpression, _ t: String, _ word: String) -> String {
             pattern.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: word)
         }

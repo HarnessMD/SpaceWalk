@@ -110,12 +110,12 @@ enum Run {
 
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let log = try RunLog(runsRoot: cwd.appending(path: "runs"), redact: args.flag("redact"))
-        // Hands-free is the double-clicked app's default, and press and hold its alternative. A dry run, or a run from
+        // Press and hold is the default until a person explicitly selects another mode. A dry run, or a run from
         // a terminal, is press and hold unless `--always-on` says otherwise, whatever the person has saved: somebody
         // testing must not open the microphone of whoever sits at this Mac.
         Env.loadDotEnv()
         let staysDry = args.flag("dry-run") || LiveInput.staysDryRun()
-        let savedHold = UserDefaults.standard.bool(forKey: RunUI.holdToTalkKey)
+        let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool ?? true
         let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || savedHold))
 
         // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
@@ -217,7 +217,6 @@ enum Run {
             onNo: { Task { @MainActor in typedRef.value?.cards.decline() } }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
-        ui.hoverHint = { Suggestions.phrases(bundleId: Apps.frontmost().bundleId, pageHost: nil).randomElement() }
 
         let openMic: @MainActor () async throws -> Void = {
             let mic = await Permissions.requestMicrophone()
@@ -298,7 +297,8 @@ enum Run {
         // app and one table of element ids, reset by every look, so sharing it with voice would let
         // one loop's look move the other's pin or turn its ids stale. Its executor resolves against
         // that perception. It is used only for a request that started live (`RequestExecutor`).
-        let panelPerception = args.flag("panel") ? MacPerception(log: log, screen: ScreenReader(framesPerSecond: 2, background: true)) : nil
+        let panelPerception = args.flag("panel") ? MacPerception(log: log, screen: ScreenReader(
+            blackout: Blackout(apps: Blackout.defaultApps.union(Config.denyApps)), framesPerSecond: 2, background: true)) : nil
         let handsFree = args.flag("panel") ? HandsFree(isOn: !hold, loop: loop, startup: startupHost, log: log) : nil
         handsFreeRef.value = handsFree
         ui.handsFree = handsFree
@@ -327,6 +327,7 @@ enum Run {
             ui.onLiveDialog = { typed.makeRoomForDialog($0) }
             typed.offerLive { ui.toggleLive() }
         }
+        if typed != nil, ui.hasNotch { handsFree?.perception = panelPerception }
         if let typed { ui.onShowPanel = { typed.open() }; ui.bindNotch(typed.panel.host, handsFree: handsFree) }
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
@@ -341,6 +342,7 @@ enum Run {
         // With the panel open its perception is the one kept warm; the voice one is only told what is out of date.
         let watcher = if typed != nil, let panelPerception { PerceptionWatcher(perception: panelPerception, others: [perception]) }
                       else { PerceptionWatcher(perception: perception) }
+        watcher.onFocusChange = { [weak handsFree] in handsFree?.focusChanged() }
         watcher.start()
 
         if hold {
@@ -421,7 +423,7 @@ enum Run {
             ui.onQuit = {}
             permissions?.gate.onChange = nil; permissions?.onboarding.hide()
             handsFree?.stop(); ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
-            watcher.stop(); speaker.stop()
+            stopper.functionShortcut.stop(); watcher.stop(); speaker.stop()
             log.log("quit", [:])
             let finish: @MainActor () -> Void = {
                 log.close()
@@ -449,6 +451,7 @@ final class Stopper: @unchecked Sendable {
     /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
     @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
+    @MainActor lazy var functionShortcut = FunctionShortcut()
     private var hotKeyRef: EventHotKeyRef?
     private var monitor: Any?
     private var cornerSince: TimeInterval?
@@ -512,7 +515,8 @@ final class Stopper: @unchecked Sendable {
         currentHotKey.withLock { $0 = shortcut }
 
         let id = EventHotKeyID(signature: OSType(0x4A455643) /* JEVC */, id: 1)
-        let registered = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let installedFn = (shortcut.isControlFn || handsFree?.perception != nil) && functionShortcut.install(self)
+        let registered = shortcut.isControlFn ? (installedFn ? noErr : OSStatus(eventHotKeyExistsErr)) : RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
         let hasInputMonitoring = Permissions.inputMonitoring() == .authorized
         let secureInput = IsSecureEventInputEnabled()
         hold.withLock {
@@ -520,7 +524,7 @@ final class Stopper: @unchecked Sendable {
         }
         let wantedFlags = shortcut.flags
         let wantedCode = UInt16(shortcut.keyCode)
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
+        monitor = shortcut.isControlFn ? nil : NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] ev in
             guard ev.keyCode == wantedCode else { return }
             if ev.type == .keyDown {
                 guard !ev.isARepeat, ev.modifierFlags.intersection([.control, .option, .shift, .command]) == wantedFlags else { return }
@@ -537,7 +541,9 @@ final class Stopper: @unchecked Sendable {
             "input_monitoring": .bool(hasInputMonitoring),
             "secure_input": .bool(secureInput),
         ])
-        if registered != noErr && !hasInputMonitoring {
+        if shortcut.isControlFn && !installedFn {
+            startupHost?.postNotice("Control+Fn is unavailable. Choose another talk key in the menu.")
+        } else if registered != noErr && !hasInputMonitoring {
             startupHost?.postNotice(
                 "SpaceWalk can't hear \(shortcut.display) because another app is using that key and Input Monitoring is off. Turn on Input Monitoring for SpaceWalk in System Settings > Privacy & Security, or pick another push-to-talk key."
             )
@@ -559,6 +565,15 @@ final class Stopper: @unchecked Sendable {
         guard now - lastToggle >= 0.3 else { return }
         lastToggle = now
         await togglePause()
+    }
+
+    @MainActor func toggleAlwaysOn(_ mic: HandsFree) async {
+        guard !mic.shut, !mic.isAway else { return }
+        hold.withLock { $0.physicalDown = false; $0.activeHold = false }
+        await loop.setPaused(true, cancel: false)
+        let next: HandsFree.Mode = mic.mode == .always ? .off : .always
+        UserDefaults.standard.set(next == .off, forKey: RunUI.holdToTalkKey)
+        await mic.select(next)
     }
 
     func togglePause() async {
@@ -676,7 +691,7 @@ final class Stopper: @unchecked Sendable {
         let released = hold.withLock { h -> Bool in
             guard h.activeHold, Mono.now() - h.since > 0.3 else { modifiersSeen = false; return false }
             if !wanted.isEmpty, modifiers == wanted { modifiersSeen = true }
-            let down = h.pollUsable ? CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) : !(modifiersSeen && modifiers.isEmpty)
+            let down = hotKey.isControlFn ? NSEvent.modifierFlags.isSuperset(of: [.control, .function]) : h.pollUsable ? CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) : !(modifiersSeen && modifiers.isEmpty)
             if down { h.misses = 0; return false }
             h.misses += 1
             return h.misses >= 2
@@ -880,10 +895,13 @@ final class RunUI: NSObject {
         guard let notch = renderer as? NotchWindow else { return }
         notch.onStop = { host.stopAll() }
         notch.onResume = { host.resume() }
+        notch.handsFree = handsFree
         notch.onMute = { handsFree?.setMuted(true) }
-        notchListening = handsFree?.objectWillChange.sink { [weak notch, weak handsFree] in
+        notchListening = handsFree?.objectWillChange.sink { [weak self, weak notch, weak handsFree] in
             Task { @MainActor in
                 guard let notch, let handsFree else { return }
+                if handsFree.mode == .always, !notch.isVisible, let self, !self.suspended, !self.closed { notch.show() }
+                notch.updateMode()
                 notch.microphoneApp = handsFree.otherApp?.name
                 notch.callPaused = handsFree.isOn && !handsFree.muted && handsFree.otherAppHasMic
             }
@@ -1118,7 +1136,7 @@ final class RunUI: NSObject {
     @objc private func undoLast() { Task { [weak self] in await self?.session?.undoLast() } }
     @objc private func toggleSpeak() { speaker.enabled.toggle() }
     @objc private func toggleSounds() { speaker.soundsEnabled.toggle() }
-    @objc private func toggleOverlay() { guard let r = renderer, !suspended else { return }; r.isVisible ? r.hide() : r.show() }
+    @objc private func toggleOverlay() { guard let r = renderer, !suspended, handsFree?.mode != .always else { return }; r.isVisible ? r.hide() : r.show() }
     @objc private func toggleShowAll() {
         showAllSpeech.toggle()
         UserDefaults.standard.set(showAllSpeech, forKey: Self.showAllSpeechKey)
@@ -1274,6 +1292,7 @@ extension RunUI: NSMenuDelegate {
         if let h = menu.item(withTag: 4) { h.title = "Hold \(hotKeyDisplay) to talk"; h.state = hold ? .on : .off }
         menu.item(withTag: 2)?.state = speaker.enabled ? .on : .off
         menu.item(withTag: 5)?.state = speaker.soundsEnabled ? .on : .off
+        menu.item(withTag: 3)?.isEnabled = handsFree?.mode != .always
         menu.item(withTag: 3)?.state = (renderer?.isVisible ?? false) ? .on : .off
         menu.item(withTag: 8)?.state = showAllSpeech ? .on : .off
         if let u = menu.item(withTag: 7) {

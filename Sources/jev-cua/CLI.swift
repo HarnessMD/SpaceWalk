@@ -59,7 +59,7 @@ enum Usage {
                                       Phase 6 acceptance: every workflow and phrasing N times, evidence checked after each run
       run [--provider dictation|sfspeech] [--ui notch|pill] [--hotkey ctrl+shift+space] [--hold-to-talk|--always-on] [--dry-run] [--speak|--no-speak] [--no-overlay] [--redact] [--no-cache] [--quiet] [--panel]
                                       live voice control: notch overlay (or pill), status-bar item, spoken feedback;
-                                      holds ⌃⇧Space by default to talk (or pauses with --always-on);
+                                      hold Control+Fn to talk by default. Control+Fn+Space toggles Always on in the notch.
                                       mouse to the top-left corner stops, "stop" cancels, "what can I say?" shows examples
                                       --panel: the agent panel, for typed and spoken requests; the app opens this way (TESTING.md)
       ui-preview [--ui notch|pill] [--out D] [--hold S]

@@ -58,7 +58,7 @@ public struct ActiveVoiceHoldStatus: Sendable, Equatable {
 /// push-to-talk microphone gate (`state.allowsLocalPushToTalk`).
 ///
 /// Rules enforced:
-/// - Single source of truth for the push-to-talk key (`shortcut`, defaulting to non-clashing `⌃⇧Space`),
+/// - Single source of truth for the push-to-talk key (`shortcut`, defaulting to `⌃Fn`),
 ///   checked at launch against enabled macOS system shortcuts with a plain sentence and live picker.
 /// - Installed launch calls `backend.prepare` automatically; uninstalled launch stays `.notInstalled`.
 /// - `setup()` installs weights on explicit user action and immediately runs `backend.prepare`.

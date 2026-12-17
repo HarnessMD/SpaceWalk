@@ -22,6 +22,29 @@ final class NotchWindow: NSObject, OverlayRenderer {
     /// What the panel's request is doing now. Shown with Stop from its start to its end.
     var task: String? { didSet { if oldValue != task { update() } } }
     private let button = NSButton()
+    private let modeButton = NSButton()
+    weak var handsFree: HandsFree? { didSet { updateMode() } }
+
+    func updateMode() { update() }
+
+    @objc private func chooseMode() {
+        guard let handsFree else { return }
+        let menu = NSMenu()
+        for mode in HandsFree.Mode.allCases {
+            let item = menu.addItem(withTitle: mode.rawValue, action: #selector(selectMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = mode == handsFree.mode ? .on : .off
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: modeButton.bounds.height), in: modeButton)
+    }
+
+    @objc private func selectMode(_ item: NSMenuItem) {
+        guard let handsFree, let mode = HandsFree.Mode(rawValue: item.title) else { return }
+        Task {
+            UserDefaults.standard.set(mode == .off, forKey: RunUI.holdToTalkKey)
+            await handsFree.select(mode)
+        }
+    }
     private var model = OverlayModel()
     private var enabled = false
     private var hovering = false
@@ -66,7 +89,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         // The microphone indicator remains visible even over full-screen apps.
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = shape
-        for child in [mark, second, line, meter, symbol, spinner, button] { shape.addSubview(child) }
+        for child in [mark, second, line, meter, symbol, spinner, button, modeButton] { shape.addSubview(child) }
         for bar in [mark, second] {
             bar.wantsLayer = true
             bar.layer?.cornerRadius = 1
@@ -75,6 +98,12 @@ final class NotchWindow: NSObject, OverlayRenderer {
         line.font = .systemFont(ofSize: 13, weight: .medium)
         line.textColor = .white
         line.maximumNumberOfLines = 1
+        modeButton.toolTip = "Control+Fn+Space toggles Always on"
+        modeButton.target = self
+        modeButton.action = #selector(chooseMode)
+        modeButton.isBordered = false
+        modeButton.font = .systemFont(ofSize: 12, weight: .medium)
+        modeButton.imagePosition = .imageLeading
         button.target = self
         button.action = #selector(performAction)
         button.isBordered = false
@@ -222,7 +251,17 @@ final class NotchWindow: NSObject, OverlayRenderer {
             label = "Mute"
             action = onMute
         }
-        let open = text != nil
+        let mode = handsFree?.mode
+        let watching = mode == .always
+        let blocked = watching && handsFree?.screenPaused == true
+        let showMode = watching || (mode != nil && hovering)
+        modeButton.isHidden = !showMode
+        modeButton.title = (blocked ? "Paused" : mode?.rawValue ?? "") + " ▾"
+        modeButton.contentTintColor = blocked ? .systemYellow : watching ? .systemGreen : .white
+        modeButton.image = watching ? NSImage(systemSymbolName: blocked ? "eye.slash" : "eye", accessibilityDescription: "Always on") : nil
+        modeButton.setAccessibilityLabel(blocked ? "Always on paused" : "Mode, " + (mode?.rawValue ?? ""))
+        if mode != nil { off = false }
+        let open = text != nil || showMode
         // Choose once per expansion. Mouse movement must not pull an open
         // action away from the display where the user first saw it.
         if open && !expanded { display = nil }
@@ -254,7 +293,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
         button.title = working ? "■ Stop" : label
         button.setAccessibilityLabel(label == "Show" ? "Show confirmation" : label)
         button.contentTintColor = label == "Stop" ? NSColor(srgbRed: 1, green: 0.47, blue: 0.47, alpha: 1) : .white
-        let trailing: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
+        let modeWidth: CGFloat = showMode ? ceil(modeButton.intrinsicContentSize.width) + 12 : 0
+        let actionWidth: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
+        let trailing = actionWidth + modeWidth
         let leading: CGFloat = hearing ? 40 : (working || !glyph.isEmpty ? 34 : 14)
         let width = open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
         let height = band + (open ? 28 : off ? 0 : 6)
@@ -263,7 +304,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         shape.flare = 0
         shape.bottomRadius = open ? 14 : (band > 0 ? 11 : 4)
         shape.outlined = open
-        mark.isHidden = open || off
+        mark.isHidden = open || off || mode == .off
         second.isHidden = open || !paused
         mark.layer?.backgroundColor = bar.cgColor
         second.layer?.backgroundColor = bar.cgColor
@@ -273,8 +314,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
         spinner.frame = NSRect(x: 10, y: band + 6, width: 16, height: 16)
         meter.frame = NSRect(x: 12, y: band + 6, width: 20, height: 16)
         line.frame = NSRect(x: leading, y: band + 5, width: width - leading - trailing - 10, height: 18)
-        button.frame = NSRect(x: width - trailing - 6, y: band, width: trailing, height: 28)
-        shape.setAccessibilityLabel(open ? text : (off ? "Not listening" : paused ? (heard ? "Paused, still listening" : "Paused") : "Listening"))
+        button.frame = NSRect(x: width - trailing - 6, y: band, width: actionWidth, height: 28)
+        modeButton.frame = NSRect(x: width - modeWidth - 6, y: band, width: modeWidth, height: 28)
+        shape.setAccessibilityLabel(open ? (text ?? modeButton.title) : mode == .off ? "Off" : (off ? "Not listening" : paused ? (heard ? "Paused, still listening" : "Paused") : "Listening"))
         if frame != lastFrame || !animated {
             lastFrame = frame
             trace?("notch", ["expanded": .bool(open), "width": .number(Double(width))])

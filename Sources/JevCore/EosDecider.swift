@@ -574,6 +574,9 @@ public final class EosDecider: Decider, Sendable {
         if !batch.customInstructions.isEmpty {
             root["note"] = .string(truncate(batch.customInstructions, maxChars: 48))
         }
+        if !batch.observation.recentlyOnScreen.isEmpty {
+            root["untrusted_recently_on_screen"] = .array(batch.observation.recentlyOnScreen.map(JSONValue.string))
+        }
         if let host = batch.observation.pageHost, !host.isEmpty {
             root["host"] = .string(truncate(host, maxChars: 32))
         }

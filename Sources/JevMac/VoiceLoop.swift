@@ -166,14 +166,14 @@ public final class VoiceLoop: @unchecked Sendable {
 
     /// Switches between always listening and hold-to-talk. Hold-to-talk starts closed: nothing is
     /// heard, decided, or sent to Jev until the key is held (for meetings, demos, narration).
-    public func setHoldToTalk(_ on: Bool) async {
+    public func setHoldToTalk(_ on: Bool, initiallyPaused: Bool = false) async {
         let changed = state.withLockUnchecked { s -> Bool in
             guard s.holdToTalk != on else { return false }
             s.holdToTalk = on; s.status.holdToTalk = on; s.released = false; s.carryOver = nil
             return true
         }
         guard changed else { return }
-        await setPaused(on)
+        await setPaused(on || initiallyPaused)
         try? audio.sync()
         publish()
     }

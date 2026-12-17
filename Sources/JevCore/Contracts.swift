@@ -117,6 +117,8 @@ public struct Observation: Codable, Sendable, Equatable {
     /// The window's plain text as the app reports it, for the gate and for telling rows apart. Not among the coding
     /// keys, so it is never sent or logged with the rest.
     public var texts: [TextLine] = []
+    /// Only supplied to the decider, outside CodingKeys and never a source of action targets.
+    public var recentlyOnScreen: [String] = []
     /// The front tab's host name in a browser ("en.wikipedia.org"), never the path, query, or
     /// title (plan section 5 privacy rule, host added 2026-09-20 for goal mode).
     public var pageHost: String?

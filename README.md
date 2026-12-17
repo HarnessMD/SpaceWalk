@@ -4,7 +4,7 @@
 
 > **Status: pre-alpha.** We're building it in the open, live on stream, starting from these docs. Code lands here as it's written. Expect things to be missing, broken and changing.
 >
-> **What is here today:** a first demo. A small local model reads the app you're using and plans the steps. It listens hands-free and, once you finish its setup, clicks and types for real. [TESTING.md](TESTING.md) says how to build it, what to try and what doesn't work yet.
+> **What is here today:** a first demo. A small local model reads the app you're using and plans the steps. Hold Control+Fn to talk. Control+Fn+Space switches Always on and off. After setup, SpaceWalk clicks and types for real. [TESTING.md](TESTING.md) says how to build it, what to try and what doesn't work yet.
 
 > ⚠️ **It acts for real.** This app is designed to control your mouse and keyboard, and the full safety gate isn't done yet (phase 6 in the [roadmap](ROADMAP.md)). After setup it's live every time you open it, so stay and watch it. To only see what it would do, open it with `--dry-run` ([TESTING.md](TESTING.md)). The safest place is a macOS virtual machine with nothing important signed in.
 
@@ -29,7 +29,7 @@ _This project is not affiliated with OpenAI. "Skydive" is OpenAI's product name 
 ## How it works (planned)
 
 Every step:
-1. **Sense:** screen capture at 1–2 frames a second, the accessibility tree, Apple Vision OCR and your voice (hands-free by default, or press and hold a key).
+1. **Sense:** screen capture at 1–2 frames a second, the accessibility tree, Apple Vision OCR and your voice (hold Control+Fn by default).
 2. **Understand:** everything is merged into one list of elements. Screen text is treated as untrusted data, never as instructions.
 3. **Decide:** a small local model picks **one** action, with a confidence score. If it isn't sure, one frame goes to a vision model.
 4. **Check:** a safety gate asks you before anything that sends, deletes, pays or posts. It can't be switched off.

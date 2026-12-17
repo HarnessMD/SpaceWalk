@@ -32,6 +32,12 @@ public struct AppLookup: Sendable {
 /// invalidated after every action or on app activation / focus change. `warm()` refreshes in the
 /// background after an invalidation so a decision reads a snapshot that is already fresh.
 public actor MacPerception: Perceiving, ElementResolving {
+    private var watching = false
+    private var protected = false
+    private var lastWindow: AXUIElement?
+    private var lastTitle: String?
+    private var history = RecentScreen()
+    private var lastRead = -Double.infinity
     private var cached: Observation?
     private var refs: [String: AXUIElement] = [:]
     private var refsPid: pid_t = 0
@@ -73,6 +79,75 @@ public actor MacPerception: Perceiving, ElementResolving {
         self.walk = walkElements && AXIsProcessTrusted()
     }
 
+    // A privacy check only reads window metadata and the focused control's subrole.
+    private func allowedWindow(_ app: AppIdentity) -> AXUIElement? {
+        guard walk, app.pid > 0, !app.bundleId.isEmpty, !Config.denyApps.contains(app.bundleId),
+              !blackout.apps.contains(app.bundleId),
+              let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              session["CGSSessionScreenIsLocked"] as? Bool != true,
+              session[kCGSessionOnConsoleKey as String] as? Bool == true else { return nil }
+        let root = AX.app(app.pid)
+        guard let window = AX.element(root, kAXFocusedWindowAttribute),
+              !isBlackedOut(app, window: window, title: AX.string(window, kAXTitleAttribute)),
+              let field = AX.element(root, kAXFocusedUIElementAttribute),
+              AX.string(field, kAXRoleAttribute) != nil,
+              AX.string(field, kAXSubroleAttribute) != "AXSecureTextField" else { return nil }
+        return window
+    }
+
+    private func discardView() {
+        cached = nil; lastWindow = nil; lastTitle = nil; refs = [:]; pictured = nil
+        screen?.capture.ring.removeAll(); screen?.reset()
+        neededAt = -Double.infinity
+    }
+
+    /// Called by the existing listening timer. Recheck even if an app omitted a focus notification.
+    public func watchScreen(_ on: Bool) -> Bool {
+        let changed = watching != on
+        watching = on
+        if !on {
+            if changed {
+                history = RecentScreen()
+                protected = false
+                discardView()
+                warming?.cancel()
+            }
+            return false
+        }
+        history.expire()
+        let wasProtected = protected
+        let front = apps.frontmost()
+        guard let window = allowedWindow(front) else {
+            protected = true
+            if !wasProtected || changed { discardView() }
+            return true
+        }
+        protected = false
+        // Recover if the application missed a change notification. Refresh a stationary view
+        // before its history expires, so it can still be referred to just after a switch.
+        if !inRequest, changed || wasProtected || lastWindow.map({ !CFEqual(window, $0) }) != false
+            || cached?.app.isSame(as: front) != true || Mono.now() - lookedAt >= 115 {
+            cached = nil
+            refresh()
+        }
+        return protected
+    }
+
+    public func prepareFirstLook(app: AppIdentity?) async {
+        let front = apps.frontmost()
+        guard watching, !protected, let cached, cached.app.isSame(as: front),
+              app?.isSame(as: front) != false, let lastWindow,
+              let window = allowedWindow(front), CFEqual(lastWindow, window),
+              AX.string(window, kAXTitleAttribute) == lastTitle,
+              Mono.now() - cached.takenAt < 0.3 else { cached = nil; return }
+        pinned = app
+    }
+
+    public func recentScreen(for words: String) async -> [String] {
+        guard watching, inRequest, !protected, allowedWindow(apps.frontmost()) != nil else { return [] }
+        return history.context(for: words)
+    }
+
     public func observe() async -> Observation { await observe(app: nil) }
 
     public func observe(app pinned: AppIdentity?) async -> Observation {
@@ -104,6 +179,10 @@ public actor MacPerception: Perceiving, ElementResolving {
         lookedAt = t0
         AX.callCount = 0
         let front = apps.frontmost()
+        if watching {
+            protected = allowedWindow(front) == nil
+            if protected { discardView(); return .unavailable(pinned ?? front) }
+        }
         // A pid can be used again by another app, so the bundle must match too.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true {
             let obs = Observation.unavailable(pinned)
@@ -114,6 +193,12 @@ public actor MacPerception: Perceiving, ElementResolving {
         // The window that is checked is the window that is walked, even if the focus moves in between.
         let window = app.pid > 0 ? AX.focusedWindow(AX.app(app.pid)) : nil
         let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
+        if watching {
+            guard let window, let safe = allowedWindow(app), CFEqual(window, safe) else {
+                discardView()
+                return .unavailable(app)
+            }
+        }
         if isBlackedOut(app, window: window, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
             let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
@@ -144,6 +229,15 @@ public actor MacPerception: Perceiving, ElementResolving {
                               elements: elements, offscreen: offscreen, withheld: withheld, pageHost: host, menus: menus, truncated: truncated, tookMs: (Mono.now() - t0) * 1000)
         obs.texts = texts
         log?.recordSnapshot(axCalls: AX.callCount)
+        if watching, app.isSame(as: front) {
+            guard let window, let current = allowedWindow(app), CFEqual(window, current),
+                  apps.frontmost().isSame(as: app), title == AX.string(current, kAXTitleAttribute) else {
+                discardView()
+                return .unavailable(app)
+            }
+            lastWindow = window; lastTitle = title
+            history.remember(obs)
+        }
         cached = obs
         refs = newRefs; refsPid = app.pid
         return obs
@@ -174,13 +268,18 @@ public actor MacPerception: Perceiving, ElementResolving {
                 await self.idleLook()
             }
         }
-        if !on { screen?.capture.ring.removeAll(); screen?.forget(); cached = nil; handedOut = [] }
+        if !on {
+            handedOut = []; pinned = nil
+            if watching { cached = nil; refresh() }
+            else { discardView() }
+        }
     }
 
-    /// Capture asks every browser for its windows several times a second, so it runs only inside a request, and only
-    /// while looks find a gap.
+    private var readingEnabled: Bool { watching ? !protected : inRequest }
+
+    /// Start capture only where accessibility leaves a gap.
     private func wantText() {
-        guard let screen, screen.background, inRequest, screen.gap != nil else { return }
+        guard let screen, screen.background, readingEnabled, screen.gap != nil else { return }
         neededAt = Mono.now()
         // Only looked up, never asked for: macOS shows its question when capture starts without it.
         guard !capturing, neededAt >= startAgainAt, Permissions.screenRecording() == .authorized else { readNext(); return }
@@ -203,17 +302,34 @@ public actor MacPerception: Perceiving, ElementResolving {
     private func stopWhenAway() {
         guard !watchesAway else { return }
         watchesAway = true
-        let stop: @Sendable (Notification) -> Void = { [weak self] _ in Task { await self?.readText(false) } }
+        let stop: @Sendable (Notification) -> Void = { [weak self] _ in Task { await self?.stopForSleep() } }
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil, using: stop)
         }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil, using: stop)
     }
 
-    private var isWanted: Bool { inRequest && Mono.now() - neededAt < Self.captureIdleS }
+    private func stopForSleep() async {
+        _ = watchScreen(false)
+        await readText(false)
+    }
+
+    private var isWanted: Bool {
+        readingEnabled && (watching ? screen?.gap != nil : Mono.now() - neededAt < Self.captureIdleS)
+    }
 
     private func readNext() {
-        guard capturing, inRequest, !isReading, let screen, let next = screen.next() else { return }
+        guard capturing, readingEnabled, !isReading, let screen, let next = screen.next() else { return }
+        if watching {
+            guard Mono.now() - lastRead >= 1 else { return }
+            let front = apps.frontmost()
+            guard front.pid == next.gap.pid, let lastWindow, let window = allowedWindow(front),
+                  CFEqual(window, lastWindow), AX.string(window, kAXTitleAttribute) == lastTitle else {
+                discardView()
+                return
+            }
+            lastRead = Mono.now()
+        }
         isReading = true
         Task.detached(priority: .userInitiated) { [weak self, accurate = screen.accurate] in
             let reading = ScreenReader.read(next.frame, next.gap, accurate: accurate, last: next.last)
@@ -230,8 +346,9 @@ public actor MacPerception: Perceiving, ElementResolving {
     }
 
     private func keep(_ reading: ScreenReader.Reading) {
-        guard capturing, inRequest, screen?.finish(reading) == true else { return }
+        guard capturing, readingEnabled, screen?.finish(reading) == true else { return }
         newText += 1; cached = nil
+        if watching && !inRequest { refresh() }
         log?.log("screen_text", ["lines": .number(Double(reading.lines.count)), "took_ms": .number(reading.ms), "age_ms": .number((Mono.now() - reading.takenAt) * 1000)])
     }
 
@@ -251,10 +368,16 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func rereadText() async {
         pictured = nil
+        if watching {
+            guard !protected, !isReading, Mono.now() - lastRead >= 1,
+                  let window = allowedWindow(apps.frontmost()), let lastWindow, CFEqual(window, lastWindow) else { return }
+            lastRead = Mono.now()
+        }
         guard let reader = screen, reader.background else { return }
+        let previous = watching ? reader.reading : nil
         screen?.startOver(); cached = nil
         guard capturing, inRequest, let gap = reader.gap, let picture = await reader.capture.picture() else { return }
-        let reading = await Task.detached(priority: .userInitiated) { ScreenReader.read(picture, gap, accurate: reader.accurate, last: nil) }.value
+        let reading = await Task.detached(priority: .userInitiated) { ScreenReader.read(picture, gap, accurate: reader.accurate, last: previous) }.value
         if let reading { pictured = (gap, reading.screen); keep(reading) }
     }
 
@@ -291,6 +414,8 @@ public actor MacPerception: Perceiving, ElementResolving {
     public func fingerprint(app pinned: AppIdentity?) async -> Int? {
         // Whoever asks is waiting for the screen to go quiet and will look then. A background refresh now would
         // hold this one up, and on a heavy page be out of date before it is read.
+        if watching, allowedWindow(apps.frontmost()) == nil { return nil }
+        if watching, let pinned, allowedWindow(pinned) == nil { return nil }
         warming?.cancel()
         checkedAt = Mono.now()
         let t0 = Mono.now(), app = pinned ?? apps.frontmost()
@@ -328,7 +453,11 @@ public actor MacPerception: Perceiving, ElementResolving {
         }
     }
 
-    private func refresh() { _ = current() }
+    private func refresh() {
+        guard inRequest || watching || screen?.background != true else { return }
+        _ = current()
+        if watching { wantText() }
+    }
 
     static let idleLookS = 5.0
 
@@ -343,7 +472,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     func lookAgain(events: Int) -> Double {
         cached = nil
         let now = Mono.now()
-        guard inRequest, now - askedAt > 1, now - checkedAt > 0.3 else { return 0 }
+        guard watching || (inRequest && now - askedAt > 1 && now - checkedAt > 0.3) else { return 0 }
         refresh()
         let took = (Mono.now() - now) * 1000
         log?.log("look_again", ["events": .number(Double(events)), "took_ms": .number(took)])
@@ -388,7 +517,10 @@ public final class PerceptionWatcher {
     ///   - others: told that their last look is out of date. They read the screen when they are next asked.
     public init(perception: MacPerception, others: [MacPerception] = []) { self.perception = perception; self.others = others }
 
+    public var onFocusChange: (() -> Void)?
+
     private func changed() async {
+        onFocusChange?()
         for other in others { await other.invalidate() }
         await perception.warm()
     }

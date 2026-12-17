@@ -264,9 +264,9 @@ import Testing
 
     @Test func defaultShortcutAvoidsMacOSDefaultsAndTakenSpaceWalkKeys() throws {
         let def = PushToTalkShortcut.defaultShortcut
-        #expect(def.spec == "ctrl+shift+space")
-        #expect(def.display == "⌃⇧Space")
-        #expect(def.spoken == "Control Shift Space")
+        #expect(def.spec == "ctrl+fn")
+        #expect(def.display == "⌃Fn")
+        #expect(def.spoken == "Control Fn")
         #expect(def.isReservedBySpaceWalk == false)
 
         let ctrlAltJ = try #require(PushToTalkShortcut.parse("ctrl+alt+j"))
