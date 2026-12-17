@@ -166,14 +166,13 @@ import Testing
         let batch = Self.makeBatch()
         let s1 = try await router.decide(batch) // malformed candidate -> Eos fallback
         let s2 = try await router.decide(batch) // HTTP 503 -> Eos fallback
-        let s3 = try await router.decide(batch) // timeout -> Eos fallback
+        await #expect(throws: DeciderError.timedOut(afterMs: 2500)) { try await router.decide(batch) }
 
         #expect(s1.backend == "eos-0.8b")
         #expect(s2.backend == "eos-0.8b")
-        #expect(s3.backend == "eos-0.8b")
 
         let fallbacks = await audit.events.filter { $0.kind == .fallbackToLocal }
-        #expect(fallbacks.count == 3)
+        #expect(fallbacks.count == 2)
         #expect(fallbacks.allSatisfy { !$0.reason.contains("fake-secret-jev-token") })
     }
 

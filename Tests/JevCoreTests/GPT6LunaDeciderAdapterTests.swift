@@ -239,7 +239,7 @@ import Testing
         let openAITransport = RecordedHTTPTransport(responses: [
             // 1. Key validation succeeds (200 /v1/models)
             .success(RecordedHTTPTransport.jsonResponse(status: 200, json: #"{"data":[{"id":"gpt-6-luna"}]}"#)),
-            // 2. First /v1/decisions call times out -> fallback to Eos
+            // 2. First /v1/decisions call times out without fallback
             .failure(HTTPTransportError.timedOut(afterMs: 2500)),
             // 3. Second /v1/decisions call succeeds and exhausts the $0.01 daily cap
             .success(RecordedHTTPTransport.jsonResponse(status: 200, json: highCostLunaJSON)),
@@ -275,10 +275,9 @@ import Testing
         #expect(s1.backend == "jev")
         #expect(s1.action == .candidate(id: "c1"))
 
-        // 4. Live swap to gpt-6-luna (no restart); timeout falls back to Eos for that step and logs it.
+        // 4. Live swap to gpt-6-luna (no restart); a timeout ends the attempt.
         #expect(await router.switchToHosted(.gpt6Luna, newKey: "good-openai-secret", dailyCapCents: 1) == true)
-        let s2 = try await router.decide(batch)
-        #expect(s2.backend == "eos-0.8b")
+        await #expect(throws: DeciderError.timedOut(afterMs: 2500)) { try await router.decide(batch) }
 
         // 5. Next step hits gpt-6-luna cleanly and spends $0.012 (> $0.01 cap).
         let s3 = try await router.decide(batch)
@@ -295,7 +294,7 @@ import Testing
         await router.useLocal()
         #expect(try await router.decide(batch).backend == "eos-0.8b")
 
-        // 8. Audit log captured swaps, key rejection, timeout fallback, and cost cap — with ZERO key leaks.
+        // 8. Audit log captured swaps, key rejection, and cost cap — with ZERO key leaks.
         let events = await audit.events
         #expect(events.contains { $0.kind == .keyValidationFailed })
         #expect(events.contains { $0.kind == .backendSwapped && $0.actualBackend == "jev" })

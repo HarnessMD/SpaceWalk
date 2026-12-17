@@ -7,3 +7,8 @@ public protocol Replanning: Sendable {
     /// The steps cancelled by the takeover stay cancelled.
     func continueTask() async
 }
+
+/// Preserve submission time across panel setup and a previous request winding down.
+public enum RequestTiming {
+    @TaskLocal public static var submitted: Double?
+}
