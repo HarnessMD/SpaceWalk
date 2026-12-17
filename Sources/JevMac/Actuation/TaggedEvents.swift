@@ -114,9 +114,9 @@ public enum CGEventFactory {
         case .press:
             // Not an event: the sink presses through accessibility (AXPress).
             throw LiveInputError.couldNotCreate("a background press")
-        case .clickInApp:
-            // More than one event: see `AppClick`.
-            throw LiveInputError.couldNotCreate("a click in one app")
+        case .clickInApp, .clickWithPointer:
+            // More than one event: see `AppClick` and `PointerClick`.
+            throw LiveInputError.couldNotCreate("a whole click")
         case .mouseMove(let p):
             made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
         case .mouseDown(let b, let p, _), .mouseUp(let b, let p):
@@ -275,9 +275,13 @@ public struct CGEventSink: EventSink {
             poster(click.up, pid)   // always: a press is never left without its release
             return
         }
+        if case .clickWithPointer(let p) = event {
+            guard let pid = targetPid() else { throw EventSinkError.unreadable }
+            return try await PointerClick.run(at: p, pid: pid, allowed: { allowed }) { poster($0, nil) }
+        }
         let ev = try CGEventFactory.make(event)
         switch event {
-        case .press, .clickInApp: return
+        case .press, .clickInApp, .clickWithPointer: return
         case .mouseDown(_, let p, let id):
             try await checkPoint(p, isOn: id)
             poster(ev, nil)
@@ -328,6 +332,42 @@ enum AppClick {
         return info["UIDeviceFamily"] == nil && !["Electron Framework", "Chromium Embedded Framework"].contains {
             FileManager.default.fileExists(atPath: frameworks.appending(path: $0 + ".framework").path)
         }
+    }
+}
+
+/// One click with the user's own pointer, for a spot no other click reaches. The pointer is away for about a tenth of
+/// a second. If the user's hand moves it meanwhile, it stays where they have it.
+enum PointerClick {
+    static func run(at p: ScreenPoint, pid: pid_t, allowed: () -> Bool, post: (CGEvent) -> Void) async throws {
+        func place() -> CGPoint? { CGEvent(source: nil)?.location }
+        func isThere() -> Bool { place().map { abs($0.x - p.x) <= 2 && abs($0.y - p.y) <= 2 } ?? false }
+        func window() throws -> UInt32 {
+            guard let window = ScreenCapture.topWindow(at: p) else { throw EventSinkError.unreadable }
+            guard window.pid == pid else { throw EventSinkError.covered }
+            return window.id
+        }
+        // With a button held down, the move would drag something.
+        guard let home = place(), ![CGMouseButton.left, .right, .center].contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0) }) else { throw EventSinkError.pointerMoved }
+        let target = try window(), back = ScreenPoint(x: home.x, y: home.y)
+        let made = try [InputEvent.mouseMove(to: p), .mouseDown(.left, at: p), .mouseUp(.left, at: p), .mouseMove(to: back)].map(CGEventFactory.make)
+        for ev in made { ev.flags = [] }   // a plain click, whatever keys are down
+        post(made[0])
+        try? await Task.sleep(for: .milliseconds(40))
+        guard isThere() else { throw EventSinkError.pointerMoved }
+        // Moving there can open something on top of the spot.
+        guard allowed(), (try? window()) == target else {
+            post(made[3])
+            throw EventSinkError.covered
+        }
+        post(made[1])
+        try? await Task.sleep(for: .milliseconds(30))
+        let untouched = isThere()
+        // Always released, or the button would stay down. Off the spot, if that is where the hand has gone.
+        if !untouched, let hand = place() { made[2].location = hand }
+        post(made[2])
+        guard untouched else { return }
+        try? await Task.sleep(for: .milliseconds(30))
+        if isThere() { post(made[3]) }
     }
 }
 

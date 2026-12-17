@@ -66,8 +66,9 @@ public enum StepCandidates {
             if Config.browserBundleIds.contains(o.app.bundleId) { add(.goBack, post: "the previous page is shown") }
             for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && !Config.isDenied(text: e.text) {
                 // Static text does nothing when clicked. Text only seen as pixels may be a button. Two buttons side by
-                // side can be read as one line, so it is offered only when the request has every word of it.
-                if e.role == "text", !(e.isRecognisedText && isNamed(e.text, in: said)) { continue }
+                // side can be read as one line, so it is offered only when the request has every word of it, and
+                // only when nothing was cut from the list: another like it could be in the rest.
+                if e.role == "text", !(e.isRecognisedText && !o.truncated && isNamed(e.text, in: said)) { continue }
                 if Policy.closesMoreThanATab(e, transcript: raw) { continue }
                 clicks.append(e)
             }

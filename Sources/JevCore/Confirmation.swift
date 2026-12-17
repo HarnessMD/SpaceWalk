@@ -38,11 +38,14 @@ public struct ConfirmationRequest: Sendable, Equatable, Identifiable {
     public let app: String
     /// What the step does, mapped by code from the action's type.
     public let actionKind: ConfirmationActionKind
+    /// The step may borrow the user's mouse pointer. The card says so.
+    public let mayMovePointer: Bool
 
     public init(id: UUID = UUID(), category: LockedCategory, reason: String, preview: String, origin: Origin, issuedAt: TimeInterval,
-                app: String, actionKind: ConfirmationActionKind) {
+                app: String, actionKind: ConfirmationActionKind, mayMovePointer: Bool = false) {
         self.id = id; self.category = category; self.reason = reason; self.preview = preview
         self.origin = origin; self.issuedAt = issuedAt; self.app = app; self.actionKind = actionKind
+        self.mayMovePointer = mayMovePointer
     }
 }
 
