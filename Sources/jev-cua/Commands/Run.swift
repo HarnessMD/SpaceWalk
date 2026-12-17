@@ -329,6 +329,7 @@ enum Run {
         stopper.onInactive = { ui.turnOffLive() }
         stopperRef.value = stopper
         let regConflict = stopper.install(shortcut: startupHost.shortcut)
+        handsFree?.checkAway()
         startupHost.noteRegistrationConflict(regConflict)
         ui.hotKeyDisplay = stopper.hotKey.display
         // With the panel open its perception is the one kept warm; the voice one is only told what is out of date.
@@ -1111,9 +1112,9 @@ final class RunUI: NSObject {
         LiveInput.setSwitch(false)
         applyLive(false, notice: notice ?? (liveByDefault ? "SpaceWalk stopped while you were away." : "Live actions turned off while you were away. To turn them on again, use the button in the panel."))
     }
-    /// At launch, after the screen is unlocked and once a lost permission is back.
+    /// At launch, after the screen is unlocked and once a lost permission is back. Never while the person is away.
     func restoreLive() {
-        guard liveByDefault, !model.live, !suspended, !UserDefaults.standard.bool(forKey: Self.liveOffKey) else { return }
+        guard liveByDefault, !model.live, !suspended, handsFree?.isAway != true, !UserDefaults.standard.bool(forKey: Self.liveOffKey) else { return }
         applyLive(true, notice: "SpaceWalk acts for real. Press Esc twice to stop it.")
     }
     private func applyLive(_ on: Bool, notice: String) {
