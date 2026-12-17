@@ -317,8 +317,8 @@ public enum Apps {
 final class AppObserver {
     private var observer: AXObserver?
     private var pid: pid_t = 0
-    private let names: [String], heard: (String) -> Void
-    init(_ names: [String], heard: @escaping (String) -> Void) { self.names = names; self.heard = heard }
+    private let names: [String], heard: @MainActor (String) -> Void
+    init(_ names: [String], heard: @escaping @MainActor (String) -> Void) { self.names = names; self.heard = heard }
 
     /// Listens to this app instead of the last one.
     func attach(pid new: pid_t) {
