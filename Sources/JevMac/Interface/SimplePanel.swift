@@ -46,7 +46,7 @@ public struct SimplePanel: View {
                 TaskSurface(activity: host.activity, request: host.request ?? "", steps: host.completedLabels,
                             notice: dismissed ? nil : host.notice, fallback: settings.fallbackNotice,
                             done: done, heard: startup.activeVoiceHold?.transcript,
-                            listening: mic.listening, muted: mic.muted, call: mic.otherAppHasMic,
+                            listening: mic.listening, muted: mic.muted, call: mic.otherAppHasMic ? mic.line : nil,
                             hold: mic.isOn ? nil : startup.shortcut.display, draft: $draft,
                             mute: mic.toggleMute, edit: { editing = true }, stop: host.stopAll,
                             resume: host.resume, dismiss: { dismissed = true }, submit: host.submit)
@@ -82,7 +82,8 @@ struct TaskSurface: View {
     let fallback: String?
     let done: Bool
     let heard: String?
-    let listening, muted, call: Bool
+    let listening, muted: Bool
+    let call: String?
     let hold: String?
     @Binding var draft: String
     let mute, edit, stop, resume, dismiss: () -> Void
@@ -92,7 +93,7 @@ struct TaskSurface: View {
     private var status: String {
         if let hold { return "Hold \(hold) to talk" }
         if muted { return "Not listening" }
-        if call { return "Paused during your call" }
+        if call != nil { return "Listening paused" }
         return listening ? "Listening" : "Getting ready to listen"
     }
 
@@ -101,7 +102,7 @@ struct TaskSurface: View {
             HStack {
                 Button(action: mute) {
                     HStack(spacing: 7) {
-                        Circle().fill(listening ? Color.green : call && !muted ? .orange : .secondary)
+                        Circle().fill(listening ? Color.green : call != nil && !muted ? .orange : .secondary)
                             .frame(width: 8, height: 8)
                         Text(status)
                     }
@@ -137,15 +138,18 @@ struct TaskSurface: View {
             title("Stopped")
             Text(count == 0 ? "Nothing was done." :
                 (count == 1 ? "1 step was done." : "\(count) steps were done.") + " Nothing else will happen.")
+            if listening && hold == nil {
+                Text("Say “SpaceWalk” first, then what you want.")
+            }
         } else if activity == .ready, let heard {
             title(heard.isEmpty ? "Hearing you…" : heard)
         } else if activity == .ready && notice == nil && !done {
             if hold == nil && muted {
                 title("I’m not listening")
                 Text("Type below, or click Not listening to turn it on.")
-            } else if hold == nil && call {
-                title("Paused during your call")
-                Text("Another app is using the microphone. Listening starts again when the call ends.")
+            } else if hold == nil, let call {
+                title(call)
+                Text("Listening starts again when it’s finished.")
             } else {
                 title("What should I do?")
                 Text(hold.map { "Hold \($0) and say it." } ?? (listening ? "Just say it." : "Type below while the microphone starts."))
@@ -180,7 +184,12 @@ struct TaskSurface: View {
             Button(action: stop) { Label("Stop", systemImage: "stop.fill").frame(minWidth: 78) }
                 .buttonStyle(.borderedProminent).tint(.red)
             if case .paused = activity {
-                Spacer()
+                Spacer(minLength: 0)
+                if listening && hold == nil {
+                    Text("or say “SpaceWalk” and what you want.")
+                        .font(.callout).multilineTextAlignment(.center)
+                    Spacer(minLength: 0)
+                }
                 Button("Resume", action: resume).buttonStyle(.borderedProminent)
             } else { Text("or press Esc twice").foregroundStyle(.secondary) }
         } else if notice != nil && heard == nil {
@@ -222,7 +231,7 @@ private struct QuickSettings: View {
                 .buttonStyle(.plain).accessibilityLabel("Back to task")
             ScrollView {
                 VStack(spacing: 0) {
-                    row("Listen") {
+                    row("Listen", mic.isOn ? "Other talk is dropped on this Mac" : nil) {
                         Picker("Listen", selection: Binding(get: { mic.isOn }, set: { changeMode($0) })) {
                             Text("All the time").tag(true)
                             Text("Hold \(shortcut)").tag(false)
