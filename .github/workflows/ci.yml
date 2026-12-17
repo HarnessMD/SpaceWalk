@@ -98,4 +98,8 @@ jobs:
       - run: scripts/test.sh
       - name: Wipe .build and release the lock
         if: always() && needs.pick.outputs.local == 'true'
-        run: rm -rf .build; scripts/local-runner/lock.sh release
+        # A cancelled build may still be writing, so rm can fail. The lock is released anyway; the next
+        # checkout cleans what is left.
+        run: |
+          rm -rf .build || { sleep 5; rm -rf .build; } || echo "could not wipe .build"
+          scripts/local-runner/lock.sh release

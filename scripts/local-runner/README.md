@@ -3,7 +3,7 @@
 CI's macOS job runs on the maintainer's Mac when it is free, and on GitHub's `macos-26` when it is busy, off, asleep or short of disk. The `Pick runner` job in `.github/workflows/ci.yml` decides, and its log says why.
 
 - **Who can use it:** only pushes and pull requests from branches of this repository. A pull request from a fork always runs on GitHub's Macs, and its workflows need a maintainer's approval first. Nothing here uses `pull_request_target`.
-- **One job at a time.** The runner is registered with the label `spacewalk-local` and takes one job. The job takes the shared build lock (`lock.sh`), and afterwards it deletes `.build` and releases the lock.
+- **One job at a time.** The runner is registered with the label `spacewalk-local` and takes one job. The job takes the shared build lock (`lock.sh`), and afterwards it deletes `.build` and releases the lock. While anyone holds the lock, new jobs go to GitHub. If a job ends without releasing it, the watcher does within a minute.
 - **Disk:** with under 6 GB free on `/System/Volumes/Data`, `watch.sh` reports `lowdisk` and jobs go to GitHub.
 
 ## On the Mac
