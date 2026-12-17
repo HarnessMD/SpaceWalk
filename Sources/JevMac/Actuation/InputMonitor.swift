@@ -62,7 +62,24 @@ public final class InputMonitor: @unchecked Sendable {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
-        handler(CGEventFactory.observation(event, type: type, frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier))
+        var seen = CGEventFactory.observation(event, type: type, frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        // This tap sees a mouse event before the system has said which app gets it, and an unknown app counts
+        // as a takeover. So a click on our own card has to be recognised here, or its Yes cancels the step.
+        if seen.targetPid == nil, seen.kind == .mouseDown || seen.kind == .scroll, Self.hitsOurWindow(event.location) {
+            seen.targetPid = ProcessInfo.processInfo.processIdentifier
+        }
+        handler(seen)
+    }
+
+    /// Whether a click at this point (from the top left) would go to a window of ours. The system answers, so a
+    /// window of another app on top counts as theirs, and so does what is under an overlay that ignores clicks.
+    private static func hitsOurWindow(_ p: CGPoint) -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated {
+            guard let top = NSScreen.screens.first?.frame.maxY else { return false }
+            let number = NSWindow.windowNumber(at: NSPoint(x: p.x, y: top - p.y), belowWindowWithWindowNumber: 0)
+            return number > 0 && NSApplication.shared.window(withWindowNumber: number)?.isVisible == true
+        }
     }
 
     deinit { stop() }

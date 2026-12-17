@@ -14,7 +14,7 @@ extension ConfirmationRequest {
         case .sharing: ("Share this\(location)?", "Share", "Don’t share")
         case .system: ("Make this change to your Mac?", "Change", "Don’t change")
         case .shell: ("Run this command\(location)?", "Run", "Don’t run")
-        case .highRisk:
+        case .highRisk, .unsure:
             switch actionKind {
             case .openLink: ("Open this link?", "Open", "Don’t open")
             case .click: ("Click this\(location)?", "Click", "Don’t click")

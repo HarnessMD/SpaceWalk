@@ -43,7 +43,7 @@ public actor TypedSession: Replanning {
                 try? await Task.sleep(for: .milliseconds(Self.dryRunShowMs))
             }
             var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
-                .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, since: pick.mark)
+                .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
@@ -101,6 +101,7 @@ public actor TypedSession: Replanning {
         case .notForMe: "I didn't take that as a request, so nothing was done."
         case .needsVision: "I couldn't find what I need on screen, so I stopped."
         case .stuck: "I couldn't see what to do next, so I stopped."
+        case .repeated: "I was about to do the same step again, so I stopped."
         case .unreadable(let app): "I can't read \(app) right now, so I stopped."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."

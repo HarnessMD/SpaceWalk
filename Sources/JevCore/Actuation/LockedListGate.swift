@@ -11,6 +11,8 @@ public enum LockedCategory: String, Codable, Sendable, CaseIterable {
     /// The decision model rated the step high or critical. The model can raise a step to
     /// confirmation; it can never lower a locked one.
     case highRisk
+    /// The decision model was not confident that this is the right step.
+    case unsure
 }
 
 public struct GateFinding: Codable, Sendable, Equatable {
@@ -43,6 +45,8 @@ public struct GateRequest: Sendable, Equatable {
     public var app: AppIdentity?
     /// True when the decision model rated this step high or critical risk.
     public var modelRiskHigh: Bool
+    /// True when the decision model gave this step a low probability.
+    public var modelUnsure: Bool
     /// The window's default button (`AXDefaultButton`): what Return presses outside a text field.
     /// Nil when it could not be read, which makes Return need a Yes.
     public var defaultButton: Element?
@@ -58,10 +62,10 @@ public struct GateRequest: Sendable, Equatable {
     public var pageHost: String?
 
     public init(action: AgentAction, heldModifiers: Modifiers = [], target: Element? = nil, focused: FocusedField? = nil,
-                app: AppIdentity? = nil, modelRiskHigh: Bool = false, defaultButton: Element? = nil,
+                app: AppIdentity? = nil, modelRiskHigh: Bool = false, modelUnsure: Bool = false, defaultButton: Element? = nil,
                 focusedControl: Element? = nil, recognisedText: String? = nil, dialogText: String? = nil, pageHost: String? = nil) {
         self.action = action; self.heldModifiers = heldModifiers; self.target = target
-        self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh
+        self.focused = focused; self.app = app; self.modelRiskHigh = modelRiskHigh; self.modelUnsure = modelUnsure
         self.defaultButton = defaultButton; self.focusedControl = focusedControl
         self.recognisedText = recognisedText; self.dialogText = dialogText; self.pageHost = pageHost
     }
@@ -330,6 +334,7 @@ public enum LockedListGate {
         }
 
         if r.modelRiskHigh { findings.append(GateFinding(.highRisk, "the decision model rated this step high risk")) }
+        if r.modelUnsure { findings.append(GateFinding(.unsure, "SpaceWalk isn't sure this is the step you asked for")) }
 
         // One finding per category, first reason kept.
         var seen = Set<LockedCategory>()

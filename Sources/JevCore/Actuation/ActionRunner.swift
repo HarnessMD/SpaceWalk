@@ -96,6 +96,8 @@ public actor ActionRunner {
     public struct Step: Sendable, Equatable {
         public var action: AgentAction
         public var modelRiskHigh: Bool
+        /// The decision model was not confident in this step: it asks first.
+        public var modelUnsure: Bool
         /// The candidate this step was built from, when it came through `Executing`.
         public var origin: Candidate?
         /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
@@ -106,9 +108,9 @@ public actor ActionRunner {
         public var decided: Element?
         /// The app the step was decided in. It never runs in another one: a key has no element to check.
         public var app: AppIdentity?
-        public init(_ action: AgentAction, modelRiskHigh: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
+        public init(_ action: AgentAction, modelRiskHigh: Bool = false, modelUnsure: Bool = false, origin: Candidate? = nil, span: Range<Int>? = nil,
                     decided: Element? = nil, app: AppIdentity? = nil) {
-            self.action = action; self.modelRiskHigh = modelRiskHigh; self.origin = origin; self.span = span
+            self.action = action; self.modelRiskHigh = modelRiskHigh; self.modelUnsure = modelUnsure; self.origin = origin; self.span = span
             self.decided = decided; self.app = app
         }
     }
@@ -485,7 +487,7 @@ public actor ActionRunner {
     /// and recognised text are not on `Observation` yet, so they stay nil and the gate asks.
     static func gateRequest(_ step: Step, held: Modifiers, target: Element?, on o: Observation) -> GateRequest {
         GateRequest(action: step.action, heldModifiers: held, target: target, focused: o.focusedField, app: o.app,
-                    modelRiskHigh: step.modelRiskHigh, dialogText: dialogText(around: target, in: o), pageHost: o.pageHost)
+                    modelRiskHigh: step.modelRiskHigh, modelUnsure: step.modelUnsure, dialogText: dialogText(around: target, in: o), pageHost: o.pageHost)
     }
 
     /// The text around a button, for the OK/Continue/Yes rule: the other elements in the
@@ -911,8 +913,8 @@ public struct GatedExecutor: Executing {
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
     /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
-    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
-        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, origin: c, span: span, decided: decided, app: app) }
+    public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, riskHigh: Bool = false, unsure: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
+        func step(_ a: AgentAction) -> ActionRunner.Step { .init(a, modelRiskHigh: riskHigh, modelUnsure: unsure, origin: c, span: span, decided: decided, app: app) }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]
@@ -928,7 +930,7 @@ public struct GatedExecutor: Executing {
     }
 
     /// - Parameter mark: the runner's `mark` from before the step was decided.
-    public func execute(_ candidate: Candidate, observation: Observation, riskHigh: Bool, since mark: Int?) async -> ExecutionOutcome {
+    public func execute(_ candidate: Candidate, observation: Observation, riskHigh: Bool, unsure: Bool = false, since mark: Int?) async -> ExecutionOutcome {
         let t0 = Mono.now()
         func out(_ status: DispatchStatus, _ detail: String) -> ExecutionOutcome {
             ExecutionOutcome(result: ActionResult(dispatchId: "", status: status, detail: detail, tookMs: (Mono.now() - t0) * 1000),
@@ -936,7 +938,7 @@ public struct GatedExecutor: Executing {
                                                         outcome: .unknown, evidence: .none, nextStep: "observe"))
         }
         let steps = Self.steps(for: candidate, span: span(candidate),
-                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh, app: observation.app)
+                               decided: candidate.targetElementId.flatMap { observation.element(id: $0) }, riskHigh: riskHigh, unsure: unsure, app: observation.app)
         guard await runner.enqueue(steps, since: mark) else {
             return out(.failed, await runner.refusal)
         }

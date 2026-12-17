@@ -11,6 +11,8 @@ public actor TypedLoop {
         public var span: Range<Int>?
         /// The model's view, which can only make the gate stricter.
         public var riskHigh: Bool
+        /// The decider's own probability for this step is below `confidenceFloor`: the gate asks first.
+        public var unsure: Bool
         public var observation: Observation
         /// The runner's mark from before the decision.
         public var mark: Int
@@ -26,6 +28,8 @@ public actor TypedLoop {
         case needsVision
         /// The same action again on the same screen, or nothing to do after several looks.
         case stuck
+        /// The decider picked something this request has already done, whatever else on the screen has changed.
+        case repeated
         /// The decider failed, or answered with something that was not on offer.
         case undecided
         /// The task's app could not be read: it has quit, or the perception cannot see it behind another.
@@ -46,6 +50,9 @@ public actor TypedLoop {
         public init() {}
     }
 
+    /// Below this the step is more likely wrong than right. Clicks nobody asked for ran at 0.33 to 0.46.
+    public static let confidenceFloor = 0.5
+
     private let perception: any Perceiving
     private let decider: any Decider
     private let limits: Limits
@@ -59,6 +66,12 @@ public actor TypedLoop {
     private var shown: [(action: Action, words: String)] = []
     /// The user's words of the latest request, for `resume`.
     private var words: String?
+    /// What the request has done so far. Compared without the screen: an app whose screen
+    /// changes all the time got the same text ten times, because no two looks were ever the same.
+    private var acted: Set<String> = []
+    /// Which of the user's words have been typed. The same words are never typed twice, in any field: a
+    /// field's own label can change once it holds text.
+    private var typed: [Range<Int>] = []
 
     /// - Parameters:
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
@@ -84,6 +97,7 @@ public actor TypedLoop {
     /// `raw` is the user's own words, never screen text. Replaces a request that is still running.
     public func start(_ raw: String) async -> End {
         epoch += 1
+        acted = []; typed = []
         words = raw
         shown = []
         let mine = epoch, dry = dryRun(), end = await go(raw, mine, dry)
@@ -138,12 +152,17 @@ public actor TypedLoop {
                 }
                 if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
                 if dryRun, shown.contains(where: { $0.action == pick.action }) { return .stuck }
+                let key = Self.key(pick, on: seen), range = pick.action.types ? span?.range : nil
+                if let key, acted.contains(key) { return .repeated }
+                if let range, typed.contains(where: { $0.overlaps(range) }) { return .repeated }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0
-                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, observation: seen, mark: mark))
+                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark))
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                if let key { acted.insert(key) }
+                if let range { typed.append(range) }
                 last = (pick.action, outcome, seen)
                 if dryRun {
                     shown.append((pick.action, pick.plainWords))
@@ -154,6 +173,27 @@ public actor TypedLoop {
             guard mine == epoch else { return .cancelled }
         }
     }
+}
+
+extension TypedLoop {
+    /// What makes two steps the same one, without element ids: those are numbered again on every look. Two
+    /// buttons with the same label count as one. Nil for typing, which goes by the words, and for what may be
+    /// repeated (scrolling, going back, Return and Escape).
+    static func key(_ c: Candidate, on seen: Observation) -> String? {
+        guard !c.action.repeatable, !c.action.types else { return nil }
+        let what: String = switch c.action {
+        case .clickElement(let id): seen.element(id: id).map { $0.role + "|" + $0.text.lowercased() } ?? id
+        case .openApp(let bundleId, _): bundleId.lowercased()
+        case .menuItem(_, let path): path
+        case .openSite(let url, _), .webSearch(let url, _, _): url
+        default: ""
+        }
+        return c.action.kind + "|" + what
+    }
+}
+
+private extension Action {
+    var types: Bool { if case .typeText = self { true } else { false } }
 }
 
 extension Observation {
