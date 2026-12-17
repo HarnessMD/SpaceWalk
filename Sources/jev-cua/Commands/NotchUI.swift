@@ -13,6 +13,10 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private let meter = LevelMeterView()
     private let mark = NSView()
     private let second = NSView()
+    private let symbol = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private var display: NSScreen?
+    var thinking = false { didSet { if oldValue != thinking { update() } } }
     private let button = NSButton()
     private var model = OverlayModel()
     private var enabled = false
@@ -56,11 +60,16 @@ final class NotchWindow: NSObject, OverlayRenderer {
         // The microphone indicator remains visible even over full-screen apps.
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = shape
-        for child in [mark, second, line, meter, button] { shape.addSubview(child) }
+        for child in [mark, second, line, meter, symbol, spinner, button] { shape.addSubview(child) }
         for bar in [mark, second] {
             bar.wantsLayer = true
             bar.layer?.cornerRadius = 1
         }
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.appearance = NSAppearance(named: .darkAqua)
+        spinner.isDisplayedWhenStopped = false
+        symbol.font = .systemFont(ofSize: 13, weight: .bold)
         line.font = .systemFont(ofSize: 13, weight: .medium)
         line.textColor = .white
         line.maximumNumberOfLines = 1
@@ -74,7 +83,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     }
 
     @objc private func performAction() { action?() }
-    @objc private func screenChanged() { update(animated: false) }
+    @objc private func screenChanged() { display = nil; update(animated: false) }
 
     func show() {
         enabled = true
@@ -88,6 +97,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
 
     func hide() {
         enabled = false
+        display = nil
         timer?.invalidate()
         timer = nil
         hoverStart = nil
@@ -136,7 +146,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
     }
 
     private func update(animated: Bool = true) {
-        guard enabled, let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current else { return }
+        guard enabled, let screen = display ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current else { return }
+        display = screen
         let band = screen.safeAreaInsets.top
         let left = screen.auxiliaryTopLeftArea?.width ?? 0
         let right = screen.auxiliaryTopRightArea?.width ?? 0
@@ -144,13 +155,20 @@ final class NotchWindow: NSObject, OverlayRenderer {
         var text: String?
         var label = ""
         var hearing = false
+        let muted = !model.listening && model.armed == nil && transient == nil
+        var off = false
+        var glyph = ""
+        var color: NSColor = .systemYellow
         action = nil
         if model.pending != nil {
             text = "Waiting for your Yes"
+            glyph = "●"
+            color = .systemOrange
             label = "Show"
             action = onClick
         } else if let pauseReason {
             if pauseExpanded || hovering {
+                glyph = "Ⅱ"
                 text = pauseReason
                 label = "Resume"
                 action = onResume
@@ -159,11 +177,18 @@ final class NotchWindow: NSObject, OverlayRenderer {
             text = step.label
             label = "Stop"
             action = onStop
+        } else if thinking {
+            text = "Thinking"
+            label = "Stop"
+            action = onStop
         } else if model.badgeCount > 0 {
             text = "Say a number from 1 to \(model.badgeCount)"
-        } else if callPaused || !model.listening && model.armed == nil && transient == nil {
-            panel.orderOut(nil)
-            return
+        } else if callPaused {
+            if hovering { text = "Paused during your call"; glyph = "Ⅱ" }
+        } else if muted {
+            guard band > 0 else { panel.orderOut(nil); return }
+            off = !hovering
+            if hovering { text = "Not listening. Click to open" }
         } else if model.offline != nil && model.engaged {
             text = "Can’t reach Jev"
         } else if let armed = model.armed {
@@ -172,6 +197,10 @@ final class NotchWindow: NSObject, OverlayRenderer {
             hearing = true
             text = model.rawText
         } else {
+            if transient != nil, model.chips.last?.state == .verified, model.notice == nil {
+                glyph = "✓"
+                color = .systemGreen
+            }
             text = transient ?? (hovering ? hint ?? "Listening" : nil)
         }
 
@@ -180,34 +209,43 @@ final class NotchWindow: NSObject, OverlayRenderer {
             action = onMute
         }
         let open = text != nil
-        let paused = pauseReason != nil
+        let paused = pauseReason != nil || callPaused
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         line.stringValue = text ?? ""
         line.isHidden = !open
         meter.isHidden = !hearing
         meter.level = reduced ? 0.03 : model.level
         button.isHidden = action == nil
-        button.title = label
+        let working = label == "Stop"
+        if working && !reduced { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        if working && reduced { glyph = "•"; color = .systemPurple }
+        symbol.stringValue = glyph
+        symbol.textColor = color
+        symbol.isHidden = glyph.isEmpty
+        button.title = working ? "■ Stop" : label
         button.setAccessibilityLabel(label == "Show" ? "Show confirmation" : label)
         button.contentTintColor = label == "Stop" ? NSColor(srgbRed: 1, green: 0.47, blue: 0.47, alpha: 1) : .white
         let trailing: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
-        let leading: CGFloat = hearing ? 40 : 14
+        let leading: CGFloat = hearing ? 40 : (working || !glyph.isEmpty ? 34 : 14)
         let width = open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
-        let height = band + (open ? 28 : 6)
+        let height = band + (open ? 28 : off ? 0 : 6)
         let frame = NSRect(x: screen.frame.midX - width / 2, y: screen.frame.maxY - height,
                            width: width, height: height)
         shape.flare = 0
-        shape.bottomRadius = open ? 10 : 4
-        mark.isHidden = open
+        shape.bottomRadius = open ? 14 : (band > 0 ? 11 : 4)
+        shape.outlined = open
+        mark.isHidden = open || off
         second.isHidden = open || !paused
         mark.layer?.backgroundColor = (paused ? NSColor.systemYellow : .systemGreen).cgColor
         second.layer?.backgroundColor = NSColor.systemYellow.cgColor
         mark.frame = NSRect(x: width / 2 - 14, y: band + 2, width: paused ? 12 : 28, height: 2)
         second.frame = NSRect(x: width / 2 + 2, y: band + 2, width: 12, height: 2)
+        symbol.frame = NSRect(x: 12, y: band + 5, width: 18, height: 18)
+        spinner.frame = NSRect(x: 10, y: band + 6, width: 16, height: 16)
         meter.frame = NSRect(x: 12, y: band + 6, width: 20, height: 16)
         line.frame = NSRect(x: leading, y: band + 5, width: width - leading - trailing - 10, height: 18)
         button.frame = NSRect(x: width - trailing - 6, y: band, width: trailing, height: 28)
-        shape.setAccessibilityLabel(open ? text : (paused ? "Paused" : "Listening"))
+        shape.setAccessibilityLabel(open ? text : (off ? "Not listening" : paused ? "Paused" : "Listening"))
         if frame != lastFrame || !animated {
             lastFrame = frame
             trace?("notch", ["expanded": .bool(open), "width": .number(Double(width))])
@@ -231,6 +269,7 @@ final class NotchShapeView: NSView {
     var flare: CGFloat = 12 { didSet { needsLayout = true } }
     var bottomRadius: CGFloat = 22 { didSet { needsLayout = true } }
     private let fill = CAShapeLayer()
+    var outlined = false { didSet { edge.isHidden = !outlined } }
     private let edge = CAShapeLayer()
     var onClick: (() -> Void)?
 
