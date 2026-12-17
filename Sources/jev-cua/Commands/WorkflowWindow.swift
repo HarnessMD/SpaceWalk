@@ -199,7 +199,7 @@ private struct WorkflowView: View {
                 if $0 { model.selected.insert(id) } else { model.selected.remove(id) }
             }))
         }
-        Text("Saves the text these apps show, not only what you click. It stays on this Mac. Close this window to restart SpaceWalk.").font(.caption).foregroundStyle(.secondary)
+        Text("Saves the text these apps show, not only what you click. It stays on this Mac. In Safari and Chrome, private windows and mail or chat sites are left out. Close this window to restart SpaceWalk.").font(.caption).foregroundStyle(.secondary)
         HStack {
             Menu("Saved recordings (\(model.files.count))") {
                 ForEach(model.files, id: \.self) { file in
