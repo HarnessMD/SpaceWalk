@@ -24,7 +24,7 @@ public actor TypedSession: Replanning {
     ///   - apps: the apps installed on this Mac (see `TypedLoop`).
     ///   - dryRun: asked when a request starts, and kept for that request in `mode`. It stops nothing from being
     ///     sent by itself. The runner must have `RequestSink` and `RequestExecutor`, as `TypedPanel` gives it.
-    ///   - log: gets each request, each decision and how the request ended. Never the user's words.
+    ///   - log: gets each request, each decision, each step with its first input, and how the request ended. Never the user's words.
     ///   - onEvent: gets `.executed` for every step and a `.notice` when a request ends without
     ///     being done. The runner sends its own events.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
@@ -42,6 +42,12 @@ public actor TypedSession: Replanning {
                 onEvent(.agentCursor(AgentCursorState(.acting, label: pick.candidate.plainWords)))
                 try? await Task.sleep(for: .milliseconds(Self.dryRunShowMs))
             }
+            mode.stepBegins { [dry = mode.isDryRun] first in
+                log?.log("first_input", ["trigger": .string(pick.trigger.kind.rawValue), "since_trigger_ms": .number((first.at - pick.trigger.at) * 1000),
+                                         "since_decision_ms": .number((first.at - at) * 1000), "kind": .string(pick.candidate.action.kind),
+                                         "asked": .bool(first.asked), "dry_run": .bool(dry)])
+            }
+            defer { mode.stepEnds() }
             var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id

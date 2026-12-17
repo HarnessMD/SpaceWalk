@@ -16,6 +16,15 @@ public actor TypedLoop {
         public var observation: Observation
         /// The runner's mark from before the decision.
         public var mark: Int
+        /// What set this decision off, and when it was seen.
+        public var trigger: Trigger
+    }
+    public struct Trigger: Sendable {
+        /// The request itself, a change on the screen, or another look at a screen that had not changed.
+        public enum Kind: String, Sendable { case request, screen, look }
+        public var kind: Kind
+        /// On the `Mono` clock.
+        public var at: Double
     }
     public typealias Run = @Sendable (Pick) async -> ExecutionOutcome
 
@@ -119,6 +128,7 @@ public actor TypedLoop {
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation)?
         var changed = false, steps = 0, waits = 0, emptyLooks = 0
+        var trigger = Trigger(kind: .request, at: now), previous: Observation?
 
         while true {
             let mark = await mark()
@@ -127,6 +137,8 @@ public actor TypedLoop {
             guard mine == epoch else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
+            if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
+            previous = seen
             if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
             // A page that is still loading has nothing to choose from, and the decider gave up on it.
             if !dryRun, let last, last.action.leavesTheScreen, seen.elements.isEmpty, !seen.unreadable, emptyLooks < limits.emptyLooks {
@@ -179,7 +191,7 @@ public actor TypedLoop {
                 }
                 guard steps < limits.steps else { return .tooManySteps }
                 steps += 1; waits = 0; emptyLooks = 0
-                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark))
+                let outcome = await run(Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger))
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
