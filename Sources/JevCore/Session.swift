@@ -18,6 +18,8 @@ public protocol Perceiving: Sendable {
     /// Whether two ids, each from its own look, stand for one and the same thing on the screen, whatever it
     /// says now. False when that cannot be told. A wrapper must pass this on.
     func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool
+    /// The process in front. Reads nothing of what it shows.
+    func frontPid() async -> Int32
     /// A cheap sign of what that app shows, to tell whether the screen has changed since the last one. It
     /// covers the top of the window only, so "the same" is a hint and never proof. nil when it cannot be
     /// taken: an app nothing is read from, or one that answers too slowly.
@@ -25,6 +27,7 @@ public protocol Perceiving: Sendable {
 }
 
 extension Perceiving {
+    public func frontPid() async -> Int32 { await observe().app.pid }
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { nil }
     /// For perception that only knows the app in front.
     public func observe(app pinned: AppIdentity?) async -> Observation {

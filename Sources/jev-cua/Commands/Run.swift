@@ -35,17 +35,16 @@ enum Run {
         let stopper: Stopper
         let watcher: PerceptionWatcher
         let typed: TypedPanelUI?
-        let panelWatcher: PerceptionWatcher?
         init(log: RunLog, decider: any JevDeciding, swappableDecider: SwappableDecider, startupHost: LocalModelStartupHost,
              startupWindow: StartupOverlayWindow?, settingsHost: DecisionSettingsHost, settingsWindow: DecisionSettingsWindow,
              perception: MacPerception, executor: MacExecutor, audio: AudioInput,
              speaker: Speaker, ui: RunUI, session: CommandSession, loop: VoiceLoop, stopper: Stopper,
-             watcher: PerceptionWatcher, typed: TypedPanelUI?, panelWatcher: PerceptionWatcher?) {
+             watcher: PerceptionWatcher, typed: TypedPanelUI?) {
             self.log = log; self.decider = decider; self.swappableDecider = swappableDecider; self.startupHost = startupHost
             self.startupWindow = startupWindow; self.settingsHost = settingsHost; self.settingsWindow = settingsWindow
             self.perception = perception; self.executor = executor; self.audio = audio
             self.speaker = speaker; self.ui = ui; self.session = session; self.loop = loop; self.stopper = stopper; self.watcher = watcher
-            self.typed = typed; self.panelWatcher = panelWatcher
+            self.typed = typed
         }
     }
     @MainActor static var live: Live?
@@ -297,11 +296,10 @@ enum Run {
         let regConflict = stopper.install(shortcut: startupHost.shortcut)
         startupHost.noteRegistrationConflict(regConflict)
         ui.hotKeyDisplay = stopper.hotKey.display
-        let watcher = PerceptionWatcher(perception: perception)
+        // With the panel open its perception is the one kept warm; the voice one is only told what is out of date.
+        let watcher = if typed != nil, let panelPerception { PerceptionWatcher(perception: panelPerception, others: [perception]) }
+                      else { PerceptionWatcher(perception: perception) }
         watcher.start()
-        // The panel's perception is kept warm the same way: refreshed when the front app changes.
-        let panelWatcher = typed == nil ? nil : panelPerception.map { PerceptionWatcher(perception: $0) }
-        panelWatcher?.start()
 
         if hold {
             // Push-to-talk never opens the microphone at launch; the first press after Eos is
@@ -336,7 +334,7 @@ enum Run {
                         startupWindow: startupWindow, settingsHost: settingsHost, settingsWindow: settingsWindow,
                         perception: perception, executor: executor, audio: audio,
                         speaker: speaker, ui: ui, session: session, loop: loop, stopper: stopper, watcher: watcher,
-                        typed: typed, panelWatcher: panelWatcher)
+                        typed: typed)
 
         // Quit from the status menu: tear down in order, then leave the run loop.
         // Everything leaves the screen first: the recognizer can take seconds to stop, or hang, and a
@@ -344,7 +342,7 @@ enum Run {
         ui.onQuit = {
             ui.onQuit = {}
             ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
-            watcher.stop(); panelWatcher?.stop(); speaker.stop()
+            watcher.stop(); speaker.stop()
             log.log("quit", [:])
             let finish: @MainActor () -> Void = {
                 log.close()

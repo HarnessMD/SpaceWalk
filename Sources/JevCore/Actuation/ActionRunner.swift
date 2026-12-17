@@ -289,8 +289,8 @@ public actor ActionRunner {
         openTasks += 1
         guard pinnedApp == nil else { return }
         targetApp = nil   // unknown until read: any click, key or scroll counts meanwhile
-        let o = await perception.observe(app: taskApp)
-        if pinnedApp == nil { targetApp = o.app.pid }
+        let pid = await perception.frontPid()
+        if pinnedApp == nil { targetApp = pid }
     }
 
     /// The request has ended: done, failed, stopped or replaced by a fresh one.
