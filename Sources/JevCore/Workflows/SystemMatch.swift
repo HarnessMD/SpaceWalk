@@ -18,7 +18,10 @@ extension SystemWorkflow {
         case "switch to dark mode", "use dark appearance": return .dark(.on)
         case "switch to light mode", "use light appearance": return .dark(.off)
         case "what's my battery level", "what is my battery level", "how much charge is left", "check my battery percentage", "battery level": return .battery
-        case "lock my mac", "lock the screen", "lock this computer", "lock screen", "lock my screen": return .lock
+        case "go back to the previous app", "switch to the previous app", "switch to previous app",
+             "go back to the last app", "switch to last app", "switch to the last app",
+             "previous app", "last app": return .previousApp
+        case "lock the mac", "lock my computer", "lock my mac", "lock the screen", "lock this computer", "lock screen", "lock my screen": return .lock
         case "put my mac to sleep", "sleep the computer", "put this laptop to sleep", "sleep my mac": return .sleep
         case "hide this app", "hide the current application", "hide the app in front", "hide the current app": return .hide
         case "close this window", "close window", "close the window", "dismiss the current window", "close the front window": return .close

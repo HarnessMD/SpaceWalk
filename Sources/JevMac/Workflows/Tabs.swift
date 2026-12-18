@@ -176,3 +176,62 @@ extension BrowserEditTask {
         }
     }
 }
+
+extension LiveElements: MailResolving {
+    public func prefersGmail(on screen: Observation) async -> Bool {
+        guard !screen.unavailable, !screen.blackedOut, screen.focusedField?.secure != true else { return false }
+        if screen.app.bundleId == "com.google.Chrome", await Tabs.gmail(screen.app, select: false) { return true }
+        // Never launch Mail or prompt for Automation access just to count accounts.
+        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.mail")
+        guard Apps.running(bundleId: "com.apple.mail") != nil,
+              AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
+            return screen.app.bundleId != "com.apple.mail"
+        }
+        let count = try? await OSAScript.run("tell application id \"com.apple.mail\" to return count of accounts")
+        return count?.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
+    }
+}
+
+extension Tabs {
+    // Return only a match flag. No titles, messages or tab URLs cross the script boundary.
+    static func gmail(_ app: AppIdentity, select: Bool) async -> Bool {
+        guard app.bundleId == "com.google.Chrome" else { return false }
+        let line = select ? "set active tab index to i" : ""
+        if let matched = await script(app, """
+        repeat with i from 1 to count of tabs
+            if URL of tab i starts with "https://mail.google.com/" then
+                \(line)
+                return true
+            end if
+        end repeat
+        return false
+        """) { return matched == "true" }
+        // No Automation permission. Match only tab URLs, never a title supplied by a page.
+        guard Apps.frontmost().pid == app.pid, !Task.isCancelled,
+              let strip = AX.tabStrip(pid: app.pid),
+              let tab = AX.find(in: strip, maxNodes: 150, maxDepth: 4, where: { el, role in
+                  guard role == kAXRadioButtonRole, let raw = Browser.address(of: el),
+                        let url = URL(string: raw) else { return false }
+                  return url.scheme == "https" && url.host == "mail.google.com"
+              }) else { return false }
+        return !select || AX.press(tab)
+    }
+}
+
+extension ComposeTask {
+    func gmailTab() async throws -> Bool {
+        try check()
+        if Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid), rightSite(web) {
+            page = web
+            return true
+        }
+        guard await Tabs.gmail(app, select: true) else { return false }
+        try await wait {
+            try self.check()
+            guard let web = Browser.webArea(pid: self.app.pid), self.rightSite(web) else { return false }
+            self.page = web
+            return true
+        }
+        return true
+    }
+}

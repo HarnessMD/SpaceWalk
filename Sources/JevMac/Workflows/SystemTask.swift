@@ -72,6 +72,15 @@ struct SystemTask {
             throw SystemFailure("slots", "The command was incomplete.")
         }
         switch flow {
+        case .previousApp:
+            let target = await RecentApps.activatePrevious(from: app.pid)
+            // For the first switch after launch only, macOS knows the prior app.
+            if target == nil { try key(.named(.tab), [.command]) }
+            try await wait("previous_app", "Couldn’t verify the app switch.") {
+                let front = Apps.frontmost()
+                return front.pid > 0 && front.pid != app.pid && front.bundleId != Config.lockScreenBundleId
+                    && (target == nil || target == front.pid)
+            }
         case .volume, .adjust, .mute, .dark, .sleep, .lock, .battery, .focus, .timed, .brightness, .wifi, .bluetooth, .audio:
             return try await system(flow)
         case .window, .hide, .tile, .center, .close, .restore, .full, .exit, .minimize, .mission, .space:
@@ -106,5 +115,26 @@ struct SystemTask {
         guard let element, AX.bool(element, kAXEnabledAttribute) != false, AX.press(element) else {
             throw SystemFailure("control", "The requested control was unavailable.")
         }
+    }
+}
+
+@MainActor
+enum RecentApps {
+    // Keep only live process references. SpaceWalk's own panel never counts as a switch.
+    private static var recent: [NSRunningApplication] = []
+
+    static func record(_ app: NSRunningApplication?) {
+        guard let app, app.activationPolicy == .regular, app.processIdentifier != getpid(),
+              app.bundleIdentifier != Config.lockScreenBundleId else { return }
+        recent.removeAll { $0.isTerminated || $0.processIdentifier == app.processIdentifier }
+        recent.insert(app, at: 0)
+        recent = Array(recent.prefix(2))
+    }
+
+    static func activatePrevious(from pid: pid_t) -> pid_t? {
+        guard !Task.isCancelled, Apps.frontmost().pid == pid, !Apps.keyboardIsOurs,
+              let prior = recent.first(where: { !$0.isTerminated && $0.processIdentifier != pid }) else { return nil }
+        _ = prior.activate(options: [])
+        return prior.processIdentifier
     }
 }

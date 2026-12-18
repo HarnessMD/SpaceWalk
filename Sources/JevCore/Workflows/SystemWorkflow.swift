@@ -17,6 +17,7 @@ public enum SystemWorkflow: Codable, Equatable, Sendable {
     case audio(String)
     case dark(State)
     case battery
+    case previousApp
     case lock
     case sleep
     case hide
@@ -66,6 +67,7 @@ public enum SystemWorkflow: Codable, Equatable, Sendable {
         case .audio(let device): ("sys.audio", ["device": device], "Switch sound output")
         case .dark(let state): ("sys.dark", ["state": state.rawValue], "Set appearance")
         case .battery: ("sys.battery", [:], "Check battery")
+        case .previousApp: ("app.previous", [:], "Switch to the previous app")
         case .lock: ("sys.lock", [:], "Lock screen")
         case .sleep: ("sys.sleep", [:], "Sleep Mac")
         case .hide: ("app.hide", [:], "Hide this app")
@@ -157,6 +159,7 @@ public enum SystemWorkflow: Codable, Equatable, Sendable {
             self = .dark(state)
         case "sys.battery":
             self = .battery
+        case "app.previous": self = .previousApp
         case "sys.lock":
             self = .lock
         case "sys.sleep":
@@ -254,7 +257,7 @@ public struct SystemRegistry: Sendable {
     public init() {}
 
     public func candidate(id: String, slots: [String: String], on screen: Observation) -> Candidate? {
-        guard !screen.unavailable, !screen.blackedOut, !screen.unreadable,
+        guard !screen.unavailable, id == "sys.lock" || (!screen.blackedOut && !screen.unreadable),
               screen.app.bundleId != Config.lockScreenBundleId else { return nil }
         return SystemWorkflow(id: id, slots: slots)?.candidate(on: screen)
     }

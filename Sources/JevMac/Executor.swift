@@ -120,8 +120,8 @@ public actor MacExecutor: Executing {
             }
         case .systemWorkflow(let flow):
             do {
-                guard !observation.unavailable, !observation.blackedOut, observation.app.bundleId != Config.lockScreenBundleId,
-                      observation.focusedField?.secure != true else {
+                guard !observation.unavailable, observation.app.bundleId != Config.lockScreenBundleId,
+                      flow == .lock || (!observation.blackedOut && observation.focusedField?.secure != true) else {
                     throw SystemFailure("protected", "This screen is protected.")
                 }
                 let task = SystemTask(app: observation.app, enabled: { self.mode == .live })
@@ -920,10 +920,10 @@ extension MacPerception: SiteResolving {
         let google: Bool
         if case .organic = target { google = true } else { google = false }
         let host = google ? "google.com" : "youtube.com"
-        guard screen.pageHost == host, let web = Browser.webArea(pid: screen.app.pid),
+        guard !screen.localOnly, screen.pageHost == host || (!google && ["www.youtube.com", "m.youtube.com"].contains(screen.pageHost)), let web = Browser.webArea(pid: screen.app.pid),
               AX.bool(web, "AXLoaded") != false,
               let address = Browser.address(of: web), let page = URL(string: address),
-              [host, "www." + host].contains(page.host) else { return nil }
+              [host, "www." + host].contains(page.host) || (!google && page.host == "m.youtube.com") else { return nil }
         let items = screen.elements.filter { !$0.secure && !$0.editable && $0.fromPixels != true && !$0.text.isEmpty }
             .sorted { ($0.frame.y, $0.frame.x) < ($1.frame.y, $1.frame.x) }
         let popular = items.first { ["button", "radio", "tab"].contains($0.role) && $0.text.lowercased() == "popular" }
@@ -951,8 +951,14 @@ extension MacPerception: SiteResolving {
                 guard page.path == "/results", let url, ["www.youtube.com", "youtube.com"].contains(url.host),
                       url.path.hasPrefix("/@") || url.path.hasPrefix("/channel/"),
                       item.text.localizedCaseInsensitiveContains(creator) else { continue }
-            case .video:
-                guard let url, ["www.youtube.com", "youtube.com"].contains(url.host), url.path == "/watch" else { continue }
+            case .video, .titledVideo:
+                guard let url, ["www.youtube.com", "youtube.com", "m.youtube.com"].contains(url.host),
+                      url.path == "/watch", let video = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first(where: { $0.name == "v" })?.value, !video.isEmpty else { continue }
+                if case .titledVideo(let title) = target {
+                    let words = item.text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+                    guard (" " + words + " ").contains(" " + title + " ") else { continue }
+                }
             case .videos, .popular: break
             }
             if Self.inPage(ref.ref, web: web) { return item.id }

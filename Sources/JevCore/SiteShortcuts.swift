@@ -6,7 +6,7 @@ public protocol SiteResolving: Sendable {
 }
 
 public enum SiteTarget: Sendable {
-    case organic, channel(String), videos, popular, video(sorted: Bool)
+    case organic, channel(String), videos, popular, video(sorted: Bool), titledVideo(String)
 
     var name: String {
         switch self {
@@ -14,7 +14,7 @@ public enum SiteTarget: Sendable {
         case .channel: "the channel"
         case .videos: "Videos"
         case .popular: "Popular"
-        case .video: "the video"
+        case .video, .titledVideo: "the video"
         }
     }
 
@@ -26,6 +26,7 @@ public enum SiteTarget: Sendable {
         case .videos: "Open Videos"
         case .popular: "Sort by Popular"
         case .video: "Play the first video"
+        case .titledVideo: "Play the named video"
         }
     }
 }
@@ -57,6 +58,26 @@ enum SiteShortcuts {
         }
     }
 
+    static func video(_ raw: String) -> SiteTarget? {
+        let words = StepCandidates.tokens(SpokenCommand.shortcut(raw)).joined(separator: " ")
+        if words.wholeMatch(of: /(?:(?:play|open|start|click|watch) (?:on )?(?:the )?)?(?:first|top|1st) (?:video|result)(?: listed| here| on youtube)?/) != nil ||
+           ["open youtube result one", "start with video number one", "youtube top result play", "pehla video chalao"].contains(words) {
+            return .video(sorted: false)
+        }
+        guard let match = words.wholeMatch(of: /(?:play|open|click|select|watch) (?:on )?(?:the )?(.+?) (?:video|result)(?: on youtube)?/) else { return nil }
+        let title = String(match.1)
+        if ["first", "1st", "top", "first youtube", "first search", "very first"].contains(title) {
+            return .video(sorted: false)
+        }
+        // "play the video", "play this video" and "play the fourth video" name no title. Never match those words against links.
+        let untitled: Set<String> = ["the", "this", "that", "a", "an", "my", "it", "same", "current", "other", "another", "next", "last",
+                                     "previous", "latest", "newest", "new", "popular", "most", "full", "whole", "random", "any", "some",
+                                     "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+                                     "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th", "youtube", "search", "one", "two", "three"]
+        guard words.contains(" video"), !title.split(separator: " ").allSatisfy({ untitled.contains(String($0)) }) else { return nil }
+        return .titledVideo(title)
+    }
+
     static func plan(_ raw: String, host: String?) -> [Step]? {
         let request = SpokenCommand.shortcut(raw)
         let clauses = Questions.goalClauses(request)
@@ -69,6 +90,7 @@ enum SiteShortcuts {
         let command = StepCandidates.tokens(phrase).joined(separator: " ")
         if host == "google.com", google.contains(command), rest.isEmpty { return [.target(.organic)] }
         if host == "youtube.com" {
+            if rest.isEmpty, let target = video(phrase) { return [.target(target)] }
             if play.contains(command), rest.isEmpty { return [.target(.video(sorted: false))] }
             if popular.contains(command), rest.isEmpty || (rest.count == 1 && play.contains(rest[0])) {
                 return [.target(.videos), .target(.popular)] + (rest.isEmpty ? [] : [.target(.video(sorted: true))])

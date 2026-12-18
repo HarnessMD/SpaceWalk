@@ -9,7 +9,7 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
     public let instruction: String?
     public let send: Bool
     public let field: String?
-    public var target: String { WritingCatalog.targets[id] ?? "" }
+    public var target: String { id == "gmail.inbox" || id == "gmail.send" ? "Gmail" : WritingCatalog.targets[id] ?? "" }
     public var selection: Bool { ["edit.summary", "edit.rewrite", "edit.translate"].contains(id) }
     public var forward: Bool { id.hasSuffix(".forward") }
     public var reply: Bool { id.hasSuffix(".respond") }
@@ -25,7 +25,7 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
 
     /// No general selection access, even when writing to the matching destination.
     public func matchesPrivateDestination(in bundle: String) -> Bool {
-        !selection && ((target == "Mail" && bundle == "com.apple.mail")
+        !selection && (((target == "Mail" || id == "gmail.inbox" || (id == "gmail.compose" && instruction == nil)) && bundle == "com.apple.mail")
             || (target == "Messages" && bundle == "com.apple.MobileSMS"))
     }
 
@@ -38,6 +38,8 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
     }
 
     public var steps: [String] {
+        if id == "gmail.inbox" { return ["Open Gmail"] }
+        if id == "gmail.send" { return ["Send the current Gmail draft"] }
         var list = [forward ? "Prepare forward" : reply ? "Prepare reply" : mail ? "Open draft" : "Check editor"]
         if recipient != nil { list.append("Fill recipient") }
         if subject != nil { list.append("Fill subject") }
