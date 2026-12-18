@@ -1,4 +1,3 @@
-@preconcurrency import CoreServices
 import Foundation
 import JevCore
 
@@ -28,7 +27,6 @@ enum FinderPlaces {
         case "computer", "network": return finder.appendingPathComponent(name.capitalized + ".app")
         case "shared": return URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app/Contents/Resources/MyLibraries/SharedWithMe.cannedSearch")
         default:
-            if let favorite = favorite(name) { return favorite }
             let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? []
             let matches = volumes.filter { normalized($0.lastPathComponent) == name }
             return matches.count == 1 ? matches[0] : nil
@@ -37,21 +35,5 @@ enum FinderPlaces {
 
     private static func normalized(_ name: String) -> String {
         name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
-    }
-
-    // Only resolve a uniquely named favorite. Never mount volumes or show a login dialog.
-    private static func favorite(_ name: String) -> URL? {
-        guard let list = LSSharedFileListCreate(nil, kLSSharedFileListFavoriteItems.takeUnretainedValue(), nil)?.takeRetainedValue(),
-              let items = LSSharedFileListCopySnapshot(list, nil)?.takeRetainedValue() as? [LSSharedFileListItem] else { return nil }
-        let matches = items.filter { item in
-            let title = LSSharedFileListItemCopyDisplayName(item).takeRetainedValue()
-            return normalized(title as String) == name
-        }
-        let flags = UInt32(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes)
-        guard matches.count == 1, let resolved = LSSharedFileListItemCopyResolvedURL(matches[0], flags, nil)?.takeRetainedValue() else { return nil }
-        let url: URL = resolved as URL
-        guard url.isFileURL, let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
-              values.isDirectory == true, values.isPackage == false else { return nil }
-        return url
     }
 }
