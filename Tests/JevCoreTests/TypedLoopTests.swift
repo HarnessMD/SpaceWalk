@@ -76,13 +76,13 @@ struct TypedLoopTests {
 
     @Test func aTypedRequestRunsToItsEnd() async {
         let screen = TypedScreen([Self.button]), words = "make a new note and type buy olive oil"
-        let span = Spans.extract(from: words).payload.first!
+        let span = Spans.extract(from: "type buy olive oil").payload.first!
         let end = await Self.loop(screen, ScriptedDecider([.pick("click_element"), .pick("type_text", span: span.text, risk: .high), .done])).start(words)
         #expect(end == .done)
         screen.state.withLock { s in
             #expect(s.ran.count == 2 && s.field == span.text)
             #expect(s.risks == [false, true], "a high risk reaches the gate")
-            #expect(s.spans == [nil, span.range], "typed text carries its place in the user's words")
+            #expect(s.spans == [nil, span.range], "typed text carries its place in the active clause")
         }
     }
 

@@ -89,7 +89,13 @@ extension Candidate {
     public var plainWords: String {
         let name = label.flatMap { $0.isEmpty ? nil : $0.count > AgentCursorState.labelLimit ? String($0.prefix(AgentCursorState.labelLimit - 1)) + "…" : $0 }
         switch action {
-        case .spotifySearch(let name): return "Search Spotify for \(name)"
+        case .spotifySearch(let name):
+            switch spotifyControl {
+            case .nowPlayingPlay: return "Play"
+            case .nowPlayingPause: return "Pause"
+            case .some(let control): return "Spotify: " + control.rawValue
+            case nil: return "Search Spotify for \(name)"
+            }
         case .openFile(let name, _): return "Find file \(name)"
         case .openApp(_, let app): return "Open \(app)"
         case .closeApp(_, let name): return "Quit \(name)"

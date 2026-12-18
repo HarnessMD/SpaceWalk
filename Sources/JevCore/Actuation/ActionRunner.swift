@@ -700,7 +700,7 @@ public actor ActionRunner {
         case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
         case .delegate(let c):
             switch c.action {
-            case .spotifySearch(let name): return "Search Spotify for \(name)"
+            case .spotifySearch: return c.plainWords
             case .openFile(let name, _): return "Find file \(name)"
             case .openApp(_, let app): return "Open \(app)"
             case .closeApp(_, let name): return "Quit \(name)"

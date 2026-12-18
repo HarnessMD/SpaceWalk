@@ -29,7 +29,7 @@ public enum SpokenCommand {
                 && !target.contains("from") && said.dropFirst().first != "the" { return nil }
             return rest(words[i...])
         }
-        if verb == "play" {
+        if verb == "play", said.count > 1 {
             guard said.count > 3, said.dropLast().last == "on", ["spotify", "youtube"].contains(said.last ?? "") else { return nil }
         }
         if verb == "pause", said.count > 1, !["pause music", "pause playback", "pause spotify"].contains(said.joined(separator: " ")) { return nil }
@@ -92,5 +92,5 @@ public enum SpokenCommand {
     /// Start like a command and almost never are one.
     private static let sayings: Set<String> = ["open up", "close enough", "press on", "play along", "save it", "skip it", "tap out", "switch gears", "send help",
         "tell me", "tell him", "tell her", "tell them", "tell you", "tell your", "tell us", "tell it", "message received", "message from"]
-    private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "minimize"]
+    private static let alone: Set<String> = ["undo", "redo", "refresh", "reload", "copy", "paste", "pause", "play", "minimize"]
 }

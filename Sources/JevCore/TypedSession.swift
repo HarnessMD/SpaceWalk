@@ -107,6 +107,7 @@ public actor TypedSession: Replanning {
     static func token(for end: TypedLoop.End) -> String {
         switch end {
         case .shown(let steps): "shown \(steps.count)"
+        case .missingTarget: "missing_target"
         case .failed: "failed"
         case .unreadable: "unreadable"
         case .blocked: "blocked"
@@ -130,6 +131,8 @@ public actor TypedSession: Replanning {
         case .repeated: "I was about to do the same step again, so I stopped."
         case .unreadable(let app): "I can't read \(app) right now, so I stopped."
         case .blocked(let app): "\(app) is on the blocked list, so SpaceWalk doesn't click or type in it. Nothing was done."
+        case .timedOut: "The request took longer than 30 seconds."
+        case .missingTarget(let name): "Couldn't find \(name)."
         case .tooSlow: "Two steps in a row missed the time limit, so I stopped."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
@@ -150,7 +153,7 @@ struct LoggedDecider: Decider {
     static func label(_ c: Candidate, on o: Observation) -> String {
         if isNamedFromPixels(c, on: o) { return "\(c.action.kind) on a control named from the screen" }
         return switch c.action {
-        case .spotifySearch: "Search Spotify"
+        case .spotifySearch: c.spotifyControl == nil ? "Search Spotify" : c.plainWords
         case .openFile: "Find a document"
         case .typeText: "Type text"
         case .webSearch(_, _, let site): "Search \(site)"

@@ -56,6 +56,9 @@ public struct DecisionBatch: Codable, Sendable, Equatable {
     public var candidates: [Candidate]
     /// Verbatim spans of the user's words that a typed action may use.
     public var spans: SpanSet
+    /// Present for a queued request. Only the active clause is used for candidates and spans.
+    public var wholeGoal: String?
+    public var recentResults: [String]?
     public var lastResult: ActionResult?
     /// The step `lastResult` belongs to, in plain words. It can name a control, so it is as untrusted as the screen.
     public var lastStep: String?
