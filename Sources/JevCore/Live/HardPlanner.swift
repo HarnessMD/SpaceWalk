@@ -181,6 +181,8 @@ public actor HardPlanner {
         Use computer_use for the next 1-3 actions. Return done=true with no actions only when the goal is verified.
         For click give a visible element id, for type give exact transcript words, for key use Enter or Escape,
         for open_app give an installed app name, for open_url a user-requested HTTPS URL, for compose give a writing workflow id from \(WritingCatalog.targets.keys.sorted().joined(separator: ", ")).
+        If the transcript has a condition (if, unless, when, once, as soon as), act only when the screen shows that it holds now.
+        If the screen does not show it, or it does not hold, return done=false with no actions. Never type or send the condition itself.
         For a changed screen, wait for the next observation. If blocked, return done=false with no actions.
         """
         let properties: [String: Any] = ["action": ["type": "string", "enum": HardReply.Operation.allCases.map(\.rawValue)],
