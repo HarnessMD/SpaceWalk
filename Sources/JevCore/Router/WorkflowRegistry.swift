@@ -14,7 +14,7 @@ public protocol WorkflowRegistry: Sendable {
 
 public enum WorkflowRegistries {
     /// The registries the app runs workflows through. Packs add theirs here.
-    public static let standard: [any WorkflowRegistry] = []
+    public static let standard: [any WorkflowRegistry] = [BrowserEditRegistry()]
 
     /// Workflows the router hands to the routes that already run them (app opening and quitting, Finder places,
     /// files, the Google and YouTube shortcuts, music). A rule match for these changes nothing but the
@@ -32,3 +32,5 @@ extension Array where Element == any WorkflowRegistry {
         return nil
     }
 }
+
+extension BrowserEditRegistry: WorkflowRegistry {}
