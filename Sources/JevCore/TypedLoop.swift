@@ -242,7 +242,7 @@ public actor TypedLoop {
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
         if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
         let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
-        if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold, first.noneProbability > first.confidence {
+        if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold, first.noneProbability > first.confidence, !Self.exactLocal(goal) {
             return noMatch()
         }
         if let first, let head = first.routeHead {
@@ -929,8 +929,14 @@ extension TypedLoop {
         return because("picker_none", .failed(sentence))
     }
 
+    /// Words an exact local rule takes whole. An unsure picker must not send the screen to a hosted model for these.
+    private static func exactLocal(_ goal: String) -> Bool {
+        ComposeRequest.match(goal) != nil || SystemWorkflow.match(goal) != nil || PIMWorkflow.parse(goal) != nil
+            || BrowserEditWorkflow.match(goal) != nil
+    }
+
     private func unsure(_ goal: String, _ result: PickerResult) -> End? {
-        guard hardPlanner != nil, result.routeHead == nil else { return nil }
+        guard hardPlanner != nil, result.routeHead == nil, !Self.exactLocal(goal) else { return nil }
         let words = PickerPolicy.withoutFillers(goal)
         let tokens = words.split(separator: " ")
         let conditional = words.lowercased().hasPrefix("if ") && tokens.dropFirst().indices.contains {
