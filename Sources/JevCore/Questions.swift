@@ -335,7 +335,7 @@ public enum Questions {
     /// comma, and "and" before a verb), so "salt and pepper" stays whole. A verb-less
     /// "<value> in the <name> field" after "and" is a clause too ("… and Lovelace in the last
     /// name field"). Ordered by position.
-    public static func goalClauses(_ goal: String) -> [String] {
+    public static func goalClauses(_ goal: String, preservingPIM: Bool = false) -> [String] {
         let verbs: Set<String> = ["dictate", "pause", "resume", "send", "delete", "sort", "show", "visit", "tap", "open", "search", "google", "create", "make", "type", "write", "click", "press", "go", "take", "scroll", "find", "look", "pull", "switch", "launch", "select", "choose", "add", "start", "close", "play", "put", "enter", "fill", "return", "navigate", "snap"]
         let slices = goal.split(whereSeparator: \.isWhitespace)
         let words = slices.map(String.init)
@@ -353,6 +353,15 @@ public enum Questions {
                let current = segments.last, SpokenCommand.literalRequest((current + [words[i]]).joined(separator: " ")) == words[i] {
                 let prefix = segments.dropLast().map { $0.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,.")) }
                 return prefix + [String(goal[slices[i - current.count].startIndex...])]
+            }
+            // Once a dictated body starts, even "then send this email" is literal text.
+            if preservingPIM, segments.last?.isEmpty == true {
+                let rest = String(goal[slices[i].startIndex...])
+                if let match = PIMWorkflow.parse(rest), !match.slots.isEmpty,
+                   !(match.id == "note.new" && rest.range(of: #"(?i) (?:and write |with .+ as the body|then )"#, options: .regularExpression) != nil) {
+                    let prefix = segments.dropLast().map { $0.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,.")) }
+                    return prefix + [rest]
+                }
             }
             var cut = 0
             if w == "then" { cut = 1 }

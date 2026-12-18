@@ -38,7 +38,7 @@ public enum SpokenCommand {
         if verb == "pause", said.count > 1, !["pause music", "pause playback", "pause spotify"].contains(said.joined(separator: " ")) { return nil }
         let start = said.prefix(2).joined(separator: " ")
         guard !sayings.contains(start) else { return nil }
-        guard verbs.contains(verb) || pairs.contains(start) || BrowserEditWorkflow.matchesAdditionalCommand(start, in: raw) else { return nil }
+        guard verbs.contains(verb) || pairs.contains(start) || BrowserEditWorkflow.matchesAdditionalCommand(start, in: raw) || PIMWorkflow.parse(raw) != nil else { return nil }
         return rest(words[i...])
     }
 

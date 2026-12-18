@@ -29,7 +29,11 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>SpaceWalk controls Spotify playback when you ask by voice.</string>
+    <string>SpaceWalk uses voice commands to control Spotify, Notes, Reminders, Calendar and Mail.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>SpaceWalk finds upcoming meetings and creates events you request.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>SpaceWalk looks up recipients for email drafts you request.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>SpaceWalk listens for your requests and turns them into text on this Mac. Audio never leaves it, and you can mute it at any time.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

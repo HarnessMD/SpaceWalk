@@ -248,6 +248,8 @@ public enum LockedListGate {
             if let reason = typingDenial(r) { return .deny(reason) }
         case .delegate(let candidate):
             switch candidate.action {
+            case .pim where !r.heldModifiers.isEmpty:
+                return .deny("Another shortcut is still active.")
             case .workflow where !r.heldModifiers.isEmpty:
                 return .deny("Another shortcut is still active.")
             case .workflow(.type), .workflow(.dictate), .workflow(.paste), .workflow(.undo), .workflow(.selectAll), .typeText:

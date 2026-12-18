@@ -90,6 +90,7 @@ extension Candidate {
         let name = label.flatMap { $0.isEmpty ? nil : $0.count > AgentCursorState.labelLimit ? String($0.prefix(AgentCursorState.labelLimit - 1)) + "…" : $0 }
         switch action {
         case .workflow(let flow): return flow.label
+        case .pim(let flow): return flow.label
         case .spotifySearch(let name):
             switch spotifyControl {
             case .nowPlayingPlay: return "Play"
@@ -120,7 +121,7 @@ extension Action {
     /// After one of these the next step belongs to another screen, which a dry run never gets to.
     var leavesTheScreen: Bool {
         switch self {
-        case .workflow, .openFolder, .openFile, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
+        case .workflow, .pim, .openFolder, .openFile, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
         case .typeText, .clickElement, .pressEnter, .pressEscape, .scroll: false
         case .closeApp: true
         }
