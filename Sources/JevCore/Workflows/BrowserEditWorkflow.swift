@@ -43,8 +43,19 @@ public enum BrowserEditWorkflow: Codable, Equatable, Sendable {
     public var id: String { descriptor.id }
     public var slots: [String: String] { descriptor.slots }
     var label: String { descriptor.label }
+    /// The browsers the tab and page workflows run in.
+    public static let browsers: Set<String> = ["com.google.Chrome", "com.apple.Safari"]
+
     public func supports(_ app: AppIdentity) -> Bool {
-        id.hasPrefix("edit.") || ["com.google.Chrome", "com.apple.Safari"].contains(app.bundleId)
+        id.hasPrefix("edit.") || Self.browsers.contains(app.bundleId)
+    }
+
+    /// Said with no browser in front, these go to the browser used last: they only ever mean a browser's tabs or history.
+    public var followsBrowser: Bool {
+        switch self {
+        case .newTab, .close, .reopen, .cycle, .number, .back, .forward, .reload: true
+        default: false
+        }
     }
 
     public func candidate(on screen: Observation) -> Candidate {
