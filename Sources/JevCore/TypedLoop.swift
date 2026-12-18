@@ -242,6 +242,17 @@ public actor TypedLoop {
         return progress.count > 0 ? .done : end
     }
 
+    /// Return after typing into a search, address, chat or message field, when the words search, go, send or ask:
+    /// the Enter is implied ("go to github dot com", "ask it what's new"). Sends go at once, as the user asked.
+    nonisolated static func entersTypedText(_ raw: String, typed: Bool, field: FocusedField?) -> Bool {
+        guard typed, let field, !field.secure else { return false }
+        let verbs: Set<String> = ["search", "go", "send", "ask", "message", "reply", "chat", "visit", "open"]
+        guard !Set(StepCandidates.tokens(raw)).isDisjoint(with: verbs) else { return false }
+        let kinds = ["search", "address", "url", "location", "chat", "message", "reply", "ask", "prompt"]
+        let names = [field.role, field.label ?? "", field.placeholder ?? ""].map { $0.lowercased() }
+        return field.role == "AXSearchField" || names.contains { name in kinds.contains { name.contains($0) } }
+    }
+
     /// How `go` takes its words: routed as usual, or as one step of a plan.
     private enum StepMode {
         case route
@@ -682,7 +693,10 @@ public actor TypedLoop {
             guard await isCurrent(mine, mark) else { return .cancelled }
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             guard answer.isConsistent(with: batch) else { return because("inconsistent_answer", .undecided) }
-            guard answer.forMe.value else { return because(String(format: "not_for_me:%.2f", answer.forMe.p), .notForMe) }
+            // Hold-to-talk and typed words are addressed to SpaceWalk: only Always on hears talk that is not for it.
+            guard answer.forMe.value || (timeline.map { $0.source != .handsFree } ?? false) else {
+                return because(String(format: "not_for_me:%.2f", answer.forMe.p), .notForMe)
+            }
             if last != nil, answer.taskDone.value || answer.action == .done { return changed ? .done : because("done_without_change", .unchanged) }
             // Before any step "done" is a guess, and it ended requests nobody had started. Only a site that is
             // in front already needs no step.
@@ -713,7 +727,10 @@ public actor TypedLoop {
                 guard answer.actionP >= Self.confidenceFloor else { return because(String(format: "low_confidence:%.2f", answer.actionP), .undecided) }
                 guard var pick = batch.candidates.first(where: { $0.id == id }) else { return because("no_candidate", .stuck) }
                 if shortcut == nil, !routedStep, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return because("click_not_in_words", .stuck) }
-                if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return because("enter_not_in_words", .stuck) }
+                if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]),
+                   !Self.entersTypedText(raw, typed: last?.action.types == true, field: seen.focusedField ?? last?.before.focusedField) {
+                    return because("enter_not_in_words", .stuck)
+                }
                 let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
                 if case .typeText(_, let placement) = pick.action {
                     guard let span else { return because("no_text_span", .stuck) }
