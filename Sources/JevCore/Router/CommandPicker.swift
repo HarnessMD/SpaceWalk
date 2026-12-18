@@ -150,8 +150,9 @@ public enum PickerPolicy {
     /// - Parameters:
     ///   - route: the router's answer for the same words, whose slots fill what the picker's tags missed. Optional.
     ///   - threshold: nil reads the run's own (`labels.json` `none_threshold`, 0.5).
+    ///   - text: the words the picker read, for an app name its tags missed ("open crome").
     public static func decide(_ r: PickerResult, schema: PickerSchema, catalog: WorkflowCatalog, resolver: SlotResolver,
-                              route: Route? = nil, threshold: Double? = nil) -> PickerDecision {
+                              route: Route? = nil, threshold: Double? = nil, text: String? = nil) -> PickerDecision {
         let threshold = threshold ?? schema.threshold
         if r.multi > multiThreshold {
             let ids = r.shortlist.filter { catalog[$0] != nil }
@@ -169,9 +170,13 @@ public enum PickerPolicy {
             } else if let routed = route?.shortlist.first(where: { $0.id == entry.id })?.slots[name] {
                 // The router's own slot parser for this workflow, from the same words.
                 slots[name] = routed
-            } else if WorkflowRegistries.localRoutes.contains(entry.id), let said = r.slots[name], !said.isEmpty {
+            } else if WorkflowRegistries.localRoutes.contains(entry.id), let said = r.slots[name], !said.isEmpty,
+                      !["query", "text", "track"].contains(name) || SlotResolver.hasContent(said, query: name == "query") {
                 // The route that runs it reads the request's words itself; the slot is only for the log.
                 slots[name] = said
+            } else if r.slots[name] == nil, entry.slotType(name) == "app-name", let text,
+                      let app = untaggedApp(text, schema: schema, resolver: resolver) {
+                slots[name] = app
             } else {
                 return .unsure("slot:" + name)
             }
@@ -198,16 +203,48 @@ public enum PickerPolicy {
             return resolver.resolve(type: type, name: slot, said: dotted, norm: RouterWords(dotted).norm)
         }
         if let value = resolver.resolve(type: type, name: slot, said: words, norm: norm) { return value }
-        if type == "app-name" { return closestApp(words, in: schema.apps) }
+        if type == "app-name" { return closestApp(words, in: schema.apps, installed: Config.apps + resolver.apps) }
         return nil
     }
 
-    /// The app a misheard name most likely means, among the names the model was trained with.
-    static func closestApp(_ said: String, in apps: [String]) -> String? {
+    /// Hesitations a speaker adds ("uh open crome"): never part of a command, and they throw the picker's tags off.
+    public static let hesitations: Set<String> = ["uh", "uhh", "uhm", "um", "umm", "er", "erm", "ah", "hmm", "mm"]
+
+    /// An app named somewhere in `text` that the tags missed: one to three words in a row that are an app's name,
+    /// or close to one (a stricter cut-off than for tagged words).
+    static func untaggedApp(_ text: String, schema: PickerSchema, resolver: SlotResolver) -> String? {
+        let words = text.split(whereSeparator: \.isWhitespace).map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+        let names = schema.apps.map { ($0.lowercased(), $0) }
+            + (Config.apps + resolver.apps).flatMap { [($0.name.lowercased(), $0.name), ($0.spoken.lowercased(), $0.name)] }
+        var best: (name: String, score: Double)?
+        for n in stride(from: min(3, words.count), through: 1, by: -1) {
+            for start in 0...(words.count - n) {
+                let span = words[start..<start + n].joined(separator: " ")
+                for (key, name) in names where !key.isEmpty {
+                    let score = key == span ? 1 : similarity(span, key)
+                    if score >= 0.8, score > best?.score ?? 0 { best = (name, score) }
+                }
+            }
+        }
+        return best?.name
+    }
+
+    /// The request without its hesitations, for the picker.
+    public static func withoutFillers(_ text: String) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace).filter {
+            !hesitations.contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters))
+        }
+        return words.isEmpty ? text : words.joined(separator: " ")
+    }
+
+    /// The app a misheard name most likely means, among the names the model was trained with and this Mac's apps
+    /// (by name and by spoken name).
+    static func closestApp(_ said: String, in apps: [String], installed: [Config.AppEntry] = []) -> String? {
         var name = said.lowercased()
         for suffix in [" app", " application"] where name.hasSuffix(suffix) { name.removeLast(suffix.count) }
-        if let exact = apps.first(where: { $0.lowercased() == name }) { return exact }
-        let best = apps.map { ($0, similarity(name, $0.lowercased())) }.max { $0.1 < $1.1 }
+        let names = apps.map { ($0.lowercased(), $0) } + installed.flatMap { [($0.name.lowercased(), $0.name), ($0.spoken.lowercased(), $0.name)] }
+        if let exact = names.first(where: { $0.0 == name }) { return exact.1 }
+        let best = names.map { ($0.1, similarity(name, $0.0)) }.max { $0.1 < $1.1 }
         return best.flatMap { $0.1 >= 0.72 ? $0.0 : nil }
     }
 

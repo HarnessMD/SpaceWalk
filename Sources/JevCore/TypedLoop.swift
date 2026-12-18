@@ -189,11 +189,18 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
-        // The trained picker reads the whole request first, when it is installed.
-        if let picker, decider is EverydayDecider, let picked = await pickFirst(goal, picker, mine, dry, input, mark) { return picked }
         // Dictated words stay whole: "type milk and eggs" is one request.
         let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal, preservingPIM: decider is EverydayDecider)
         let multiple = clauses.count > 1
+        // The trained picker reads the request first, when it is installed. Several clauses go to the on-device
+        // planner whatever the picker's multi score: one pick would drop all but one step.
+        if let picker, decider is EverydayDecider {
+            if multiple {
+                if let localPlanner, let planned = await planClauses(goal, clauses, picker, localPlanner, mine, dry, mark) { return planned }
+            } else if let picked = await pickFirst(goal, picker, mine, dry, input, mark) {
+                return picked
+            }
+        }
         // A later hosted clause must never receive an earlier literal through wholeGoal.
         var progress = Progress(goal: multiple ? goal : nil)
         if multiple, decider is EverydayDecider {
@@ -822,13 +829,14 @@ extension TypedLoop {
     private func pickFirst(_ goal: String, _ picker: any CommandPicker, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
         let timeline = RequestTimeline.current
         let result: PickerResult
-        do { result = try picker.pick(goal) } catch {
+        do { result = try picker.pick(PickerPolicy.withoutFillers(goal)) } catch {
             log?.log("picker", ["error": .string("model_failed")])
             return nil
         }
         timeline?.model("picker", ms: result.ms)
         let resolver = SlotResolver(apps: apps)
-        var decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver)
+        let said = PickerPolicy.withoutFillers(goal)
+        var decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, text: said)
         func note(_ d: PickerDecision) {
             // Ids, probabilities and tokens of ours; the slots are the user's words and stay out.
             log?.log("picker", ["ms": .number((result.ms * 10).rounded() / 10), "id": .string(result.bestId),
@@ -860,21 +868,42 @@ extension TypedLoop {
         if case .unsure = decision {
             // A slot the tags missed: the router's own slot parser for the same words.
             let route = router.route(goal, screen: ScreenContext(seen), apps: apps)
-            decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, route: route)
+            decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, route: route, text: said)
         }
         guard case .workflow(let step) = decision else { note(decision); return nil }
         var progress = Progress()
         if WorkflowRegistries.localRoutes.contains(step.id) {
             note(decision)
             // Apps, Finder places, the site shortcuts and music: the route that already runs them takes the words.
+            // Words its rules can't read ("chrome kholo") go as the picked step's own words ("open Google Chrome").
+            let ruled = router.route(goal, screen: ScreenContext(seen), apps: apps).rule?.id == step.id
+            let words = ruled ? goal : RouterRule.say(id: step.id, slots: step.slots) ?? goal
             RequestTimeline.current?.decided(tier: "picker")
-            return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "picker"))
+            return await go(words, mine, dry, input, mark, &progress, mode: .words(tier: "picker"))
         }
         guard workflows.candidate(id: step.id, slots: step.slots, on: seen) != nil else { note(.unsure("workflow_unavailable")); return nil }
         note(decision)
         lastSeen = seen
         RequestTimeline.current?.decided(tier: "picker")
         return await go(goal, mine, dry, input, mark, &progress, mode: .picked(step))
+    }
+
+    /// A request of several clauses, planned by the on-device planner over each clause's pick and the whole
+    /// request's shortlist. Nil when there is nothing to plan over or no plan: the clauses run one by one.
+    private func planClauses(_ goal: String, _ clauses: [String], _ picker: any CommandPicker, _ planner: any Planner,
+                             _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
+        var ids: [String] = [], ms = 0.0
+        func add(_ id: String) { if router.catalog[id] != nil, !ids.contains(id) { ids.append(id) } }
+        for text in clauses {
+            guard let r = try? picker.pick(PickerPolicy.withoutFillers(text)) else { return nil }
+            ms += r.ms
+            if r.confidence >= r.noneProbability { add(r.bestId) }
+        }
+        if let whole = try? picker.pick(PickerPolicy.withoutFillers(goal)) { ms += whole.ms; whole.shortlist.forEach(add) }
+        RequestTimeline.current?.model("picker", ms: ms)
+        log?.log("picker", ["ms": .number((ms * 10).rounded() / 10), "decision": .string("clauses"), "clauses": .number(Double(clauses.count))])
+        guard !ids.isEmpty else { return nil }
+        return await planPicked(goal, ids: Array(ids.prefix(picker.schema.shortlistSize)), planner: planner, mine, dry, mark)
     }
 
     /// A request the picker flagged as several steps, planned by the on-device planner over the picker's shortlist.
@@ -928,7 +957,7 @@ extension TypedLoop {
                 timeline?.planStep(id: step.id, tier: Self.planTier(step, ran: result), attempt: attempt, result: result, ms: ms)
             })
         switch end {
-        case .done: return .done
+        case .done: return dry && !shown.isEmpty ? .shown(shown.map(\.words)) : .done
         case .stopped: return planStepEnd ?? .cancelled
         case .tooManySteps: return because("step_limit:\(min(12, limits.steps))", .tooManySteps)
         case .failed(let why, let step):
@@ -975,6 +1004,9 @@ extension TypedLoop {
         case .done, .alreadyOpen:
             let after = await perception.observeApp(await app())
             return .verified(app: after.unavailable ? nil : after.app, host: after.pageHost)
+        case .shown where dry:
+            // A dry run shows each step in turn: nothing ran, so the next step has nothing to wait on.
+            return .verified(app: nil, host: nil)
         case .unchanged, .stuck, .repeated, .undecided, .needsVision, .missingTarget, .notForMe:
             return .missed(why: why ?? String("\(end)".prefix { $0 != "(" }))
         default:
