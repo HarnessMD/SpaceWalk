@@ -15,6 +15,8 @@ final class ComposeTask {
     var address: String?
     var expected = ""
     var caret = NSRange()
+    var mailID: Int?
+    var replyRow: AXUIElement?
     var wrote = false
     var focused = false
 
@@ -27,10 +29,9 @@ final class ComposeTask {
 
     static func perform(_ plan: ComposeRequest, screen: Observation, writer: ComposeWriter?,
                         enabled: @escaping @Sendable () -> Bool) async throws {
-        let literalMail = plan.instruction == nil && ((plan.target == "Mail" && screen.app.bundleId == "com.apple.mail")
-            || (plan.target == "Messages" && screen.app.bundleId == "com.apple.MobileSMS"))
-        guard !screen.unavailable, (!screen.localOnly || literalMail), !(plan.selection && screen.localOnly), screen.app.isSame(as: Apps.frontmost()),
-              !plan.target.isEmpty else { throw WritingError.protected }
+        guard plan.canStart(on: screen), screen.app.isSame(as: Apps.frontmost()) else {
+            throw WritingError.protected
+        }
         let job = ComposeTask(plan, app: screen.app, enabled: enabled)
         try job.check()
         if let person = plan.recipient {
@@ -52,8 +53,19 @@ final class ComposeTask {
             selection = value
         }
         try job.check()
-        try await Composition.run(plan, writer: writer, selection: selection, deadline: job.deadline,
-                                  prepare: { try await job.prepare() },
+        var replyText: String?
+        if plan.needsReplyText {
+            if plan.id == "mail.respond" {
+                replyText = try await job.selectedMail()
+                try await job.prepare() // verify the selection again before the provider sees it
+            } else {
+                try await job.prepare()
+                replyText = try job.selectedBubble()
+            }
+            try job.check()
+        }
+        try await Composition.run(plan, writer: writer, selection: selection, replyText: replyText, deadline: job.deadline,
+                                  prepare: { if !plan.needsReplyText { try await job.prepare() } },
                                   insert: { try await job.insert($0) },
                                   finish: { try await job.finish() })
     }
@@ -67,13 +79,15 @@ final class ComposeTask {
               AX.focusedField(pid: app.pid)?.secure != true else { throw WritingError.interrupted }
         let browser = Browser.isBrowser(app.bundleId)
         let listed = browser ? ScreenCapture.titles(pid: app.pid, at: AX.frame(current)) : []
-        let localDestination = (plan.target == "Messages" && app.bundleId == "com.apple.MobileSMS")
-            || (plan.target == "Mail" && app.bundleId == "com.apple.mail")
-        // Mail and Messages are blocked apps: a draft may be written there from the user's own words, but their
-        // selected text is never sent to the writing service.
-        guard (!Config.denyApps.contains(app.bundleId) || (localDestination && !plan.selection)),
+        guard (!Config.denyApps.contains(app.bundleId) || plan.matchesPrivateDestination(in: app.bundleId)),
               !Blackout().covers(app: app, title: AX.string(current, kAXTitleAttribute), listed: listed,
                                  english: browser && Browser.isEnglish(app.bundleId, pid: app.pid)) else { throw WritingError.protected }
+        if let replyRow {
+            guard AX.bool(replyRow, kAXSelectedAttribute) == true,
+                  AX.element(replyRow, kAXWindowAttribute).map({ CFEqual($0, current) }) == true else {
+                throw WritingError.interrupted
+            }
+        }
         if let page {
             guard let now = Browser.webArea(pid: app.pid), CFEqual(now, page), rightSite(now) else { throw WritingError.interrupted }
         }

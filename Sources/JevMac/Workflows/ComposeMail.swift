@@ -113,6 +113,9 @@ extension ComposeTask {
             program = """
             set chosenMessages to get selection
             if (count chosenMessages) is not 1 then return false
+            if arg2 is not "" then
+                if (id of item 1 of chosenMessages as text) is not arg2 then return false
+            end if
             set draftItem to \(operation)
             """
         } else {
@@ -125,7 +128,7 @@ extension ComposeTask {
             if address of first to recipient of draftItem is not arg0 then return false
         end if
         return (visible of draftItem)
-        """, [address ?? "", plan.subject ?? ""])
+        """, [address ?? "", plan.subject ?? "", mailID.map(String.init) ?? ""])
         if plan.literal != nil || plan.instruction != nil { try await wait { try self.bindBody() } }
     }
 

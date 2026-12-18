@@ -5,6 +5,12 @@ extension PIMTask {
     /// Only fixed application IDs and scripts are used. Pass literal values as quoted
     /// data on standard input, never through a shell, command line, or request log.
     func script(_ program: String, _ values: [String] = []) async throws {
+        guard try await scriptResult(program, values) == "true\n" else {
+            throw PIMFailure("script_unverified", "The app didn’t confirm the requested change.")
+        }
+    }
+
+    func scriptResult(_ program: String, _ values: [String] = []) async throws -> String {
         _ = try front()
         let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
         guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
@@ -34,9 +40,7 @@ extension PIMTask {
         } catch OSAScript.Failure.failed {
             throw PIMFailure("script_unverified", "The app didn’t confirm the requested change.")
         }
-        guard reply == "true\n" else {
-            throw PIMFailure("script_unverified", "The app didn’t confirm the requested change.")
-        }
+        return reply
     }
 
     /// Set day to 1 before the month so a 31st cannot overflow into the following month.
