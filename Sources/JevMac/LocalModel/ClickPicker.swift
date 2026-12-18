@@ -21,9 +21,8 @@ final class ClickPicker: @unchecked Sendable {
         meta = try JSONDecoder().decode(Meta.self, from: Data(contentsOf: folder.appendingPathComponent("meta.json")))
         tokenizer = try PickerTokenizer(contentsOf: folder.appendingPathComponent("tokenizer/tokenizer.json"))
         func load(_ name: String) throws -> MLModel {
-            let url = try MLModel.compileModel(at: folder.appendingPathComponent(name + ".mlpackage"))
-            defer { try? FileManager.default.removeItem(at: url) }
-            return try MLModel(contentsOf: url, configuration: options)
+            let package = folder.appendingPathComponent(name + ".mlpackage", isDirectory: true)
+            return try MLModel(contentsOf: try CoreMLCommandPicker.compiledModel(package), configuration: options)
         }
         query = try load("ClickQuery")
         passage = try load("ClickElements")

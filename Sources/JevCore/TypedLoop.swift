@@ -291,9 +291,28 @@ public actor TypedLoop {
         // A route head decides on the entire transcript, before local composition or clause splitting.
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
         if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
-        let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
-        // An exact local rule that takes the whole request goes before it: "lock my screen" never reaches a hosted model.
-        let whole = first?.routeHead != nil && wholeLocal(goal)
+        var first: PickerResult?
+        var whole = false
+        if decider is EverydayDecider, let picker {
+            // An exact local rule that takes the whole request goes before the route head, and needs no picker to be ready:
+            // "lock my screen" never waits for a model and never reaches a hosted one.
+            let exact = wholeLocal(goal)
+            // Never turn a cold start into permission to hand a request to the hosted planner.
+            let deadline = Mono.now() + 1.5
+            while !exact, picker.isLoading, Mono.now() < deadline {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return .cancelled }
+                guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            }
+            if !exact, picker.isLoading {
+                if RequestTimeline.current?.source == .handsFree { return .cancelled }
+                let reason = "SpaceWalk is still starting. Try again in a moment."
+                notice("Failed: " + reason)
+                return .failed(reason)
+            }
+            // A picker that could not load leaves the path a Mac without one takes.
+            first = try? picker.pick(PickerPolicy.withoutFillers(goal))
+            whole = exact && (first == nil || first?.routeHead != nil)
+        }
         if !whole, let first, let head = first.routeHead {
             switch head {
             case .hard: return escalate("hard")
@@ -1025,7 +1044,7 @@ extension TypedLoop {
     /// Whether one exact local rule takes every word of the request. A second command after it ("… and email Sam the notes"),
     /// or a rule that only guesses at free text (typing, clicking, writing), leaves the request to the route head.
     private func wholeLocal(_ goal: String) -> Bool {
-        if router.keepsWhole(goal) { return true }
+        if router.keepsWhole(goal) || MailRoute.takesWhole(goal) { return true }
         let verbs = "open|launch|start|close|quit|switch|go|show|find|search|google|look|play|pause|resume|stop|skip|click|press|tap|select|choose|pick"
             + "|check|type|enter|write|draft|compose|send|text|tell|message|email|mail|slack|reply|forward|call|ask|remind|add|create|make|set|turn"
             + "|put|take|record|capture|lock|sleep|mute|unmute|dim|raise|lower|move|copy|paste|cut|save|delete|remove|rename|download|book|schedule"

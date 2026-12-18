@@ -37,6 +37,8 @@ public protocol CommandPicker: Sendable {
     var name: String { get }
     /// The labels and slot types the model was trained with.
     var schema: PickerSchema { get }
+    /// Installed, but still warming up. A cold start is not a routing miss.
+    var isLoading: Bool { get }
     func pick(_ text: String) throws -> PickerResult
     /// Loads and runs the model once, so the first request does not pay for it.
     func prewarm()
@@ -45,6 +47,7 @@ public protocol CommandPicker: Sendable {
 }
 
 public extension CommandPicker {
+    var isLoading: Bool { false }
     func prepareClicks(_ elements: [Element]) {}
     func click(_ request: String, elements: [Element]) -> String? { nil }
 }

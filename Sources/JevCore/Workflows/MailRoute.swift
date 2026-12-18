@@ -16,7 +16,7 @@ enum MailRoute {
         if PIMWorkflow.parse(raw)?.id == "mail.send" ||
             words.wholeMatch(of: /send (?:this|the current) (?:email|mail|draft) in gmail/) != nil { return .current }
         // A request without a body opens a draft. It never sends a pre-existing message.
-        if words.wholeMatch(of: /(?:send|write|type|compose|draft|create|make|open|start) (?:me )?(?:a |an )?(?:new )?(?:mail|email|gmail|draft|email draft|mail draft)(?: in gmail| in mail| in apple mail)?/) != nil {
+        if opensBlankDraft(words) {
             return .draft(.blankMail)
         }
         if let plan = ComposeRequest.match(raw), ["mail.compose", "gmail.compose"].contains(plan.id) {
@@ -26,6 +26,17 @@ enum MailRoute {
            let plan = ComposeRequest.match(SpokenCommand.shortcut(raw).replacingOccurrences(of: #"(?i)^type\b"#, with: "write", options: .regularExpression)),
            plan.id == "mail.compose" || plan.id == "gmail.compose" { return .draft(plan) }
         return nil
+    }
+
+    private static func opensBlankDraft(_ words: String) -> Bool {
+        words.wholeMatch(of: /(?:send|write|type|compose|draft|create|make|open|start) (?:me )?(?:a |an )?(?:new )?(?:mail|email|gmail|draft|email draft|mail draft)(?: in gmail| in mail| in apple mail)?/) != nil
+    }
+
+    /// Whether these rules take every word: opening the inbox, sending the open draft or opening a blank one. A draft with a
+    /// recipient or a topic is not one of them, because its rule can leave words out.
+    static func takesWhole(_ raw: String) -> Bool {
+        if opensBlankDraft(StepCandidates.tokens(SpokenCommand.shortcut(raw)).joined(separator: " ")) { return true }
+        return switch match(raw) { case .inbox, .current: true; default: false }
     }
 
     func workflow(gmail: Bool) -> PIMWorkflow {
