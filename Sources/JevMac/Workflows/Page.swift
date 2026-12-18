@@ -4,7 +4,11 @@ import JevCore
 extension BrowserEditTask {
     /// Only controls inside this page qualify. Stop on a duplicate or an incomplete traversal.
     func control(_ label: String, role: String?) throws -> AXUIElement {
-        guard let page = Browser.webArea(pid: pid) else { throw WorkflowFailure("page", "No web page was available.") }
+        guard let page = Browser.webArea(pid: pid) else {
+            // Which part was missing, for the run log: the window, or a page inside it.
+            let token = AX.focusedWindow(AX.app(pid)) == nil ? "page:no_window" : "page:no_web_area"
+            throw WorkflowFailure(token, "No web page was available.")
+        }
         let wanted = label.trimmingCharacters(in: .whitespacesAndNewlines)
         var queue = [page], i = 0, found: AXUIElement?
         let deadline = Mono.now() + 2

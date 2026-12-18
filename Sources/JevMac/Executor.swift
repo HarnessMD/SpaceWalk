@@ -510,13 +510,23 @@ public actor MacExecutor: Executing {
             return outcome(candidate, start, .failed, "Could not open search", .failed, .url, "", "")
         }
         let expected = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let before = Browser.isBrowser(front.bundleId) ? Browser.webArea(pid: front.pid).flatMap { Browser.address(of: $0) } : nil
+        func site(_ host: String?) -> String {
+            var h = (host ?? "").lowercased()
+            for prefix in ["www.", "m."] where h.hasPrefix(prefix) { h.removeFirst(prefix.count) }
+            // Google answers on the local domain (google.co.in) as well.
+            return h.hasPrefix("google.") ? "google" : h
+        }
         let loaded = await waitFor(timeoutMs: 4000) { () -> pid_t? in
             let app = Apps.frontmost()
             guard Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid),
-                  AX.bool(web, "AXLoaded") != false, let address = Browser.address(of: web),
+                  let address = Browser.address(of: web),
                   let page = URLComponents(string: address.replacingOccurrences(of: "+", with: "%20")),
-                  page.host == url.host, page.path == url.path, let items = page.queryItems,
+                  site(page.host) == site(url.host), page.path == url.path, let items = page.queryItems,
                   expected.allSatisfy(items.contains) else { return nil }
+            // The committed page is the requested one: done once it has loaded, or as soon as it is a new page.
+            // A page that keeps loading (YouTube) is visibly the new results; only the same address must finish.
+            guard AX.bool(web, "AXLoaded") != false || address != before else { return nil }
             return app.pid
         }
         guard loaded != nil else {

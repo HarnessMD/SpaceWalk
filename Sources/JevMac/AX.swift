@@ -422,7 +422,9 @@ public enum Browser {
     /// of nodes before the page, and a search that gives up early reads an empty page.
     public static func webArea(pid: pid_t) -> AXUIElement? {
         guard let win = AX.focusedWindow(AX.app(pid)) else { return nil }
+        // Pages with deep shells (YouTube, mail and chat apps) can put the web area below twelve levels.
         return AX.find(in: win, maxNodes: 2000, maxDepth: 12, where: { _, role in role == "AXWebArea" })
+            ?? AX.find(in: win, maxNodes: 4000, maxDepth: 28, where: { _, role in role == "AXWebArea" })
     }
 
     /// The page's visible texts (static texts and field values), for evidence checks in the suite.
