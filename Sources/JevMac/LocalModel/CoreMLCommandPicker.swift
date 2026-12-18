@@ -82,7 +82,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         let start = Mono.now()
         let options = MLModelConfiguration()
         options.computeUnits = computeUnits
-        let model = try MLModel(contentsOf: Self.compiledModel(config), configuration: options)
+        let model = try MLModel(contentsOf: Self.compiledModel(config.package), configuration: options)
         try self.init(config: config, model: model, tokenizer: PickerTokenizer(contentsOf: config.tokenizer),
                       start: start, clickOptions: options)
     }
@@ -93,7 +93,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         async let tokenizer = PickerTokenizer(contentsOf: config.tokenizer)
         let options = MLModelConfiguration()
         options.computeUnits = .cpuOnly
-        let model = try MLModel(contentsOf: compiledModel(config), configuration: options)
+        let model = try MLModel(contentsOf: compiledModel(config.package), configuration: options)
         return try await CoreMLCommandPicker(config: config, model: model, tokenizer: tokenizer,
                                              start: start, clickOptions: nil)
     }
@@ -133,17 +133,17 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
     }
 
     /// The compiled model, kept in the user's caches after the first compile so later launches skip it.
-    static func compiledModel(_ config: PickerConfig) throws -> URL {
+    static func compiledModel(_ package: URL) throws -> URL {
         let files = FileManager.default
-        let manifest = config.package.appendingPathComponent("Manifest.json")
+        let manifest = package.appendingPathComponent("Manifest.json")
         let stamp = (try? files.attributesOfItem(atPath: manifest.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         // FNV-1a of the path: stable across launches, unlike `hashValue`.
-        let place = config.package.path.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let place = package.path.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
         let key = String(UInt64(stamp * 1000), radix: 36) + "-" + String(place % 1_000_000_007, radix: 36)
         let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory
-        let cached = caches.appendingPathComponent("SpaceWalk/Picker-\(key).mlmodelc", isDirectory: true)
+        let cached = caches.appendingPathComponent("SpaceWalk/\(package.deletingPathExtension().lastPathComponent)-\(key).mlmodelc", isDirectory: true)
         if files.fileExists(atPath: cached.path) { return cached }
-        let temporary = try MLModel.compileModel(at: config.package)
+        let temporary = try MLModel.compileModel(at: package)
         do {
             try files.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.moveItem(at: temporary, to: cached)
