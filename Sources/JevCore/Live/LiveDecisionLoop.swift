@@ -148,6 +148,9 @@ public actor LiveDecisionLoop {
         case .words(final: false):
             if let words = store.snapshot().words, !words.isFinal { await partial(words.text) }
         case .words(final: true): break
+        case .screen(.tree):
+            checkEarlyShown()
+            if let seen = ModelScreen.visible(store.snapshot()) { picker?.prepareClicks(seen.elements) }
         case .screen, .step: checkEarlyShown()
         }
     }

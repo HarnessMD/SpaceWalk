@@ -56,5 +56,14 @@ public final class WarmingPicker: CommandPicker, Sendable {
         }
     }
 
+    public func prepareClicks(_ elements: [Element]) {
+        if case .success(let picker) = loaded.withLock({ $0 }) { picker.prepareClicks(elements) }
+    }
+
+    public func click(_ request: String, elements: [Element]) -> String? {
+        guard case .success(let picker) = loaded.withLock({ $0 }) else { return nil }
+        return picker.click(request, elements: elements)
+    }
+
     public func prewarm() {}
 }

@@ -288,6 +288,36 @@ public actor TypedLoop {
             notice("Failed: " + reason)
             return .failed(reason)
         }
+        // A route head decides on the entire transcript, before local composition or clause splitting.
+        if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
+        if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
+        let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
+        if let first, let head = first.routeHead {
+            switch head {
+            case .hard: return escalate("hard")
+            case .none:
+                // NONE is terminal even when the local click cannot be verified.
+                // Hands-free hears talk that isn't for SpaceWalk: there, only words that ask for a click may click.
+                let asked = goal.range(of: #"(?i)\b(?:click|press|tap|hit|select|choose|check|uncheck|tick|untick)\b"#, options: .regularExpression) != nil
+                guard RequestTimeline.current?.source != .handsFree || asked,
+                      let picker, let seen = ModelScreen.visible(RequestTimeline.current?.context?.snapshot()),
+                      let id = picker.click(goal, elements: seen.elements),
+                      let element = seen.element(id: id), !element.secure, element.hasTwin != true,
+                      !element.text.isEmpty, StepCandidates.authorized(element.text, by: goal),
+                      ModelScreen.visible(RequestTimeline.current?.context?.snapshot())?.snapshotId == seen.snapshotId
+                else { return noMatch() }
+                let click = Candidate(id: "screen_click", snapshotId: seen.snapshotId, action: .clickElement(elementId: id),
+                                      targetElementId: id, payload: nil, expectedPostcondition: "verified screen change", label: element.text)
+                let end = await localStep(click, on: seen, tier: "click_picker", steps: ["Click"], mine, dry, mark)
+                // A failed check after the click sets `miss`, which would hand this request to the hosted planner.
+                miss = nil
+                return end == .unchanged ? noMatch() : end
+            case .plan:
+                guard let localPlanner else { return escalate("planner_missing") }
+                return await planPicked(goal, ids: first.shortlist, planner: localPlanner, mine, dry, mark) ?? escalate("plan_empty")
+            case .easy: break
+            }
+        }
         // Exact mail, previous-app and lock requests are local: decide them before the picker can call them unsure.
         if decider is EverydayDecider, let route = MailRoute.match(goal) {
             return await mail(route, goal, mine, dry, mark)
@@ -296,22 +326,8 @@ public actor TypedLoop {
             var progress = Progress()
             return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
         }
-        // A route head decides on the entire transcript, before local composition or clause splitting.
-        if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
-        if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
-        let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
         if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold, first.noneProbability > first.confidence, !Self.exactLocal(goal) {
             return noMatch()
-        }
-        if let first, let head = first.routeHead {
-            switch head {
-            case .hard: return escalate("hard")
-            case .none: return noMatch()
-            case .plan:
-                guard let localPlanner else { return escalate("planner_missing") }
-                return await planPicked(goal, ids: first.shortlist, planner: localPlanner, mine, dry, mark) ?? escalate("plan_empty")
-            case .easy: break
-            }
         }
         if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold,
            let picker, first.confidence < picker.schema.threshold, let decision = unsure(goal, first) { return decision }
@@ -1309,7 +1325,9 @@ extension TypedLoop {
         }
         // Live mode: the planner starts from the store's fresh context while the look runs, instead of after it.
         let live = front == nil ? RequestTimeline.current?.context?.snapshot().screenContext() : nil
-        let early = live.map(plan)
+        // Pass 3 can plan from the shortlist alone while the executor gets its mandatory fresh look.
+        let early = live.map(plan) ?? (picker?.schema.takesScreen == true
+            ? plan(ScreenContext(bundleId: front?.bundleId ?? "", appName: front?.name ?? "")) : nil)
         await perception.prepareFirstLook(app: front)
         let seen = await perception.observe(app: front)
         guard await isCurrent(mine, mark), !seen.unavailable, !seen.localOnly else {
@@ -1319,7 +1337,7 @@ extension TypedLoop {
         lastSeen = seen
         // The look found another app in front than the store had: plan again from the look.
         let (route, feed): (Route, PlanFeed)
-        if let early, live?.bundleId == seen.app.bundleId { (route, feed) = early }
+        if let early, live == nil || live?.bundleId == seen.app.bundleId { (route, feed) = early }
         else {
             await early?.1.finish(invalid: false)
             (route, feed) = plan(ScreenContext(seen))
