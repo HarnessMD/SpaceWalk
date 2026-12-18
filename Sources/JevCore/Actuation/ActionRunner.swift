@@ -408,7 +408,7 @@ public actor ActionRunner {
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation, under: under))
         note(.gate(action: label, verdict: verdict))
         let fresh = observation
-        if case .deny(let why) = verdict { return .refused(why) }
+        if case .deny(let why) = verdict { RequestTimeline.current?.note(why: "gate_denied"); return .refused(why) }
         if case .type(let text, _) = step.action, step.span == nil, step.origin != nil || text.contains(where: { $0.isNewline }) { return .refused(Self.notYourWords) }
 
         guard epoch == started, state == .running else { return .cancelled(cutBefore) }
@@ -433,7 +433,7 @@ public actor ActionRunner {
                 // Nothing to point at (opening an app, a menu command): the panel and the notch still name the step.
                 cursor(AgentCursorState(.acting, label: plain))
             }
-            guard SpeechTiming.current?.claim() != false else { return .cancelled("You kept speaking.") }
+            guard SpeechTiming.current?.claim() != false else { return .cancelled(Self.keptSpeaking) }
             ownActivationUntil = .infinity
             HostedStep.current?.started(at: Mono.now())
             let out = await inner.execute(c, observation: fresh)
@@ -673,6 +673,17 @@ public actor ActionRunner {
 
     /// Panel sentences for failures inside SpaceWalk (Pam). The details go to the notes only.
     public static let notFound = "I couldn't find that on screen, so nothing was done."
+    static let keptSpeaking = "You kept speaking."
+    /// A refusal's name for the log. The sentences that quote the screen all count as `other`.
+    static func refusalToken(_ sentence: String) -> String {
+        switch sentence {
+        case notFound: "not_found"
+        case internalFault: "internal"
+        case notYourWords: "not_user_words"
+        case needsDrive: "needs_pointer"
+        default: "other"
+        }
+    }
     public static let internalFault = "Something went wrong inside SpaceWalk, so nothing was done."
     public static let couldNotFinish = "I couldn't finish that step, so I stopped."
 
@@ -902,7 +913,7 @@ public actor ActionRunner {
             }
             for event in group {
                 if posted == 0, SpeechTiming.current?.claim() == false {
-                    return .outcome(.cancelled("You kept speaking."))
+                    return .outcome(.cancelled(Self.keptSpeaking))
                 }
                 let sentAt = Mono.now()
                 do {
@@ -1061,24 +1072,37 @@ public struct GatedExecutor: Executing {
         }
         let decided = candidate.targetElementId.flatMap { observation.element(id: $0) }
         // Without the element there is nothing to find again but an id, and ids change with every look.
-        guard candidate.targetElementId == nil || decided != nil else { return out(.failed, ActionRunner.screenChanged(nil)) }
+        // Which refusal ended the request, for `request_end`. A more exact one noted on the way here is kept.
+        let timeline = RequestTimeline.current
+        guard candidate.targetElementId == nil || decided != nil else { timeline?.note(why: "target_gone"); return out(.failed, ActionRunner.screenChanged(nil)) }
         let steps = Self.steps(for: candidate, span: span(candidate), decided: decided, on: observation, riskHigh: riskHigh, unsure: unsure, app: observation.app)
         guard await runner.enqueue(steps, since: mark) else {
+            timeline?.note(why: "runner_not_ready")
             return out(.failed, await runner.refusal)
         }
         let results = await runner.run()
         // The first step that did not finish decides; a candidate stops at its first No.
         guard let last = results.first(where: { $0.1 != .done })?.1 ?? (results.count == steps.count ? results.last?.1 : nil) else {
-            return out(.failed, await runner.state == .stopped ? ActionRunner.stoppedBefore : ActionRunner.tookOverBefore)
+            let stopped = await runner.state == .stopped
+            timeline?.note(why: stopped ? "stopped_before_step" : "took_over_before_step")
+            return out(.failed, stopped ? ActionRunner.stoppedBefore : ActionRunner.tookOverBefore)
         }
         switch last {
         case .done: return out(.acknowledged, "Done.")
-        case .delegated(let o): return o
+        case .delegated(let o):
+            if o.verification.outcome == .failed { timeline?.note(why: "verification_failed:\(o.verification.evidence.rawValue)") }
+            return o
         // A refusal is one sentence for the panel (Pam): no "refused:" in front of it.
-        case .refused(let why): return out(.failed, why)
+        case .refused(let why):
+            timeline?.note(why: "step_refused:" + ActionRunner.refusalToken(why))
+            return out(.failed, why)
         // Every reason is a full sentence; the panel shows it as it is.
-        case .cancelled(let why): return out(.failed, why)
-        case .failed(let why): return out(.failed, why)
+        case .cancelled(let why):
+            timeline?.note(why: why == ActionRunner.keptSpeaking ? "kept_speaking" : "step_cancelled")
+            return out(.failed, why)
+        case .failed(let why):
+            timeline?.note(why: "step_failed")
+            return out(.failed, why)
         }
     }
 }

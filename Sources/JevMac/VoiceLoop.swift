@@ -103,6 +103,8 @@ public final class VoiceLoop: @unchecked Sendable {
     /// The last hold did not open because the microphone would not start.
     public var microphoneFailed: Bool { state.withLockUnchecked { $0.microphoneFailed } }
     public var isHoldToTalk: Bool { state.withLockUnchecked { $0.holdToTalk } }
+    /// Something was said in the hold that is open: words have arrived, or sound louder than the room.
+    public var heardSpeech: Bool { state.withLockUnchecked { !$0.paused && (!$0.assembler.text.isEmpty || $0.lastSound != nil) } }
 
     public func start() async throws {
         try await provider.start()
@@ -203,8 +205,8 @@ public final class VoiceLoop: @unchecked Sendable {
     }
 
     /// The budget includes commitSegment, which can suspend past the key-up deadline.
-    public func holdEnded(drainMs: Int = 600) async {
-        let up = Mono.now()
+    /// - Parameter up: when the key came up. Every stage of the request is timed from it.
+    public func holdEnded(drainMs: Int = 600, at up: TimeInterval = Mono.now()) async {
         guard let id = state.withLockUnchecked({ s -> Int? in
             guard s.holdToTalk, !s.paused else { return nil }
             s.keyUpSince = up
@@ -244,7 +246,11 @@ public final class VoiceLoop: @unchecked Sendable {
         try? audio.sync()
         publish()
         if let final {
-            await SpeechTiming.$current.withValue(SpeechTiming(start: up)) { await forward(final) }
+            let timeline = RequestTimeline(origin: up, source: .hold)
+            timeline.mark(.speechFinal)
+            await RequestTimeline.$current.withValue(timeline) {
+                await SpeechTiming.$current.withValue(SpeechTiming(start: up)) { await forward(final) }
+            }
         }
     }
 
@@ -397,7 +403,12 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
         guard allowed, let request, !timing.cancelled else { return }
-        SpeechTiming.$current.withValue(timing) { onRequest?(request) }
+        // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
+        let timeline = RequestTimeline(origin: sound ?? now, source: .handsFree)
+        timeline.mark(.speechFinal)
+        RequestTimeline.$current.withValue(timeline) {
+            SpeechTiming.$current.withValue(timing) { onRequest?(request) }
+        }
     }
 
     private static func clearPhrase(_ s: inout State) {

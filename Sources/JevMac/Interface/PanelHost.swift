@@ -26,6 +26,8 @@ public final class PanelHost: PanelCommands {
     private(set) var completedSteps: [CompletedStep] = []
     public private(set) var hasUnverifiedStep = false
     public private(set) var request: String?
+    /// What the request is starting now, while no step is on ("Looking…", "Deciding…", the next step's words). Nil between requests.
+    public private(set) var stage: String?
     /// The runner's own state, as of the last sync.
     public private(set) var runState: ActionRunner.State = .ready
     /// The takeover notice while the user has taken over ("You took over.", or the app-switch
@@ -139,9 +141,10 @@ public final class PanelHost: PanelCommands {
     }
 
     /// Said at once, before anything that can wait: the user sees that the request was taken.
-    private func begin() { open += 1; activity = .thinking }
+    private func begin() { open += 1; stage = nil; activity = .thinking }
     private func end() {
         open -= 1
+        if open == 0 { stage = nil }
         if open == 0, activity == .thinking { activity = .ready }
     }
 
@@ -240,6 +243,8 @@ public final class PanelHost: PanelCommands {
                     reason = outcome.result.detail
                     changed = true
                 }
+            case .stage(let name):
+                if open > 0 { stage = name }
             case .notice(let sentence):
                 // The loop's sentence when a request ends without being done (TypedSession).
                 // Shown like the last failure; a takeover or stop has already said why.

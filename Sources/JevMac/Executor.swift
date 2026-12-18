@@ -418,6 +418,7 @@ public actor MacExecutor: Executing {
         let front = Apps.frontmost()
         let browser = Browser.isBrowser(front.bundleId) ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: front.bundleId) : nil
         guard await Apps.open(url: url, inAppAt: browser) else {
+            RequestTimeline.current?.note(why: "url_open_failed")
             return outcome(candidate, start, .failed, "Could not open search", .failed, .url, "", "")
         }
         let expected = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -431,6 +432,7 @@ public actor MacExecutor: Executing {
             return app.pid
         }
         guard loaded != nil else {
+            RequestTimeline.current?.note(why: "url_check_timeout:4000")
             return outcome(candidate, start, .failed, "Search results did not load", .failed, .url, "", "")
         }
         return outcome(candidate, start, .acknowledged, "Search results loaded", .verified, .url, url.host ?? "", "")

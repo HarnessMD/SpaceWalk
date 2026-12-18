@@ -347,6 +347,7 @@ enum Run {
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
         stopper.handsFree = handsFree
         stopper.onInactive = { ui.turnOffLive() }
+        stopper.onHeard = { ui.heard(keyUp: $0) }
         stopperRef.value = stopper
         let regConflict = stopper.install(shortcut: startupHost.shortcut)
         handsFree?.checkAway()
@@ -461,6 +462,8 @@ final class Stopper: @unchecked Sendable {
     let startupHost: LocalModelStartupHost?
     /// The person left the Mac (see `watchForInactive`): live actions must not outlast them.
     @MainActor var onInactive: (() -> Void)?
+    /// The talk key came up after something was said, with when: the notch answers before the words are final.
+    @MainActor var onHeard: ((TimeInterval) -> Void)?
     /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
     @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
@@ -700,9 +703,12 @@ final class Stopper: @unchecked Sendable {
             return true
         }
         guard ended else { return }
+        let up = Mono.now()
+        // Before anything that waits: the recognizer takes up to 600 ms more to finish the words.
+        if loop.heardSpeech { Task { @MainActor in self.onHeard?(up) } }
         log.log("hotkey", ["source": .string(source), "hold": .string("up")])
         // No chime here: people let go on the last syllable, and a chime would mute it.
-        await loop.holdEnded()
+        await loop.holdEnded(at: up)
     }
 
     /// A release both paths missed (a key-up swallowed by another app's event tap) would leave
@@ -876,6 +882,7 @@ final class RunUI: NSObject {
     private var undoLabel: String?
     private var helpClear: Task<Void, Never>?
     private var noticeClear: Task<Void, Never>?
+    private var heardClear: Task<Void, Never>?
     private var statusKey = ""
     private var closed = false
     private var suspended = false
@@ -932,15 +939,31 @@ final class RunUI: NSObject {
         followTask(host, notch)
     }
 
-    /// Re-armed after every change. Only `activity` is read inside the tracking, as in `CardWindow.watch`.
+    /// The talk key came up at `up` (on the `Mono` clock) with something said. The notch shows it at once, and
+    /// the request's first stage takes over. Nothing may follow (only noise was heard), so it lapses by itself.
+    func heard(keyUp up: TimeInterval) {
+        guard !closed, !suspended, let notch = renderer as? NotchWindow else { return }
+        notch.heard = true
+        let ms = (Mono.now() - up) * 1000
+        RequestTimeline.heard(keyUp: up, ms: ms)
+        trace?("heard", ["ms": .number(ms.rounded())])
+        heardClear?.cancel()
+        heardClear = Task { [weak notch] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            notch?.heard = false
+        }
+    }
+
+    /// Re-armed after every change. Only `activity` and `stage` are read inside the tracking, as in `CardWindow.watch`.
     private func followTask(_ host: PanelHost, _ notch: NotchWindow) {
         guard !closed else { return }
-        let activity = withObservationTracking { host.activity } onChange: { [weak self, weak host, weak notch] in
+        let (activity, stage) = withObservationTracking { (host.activity, host.stage) } onChange: { [weak self, weak host, weak notch] in
             Task { @MainActor in if let self, let host, let notch { self.followTask(host, notch) } }
         }
         let was = notch.task
         notch.task = switch activity {
-        case .thinking: "Thinking…"
+        case .thinking: stage ?? "Thinking…"
         case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
         default: nil
         }
@@ -1022,7 +1045,7 @@ final class RunUI: NSObject {
         case .offline(let why): model.offline = why
         case .help(let phrases): show(help: phrases)
         case .notice(let m): show(notice: m)
-        case .agentCursor: break
+        case .agentCursor, .stage: break   // a stage is on the notch already (`followTask`)
         case .pointerBorrow(let b): if let b { show(notice: "Using your pointer in \(b.app): \(b.why)") }
         }
         render()

@@ -126,6 +126,9 @@ public enum SessionEvent: Sendable, Equatable {
     /// A short line for the user that is not a decision: a lapsed confirmation, an undo that
     /// cannot run.
     case notice(String)
+    /// The name of what a request starts now ("Looking…", "Deciding…", then the step's own words), for the notch.
+    /// Sent as it starts, never when it ends. Never logged or spoken.
+    case stage(String)
     /// Where the agent cursor is going and in what phase (acting, clicked, paused, ...). The
     /// overlay draws it; it is never the user's pointer.
     case agentCursor(AgentCursorState)

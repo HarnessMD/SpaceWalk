@@ -166,7 +166,7 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
         // Other notices answer the status menu, where the user is already looking.
         case .notice(let s): return CommandSession.isDroppedNotice(s) ? s : nil
         // The cursor and the borrowing banner are visual: speech would mute the mic.
-        case .transcript, .deciding, .error, .armed, .help, .agentCursor, .pointerBorrow: return nil
+        case .transcript, .deciding, .error, .armed, .help, .agentCursor, .pointerBorrow, .stage: return nil
         }
     }
 }
