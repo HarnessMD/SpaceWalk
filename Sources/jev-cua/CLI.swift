@@ -83,6 +83,10 @@ enum Usage {
       lab [--fixtures F] [--heldout H] [--cache C] [--no-live] [--installed-apps] [--targets <file|dir>]
                                       Phase 1 decision lab: every word prefix of every fixture through
                                       the questions and the policy; answers cached in C
+      local-model [--runs N] [--cases F] [--model D] [--adapter D|none] [--python P] [--helper F] [--gap-ms N] [--keydown] [--timeline] [--json]
+                                      time the on-device planner model: cold load, first token and whole answer over N
+                                      requests (default 50), a cancel, and memory. Nothing is sent anywhere and nothing acts.
+                                      --gap-ms waits between requests, as real use does; --keydown prewarms after each wait
       help
 
     Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are a dry run, and goals and sessions refuse to start.
