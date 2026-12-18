@@ -171,6 +171,7 @@ public actor ActionRunner {
     public private(set) var notes: [Note] = []
     private var killSwitch: KillSwitch
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
+    private var writing: Task<ExecutionOutcome, Never>?
     private var epoch = 0
     /// What bumped `epoch` last, for the sentence when a step decided before it is refused.
     private var lastCut: Cut?
@@ -436,7 +437,16 @@ public actor ActionRunner {
             guard SpeechTiming.current?.claim() != false else { return .cancelled(Self.keptSpeaking) }
             ownActivationUntil = .infinity
             HostedStep.current?.started(at: Mono.now())
-            let out = await inner.execute(c, observation: fresh)
+            let out: ExecutionOutcome
+            if case .pim(.compose) = c.action {
+                let task = Task { await inner.execute(c, observation: fresh) }
+                writing = task
+                out = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+                writing = nil
+                guard epoch == started else { ownActivationUntil = now(); return .cancelled(cutDuring) }
+            } else {
+                out = await inner.execute(c, observation: fresh)
+            }
             ownActivationUntil = now() + Self.ownActivationGrace
             // SpaceWalk itself opened an app: the pin may follow it, and only to that app.
             repinTo = Self.openedApp(by: c.action)
@@ -660,6 +670,7 @@ public actor ActionRunner {
         case .openFolder: return { $0.bundleId == "com.apple.finder" }
         case .openApp(let id, _): let id = id.lowercased(); return { $0.bundleId.lowercased() == id }
         case .openSite, .webSearch: return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
+        case .pim(.compose): return nil
         case .pim(.join): return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
         case .pim(let flow): return { $0.bundleId == flow.bundleID }
         case .newNote: return { $0.bundleId.lowercased() == "com.apple.notes" }
@@ -1023,6 +1034,7 @@ public actor ActionRunner {
 
     @discardableResult
     private func cancelAll() -> Int {
+        writing?.cancel()
         epoch += 1
         let n = queue.count
         queue.removeAll()

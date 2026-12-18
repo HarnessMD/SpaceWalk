@@ -339,7 +339,8 @@ enum Run {
             TypedPanelUI(
                 perception: panelPerception,
                 decider: swappableDecider,
-                inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception),
+                inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception,
+                                   writer: ComposeWriter(store: credentials, costs: swappableDecider.costTracker)),
                 lock: acting,
                 ui: ui,
                 startup: startupHost,

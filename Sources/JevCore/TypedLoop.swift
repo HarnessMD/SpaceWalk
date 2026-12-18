@@ -188,7 +188,29 @@ public actor TypedLoop {
         var sortedVideos = false
     }
 
+    // Use the same gated, cancellable runner as every other local workflow.
+    private func compose(_ plan: ComposeRequest, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
+        let seen = await perception.observe(app: await app())
+        let candidate = PIMWorkflow.compose(plan).candidate(on: seen)
+        if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        RequestTimeline.current?.decided(tier: plan.instruction == nil ? "local_compose" : "compose")
+        let out = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
+                                 observation: seen, mark: mark))
+        RequestTimeline.current?.stepRan()
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        guard out.result.status == .acknowledged else { return .failed(out.result.detail) }
+        if dry {
+            shown.append(contentsOf: plan.steps.map { (candidate.action, $0) })
+            return .shown(plan.steps)
+        }
+        return out.verification.outcome == .verified ? .done : .unchanged
+    }
+
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        if decider is EverydayDecider, let request = ComposeRequest.match(goal) {
+            return await compose(request, mine, dry, mark)
+        }
         // Dictated words stay whole: "type milk and eggs" is one request.
         let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal, preservingPIM: decider is EverydayDecider)
         let multiple = clauses.count > 1
@@ -878,6 +900,10 @@ extension TypedLoop {
         }
         guard case .workflow(let step) = decision else { note(decision); return nil }
         timeline?.mark(.decisionEnd)
+        if WritingCatalog.targets[step.id] != nil, let request = ComposeRequest.match(goal, hint: step.id) {
+            note(decision)
+            return await compose(request, mine, dry, mark)
+        }
         var progress = Progress()
         if WorkflowRegistries.localRoutes.contains(step.id) {
             note(decision)
@@ -1013,7 +1039,12 @@ extension TypedLoop {
         var progress = Progress()
         let timeline = RequestTimeline.current
         let end: End
-        if let seen = lastSeen, step.id != PlanStep.freeId, workflows.candidate(id: step.id, slots: step.slots, refs: refs, on: seen) != nil {
+        if WritingCatalog.targets[step.id] != nil {
+            let instruction = step.slots["instruction"] ?? goal
+            guard attempt == 1, goal.contains(instruction),
+                  let request = ComposeRequest.match(instruction, hint: step.id), request.id == step.id else { return .stop }
+            end = await compose(request, mine, dry, mark)
+        } else if let seen = lastSeen, step.id != PlanStep.freeId, workflows.candidate(id: step.id, slots: step.slots, refs: refs, on: seen) != nil {
             end = await go(goal, mine, dry, Mono.now(), mark, &progress, mode: .workflow(step, refs))
         } else {
             let local = WorkflowRegistries.localRoutes.contains(step.id)

@@ -180,6 +180,8 @@ public struct DecisionSettings: View {
                 .padding(8).background((active == .eos ? Color.green : .orange).opacity(0.2),
                                        in: RoundedRectangle(cornerRadius: 8))
             Text("Switches on the next step, no restart.").foregroundStyle(.secondary)
+            Text("Writing uses a saved Google or OpenAI key, even with local decisions. Only writing instructions and text you ask to transform go to that service.")
+                .font(.callout).foregroundStyle(.secondary)
             if let fallback, active != .eos {
                 Label(fallback, systemImage: "exclamationmark.triangle")
             }

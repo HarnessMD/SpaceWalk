@@ -6,7 +6,7 @@ extension PIMTask {
     func mail() async throws {
         switch workflow {
         case .draft(let person, let subject, let text):
-            let address = try recipient(person)
+            let address = try Self.recipient(person)
             try await script("""
             set draftItem to make new outgoing message with properties {subject:arg1, content:arg2, visible:true}
             tell draftItem to make new to recipient at end of to recipients with properties {address:arg0}
@@ -56,7 +56,7 @@ extension PIMTask {
         }
     }
 
-    private func recipient(_ person: String) throws -> String {
+    static func recipient(_ person: String) throws -> String {
         func valid(_ address: String) -> Bool {
             address.range(of: #"^[a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"#, options: .regularExpression) != nil
         }
