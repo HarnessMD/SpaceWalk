@@ -10,13 +10,7 @@ extension PIMTask {
         guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
             throw PIMFailure("automation_access", "Automation access isn’t available for this app.")
         }
-        let bindings = values.enumerated().map { i, text in
-            let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\r", with: "\\r")
-                .replacingOccurrences(of: "\n", with: "\\n")
-            return "set arg\(i) to \"\(escaped)\""
-        }.joined(separator: "\n")
+        let bindings = values.enumerated().map { i, text in "set arg\(i) to \(OSAScript.literal(text))" }.joined(separator: "\n")
         let applications = ["com.apple.Notes": "Notes", "com.apple.reminders": "Reminders",
                             "com.apple.mail": "Mail", "com.apple.iCal": "Calendar"]
         guard let name = applications[bundle] else { throw PIMFailure("wrong_app") }
@@ -29,27 +23,18 @@ extension PIMTask {
             end tell
         end timeout
         """
-        let data = Data(source.utf8)
-        guard data.count <= 16_384 else { throw PIMFailure("too_long", "The request was too long.") }
-        let process = Process(), input = Pipe(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-"]
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
         _ = try front()
-        let deadline = Mono.now() + 2
-        try process.run()
-        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-        try input.fileHandleForWriting.write(contentsOf: data)
-        try input.fileHandleForWriting.close()
-        while process.isRunning {
-            try check()
-            guard Mono.now() < deadline else { throw PIMFailure("timeout", "The app didn’t respond in time.") }
-            try await Task.sleep(for: .milliseconds(15))
+        let reply: String
+        do {
+            reply = try await OSAScript.run(source, check: check)
+        } catch OSAScript.Failure.tooLong {
+            throw PIMFailure("too_long", "The request was too long.")
+        } catch OSAScript.Failure.timeout {
+            throw PIMFailure("timeout", "The app didn’t respond in time.")
+        } catch OSAScript.Failure.failed {
+            throw PIMFailure("script_unverified", "The app didn’t confirm the requested change.")
         }
-        let reply = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        guard process.terminationStatus == 0, reply == "true\n" else {
+        guard reply == "true\n" else {
             throw PIMFailure("script_unverified", "The app didn’t confirm the requested change.")
         }
     }

@@ -10,13 +10,17 @@ private struct Tabs: Sendable {
     let scripted: Bool
     var count: Int { titles.count }
 
-    @MainActor static func script(_ app: AppIdentity, _ body: String) -> NSAppleEventDescriptor? {
+    /// Off the main thread, with a 2 s limit: a stuck browser cannot freeze the notch. Nil when it did not answer.
+    static func script(_ app: AppIdentity, _ body: String) async -> String? {
         guard ["com.apple.Safari", "com.google.Chrome"].contains(app.bundleId),
               Apps.frontmost().pid == app.pid, !Task.isCancelled else { return nil }
         let target = NSAppleEventDescriptor(bundleIdentifier: app.bundleId)
         guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else { return nil }
-        let modeCheck = app.bundleId == "com.google.Chrome" ? "if mode is not \"normal\" then return" : ""
+        let modeCheck = app.bundleId == "com.google.Chrome" ? "if mode is not \"normal\" then return \"\"" : ""
         let source = """
+        set sep to character id 31
+        set rs to character id 30
+        set AppleScript's text item delimiters to sep
         with timeout of 2 seconds
             tell application id "\(app.bundleId)"
                 tell front window
@@ -26,38 +30,38 @@ private struct Tabs: Sendable {
             end tell
         end timeout
         """
-        var error: NSDictionary?
-        let value = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        return error == nil ? value : nil
+        guard var out = try? await OSAScript.run(source) else { return nil }
+        if out.hasSuffix("\n") { out.removeLast() }
+        return out
     }
 
     // Only use keyboard fallback when no event was attempted. A timeout could mean it already ran.
-    @MainActor static func navigate(_ app: AppIdentity, to url: URL) throws -> Bool {
+    static func navigate(_ app: AppIdentity, to url: URL) async throws -> Bool {
         let target = NSAppleEventDescriptor(bundleIdentifier: app.bundleId)
         guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else { return false }
-        let encoded = url.absoluteString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let tab = app.bundleId == "com.apple.Safari" ? "current tab" : "active tab"
-        guard script(app, "set URL of \(tab) to \"\(encoded)\"\nreturn true")?.booleanValue == true else {
+        guard await script(app, "set URL of \(tab) to \(OSAScript.literal(url.absoluteString))\nreturn true") == "true" else {
             throw WorkflowFailure("navigation", "Couldn’t verify the navigation request.")
         }
         return true
     }
 
-    @MainActor static func read(_ app: AppIdentity) -> Tabs? {
+    static func read(_ app: AppIdentity) async -> Tabs? {
         let safari = app.bundleId == "com.apple.Safari"
-        let body = safari ? "return {index of current tab, name of every tab, URL of every tab}"
-                          : "return {active tab index, title of every tab, URL of every tab}"
-        guard let values = script(app, body), let current = values.atIndex(1)?.int32Value,
-              let names = values.atIndex(2), let urls = values.atIndex(3),
-              current > 0, current <= names.numberOfItems else { return nil }
-        let indices = 1...names.numberOfItems
-        return Tabs(selected: Int(current), titles: indices.map { names.atIndex($0)?.stringValue ?? "" },
-                    hosts: indices.map { URL(string: urls.atIndex($0)?.stringValue ?? "")?.host ?? "" }, scripted: true)
+        let body = safari ? "return ((index of current tab) as text) & rs & ((name of every tab) as text) & rs & ((URL of every tab) as text)"
+                          : "return ((active tab index) as text) & rs & ((title of every tab) as text) & rs & ((URL of every tab) as text)"
+        guard let out = await script(app, body) else { return nil }
+        let parts = out.split(separator: "\u{1E}", omittingEmptySubsequences: false)
+        guard parts.count == 3, let current = Int(parts[0]) else { return nil }
+        let names = parts[1].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
+        let urls = parts[2].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
+        guard current > 0, current <= names.count, urls.count == names.count else { return nil }
+        return Tabs(selected: current, titles: names, hosts: urls.map { URL(string: $0)?.host ?? "" }, scripted: true)
     }
 
-    @MainActor static func select(_ app: AppIdentity, _ n: Int) -> Bool {
+    static func select(_ app: AppIdentity, _ n: Int) async -> Bool {
         let set = app.bundleId == "com.apple.Safari" ? "set current tab to tab \(n)" : "set active tab index to \(n)"
-        return script(app, set + "\nreturn true")?.booleanValue == true
+        return await script(app, set + "\nreturn true") == "true"
     }
 
     func index(for flow: BrowserEditWorkflow) throws -> Int {
