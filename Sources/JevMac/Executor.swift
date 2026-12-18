@@ -73,7 +73,13 @@ public actor MacExecutor: Executing {
         }
         switch candidate.action {
         case .spotifySearch(let query):
-            let id = "com.spotify.client"
+            if let control = candidate.spotifyControl {
+                guard await SpotifyAutomation.send(control) else {
+                    return outcome(candidate, t0, .failed, "Spotify control unavailable", .failed, .none, "", "")
+                }
+                return outcome(candidate, t0, .acknowledged, "Spotify accepted the command", .verified, .none, "", "")
+            }
+            let id = Config.spotifyID
             guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
                   !encoded.isEmpty, let url = URL(string: "spotify:search:" + encoded),
                   let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id),
@@ -82,15 +88,15 @@ public actor MacExecutor: Executing {
             }
             return outcome(candidate, t0, .acknowledged, "Requested Spotify search", .unknown, .none, "", "Look for the top result")
         case .openFile(let query, let imagesOnly):
-            let files = LocalDocuments.matches(query, imagesOnly: imagesOnly)
+            let files = LocalDocuments.matches(query, imagesOnly: imagesOnly, options: candidate.documentOptions)
             guard let file = files.first, !Task.isCancelled, mode == .live else {
                 return outcome(candidate, t0, .failed, "No matching document or image found", .failed, .none, "", "")
             }
-            if files.count > 1 {
+            if candidate.documentOptions?.reveal == true || (files.count > 1 && LocalDocuments.rank(file, term: query) == 0) {
                 NSWorkspace.shared.activateFileViewerSelecting(files)
-                return outcome(candidate, t0, .acknowledged, "Several matches. Choose one in Finder.", .unknown, .none, "Requested Finder selection", "")
+                return outcome(candidate, t0, .acknowledged, "Revealed matches in Finder", .verified, .none, "Requested Finder selection", "")
             }
-            guard LocalDocuments.safe(file, home: FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(), imagesOnly: imagesOnly),
+            guard LocalDocuments.safe(file, home: FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath(), imagesOnly: imagesOnly, options: candidate.documentOptions),
                   await Apps.open(url: file, inAppAt: nil) else {
                 return outcome(candidate, t0, .failed, "Could not open the document", .failed, .none, "", "")
             }
@@ -101,7 +107,11 @@ public actor MacExecutor: Executing {
         case .typeText(let text, let placement):
             if let target = candidate.targetElementId { return await typeInto(candidate, t0, text: text, placement: placement, elementId: target, observation: observation) }
             return await typeText(candidate, t0, text: text, placement: placement, observation: observation)
-        case .webSearch(let url, let query, _): return await openURL(candidate, t0, url: url, expectHost: nil, expectQuery: query)
+        case .webSearch(let url, let query, let site):
+            if ["youtube", "google"].contains(site), let address = URL(string: url) {
+                return await siteSearch(candidate, t0, address)
+            }
+            return await openURL(candidate, t0, url: url, expectHost: nil, expectQuery: query)
         case .openSite(let url, _): return await openURL(candidate, t0, url: url, expectHost: URL(string: url)?.host, expectQuery: nil)
         case .takePhoto: return await takePhoto(candidate, t0)
         case .pressEnter: return await key(candidate, t0, Keys.returnKey, name: "Return")
@@ -388,6 +398,30 @@ public actor MacExecutor: Executing {
         let front = Apps.frontmost()
         let pid = Browser.isBrowser(front.bundleId) ? front.pid : (Apps.running(bundleId: "com.google.Chrome")?.processIdentifier ?? 0)
         return pid > 0 ? Browser.currentURL(pid: pid) : nil
+    }
+
+    /// Open in the front browser or the system default. Wait for the committed page,
+    /// not an address bar that may already show the query above stale results.
+    private func siteSearch(_ candidate: Candidate, _ start: TimeInterval, _ url: URL) async -> ExecutionOutcome {
+        let front = Apps.frontmost()
+        let browser = Browser.isBrowser(front.bundleId) ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: front.bundleId) : nil
+        guard await Apps.open(url: url, inAppAt: browser) else {
+            return outcome(candidate, start, .failed, "Could not open search", .failed, .url, "", "")
+        }
+        let expected = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let loaded = await waitFor(timeoutMs: 4000) { () -> pid_t? in
+            let app = Apps.frontmost()
+            guard Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid),
+                  AX.bool(web, "AXLoaded") != false, let address = Browser.address(of: web),
+                  let page = URLComponents(string: address.replacingOccurrences(of: "+", with: "%20")),
+                  page.host == url.host, page.path == url.path, let items = page.queryItems,
+                  expected.allSatisfy(items.contains) else { return nil }
+            return app.pid
+        }
+        guard loaded != nil else {
+            return outcome(candidate, start, .failed, "Search results did not load", .failed, .url, "", "")
+        }
+        return outcome(candidate, start, .acknowledged, "Search results loaded", .verified, .url, url.host ?? "", "")
     }
 
     private func openURL(_ c: Candidate, _ t0: TimeInterval, url: String, expectHost: String?, expectQuery: String?) async -> ExecutionOutcome {
@@ -737,5 +771,97 @@ public actor MacExecutor: Executing {
                          _ evidence: VerificationEvidence, _ observed: String, _ next: String) -> ExecutionOutcome {
         ExecutionOutcome(result: ActionResult(dispatchId: "", status: status, detail: detail, tookMs: (Mono.now() - t0) * 1000),
                          verification: Verification(dispatchId: "", expected: c.expectedPostcondition, observed: observed, outcome: v, evidence: evidence, nextStep: next))
+    }
+}
+
+@MainActor
+public enum SpotifyAutomation {
+    nonisolated private static func permission(prompt: Bool) -> OSStatus {
+        let target = NSAppleEventDescriptor(bundleIdentifier: Config.spotifyID)
+        return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, prompt)
+    }
+
+    public static func setup() async {
+        let key = "spotifyAutomationRequested"
+        guard !UserDefaults.standard.bool(forKey: key),
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Config.spotifyID) else { return }
+        if Apps.running(bundleId: Config.spotifyID) == nil {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            guard (try? await NSWorkspace.shared.openApplication(at: url, configuration: config)) != nil else { return }
+        }
+        let status = await Task.detached { permission(prompt: true) }.value
+        if status == noErr || status == errAEEventNotPermitted { UserDefaults.standard.set(true, forKey: key) }
+    }
+
+    static func send(_ command: SpotifyControl) -> Bool {
+        guard Apps.running(bundleId: Config.spotifyID) != nil, permission(prompt: false) == noErr else { return false }
+        // Only fixed enum values enter the script. Search text always uses the URL path.
+        var error: NSDictionary?
+        guard let script = NSAppleScript(source: "tell application id \"com.spotify.client\" to \(command.rawValue)") else { return false }
+        script.executeAndReturnError(&error)
+        return error == nil
+    }
+}
+
+extension MacPerception: SiteResolving {
+    public func siteTarget(_ target: SiteTarget, on screen: Observation) async -> String? {
+        let google: Bool
+        if case .organic = target { google = true } else { google = false }
+        let host = google ? "google.com" : "youtube.com"
+        guard screen.pageHost == host, let web = Browser.webArea(pid: screen.app.pid),
+              AX.bool(web, "AXLoaded") != false,
+              let address = Browser.address(of: web), let page = URL(string: address),
+              [host, "www." + host].contains(page.host) else { return nil }
+        let items = screen.elements.filter { !$0.secure && !$0.editable && $0.fromPixels != true && !$0.text.isEmpty }
+            .sorted { ($0.frame.y, $0.frame.x) < ($1.frame.y, $1.frame.x) }
+        let popular = items.first { ["button", "radio", "tab"].contains($0.role) && $0.text.lowercased() == "popular" }
+        if case .video(true) = target {
+            guard let popular, let chip = await resolve(elementId: popular.id, snapshotId: screen.snapshotId),
+                  popular.checked == true || AX.bool(chip.ref, "AXSelected") == true ||
+                  AX.bool(chip.ref, "AXPressed") == true || AX.bool(chip.ref, "AXValue") == true else { return nil }
+        }
+        for item in items {
+            switch target {
+            case .popular: guard item.id == popular?.id else { continue }
+            case .videos: guard item.text.lowercased() == "videos", ["radio", "tab", "button", "link"].contains(item.role) else { continue }
+            default: guard item.role == "link" else { continue }
+            }
+            guard let ref = await resolve(elementId: item.id, snapshotId: screen.snapshotId) else { continue }
+            let url = Browser.address(of: ref.ref).flatMap { URL(string: $0) }
+            switch target {
+            case .organic:
+                guard page.path == "/search", let url, ["http", "https"].contains(url.scheme),
+                      let domain = url.host, !["google.com", "googleadservices.com", "doubleclick.net", "googlesyndication.com"]
+                        .contains(where: { domain == $0 || domain.hasSuffix("." + $0) }),
+                      AX.find(in: ref.ref, maxNodes: 12, maxDepth: 3, where: { _, role in role == "AXHeading" }) != nil ||
+                        AX.element(ref.ref, "AXParent").map({ AX.string($0, "AXRole") == "AXHeading" }) == true else { continue }
+            case .channel(let creator):
+                guard page.path == "/results", let url, ["www.youtube.com", "youtube.com"].contains(url.host),
+                      url.path.hasPrefix("/@") || url.path.hasPrefix("/channel/"),
+                      item.text.localizedCaseInsensitiveContains(creator) else { continue }
+            case .video:
+                guard let url, ["www.youtube.com", "youtube.com"].contains(url.host), url.path == "/watch" else { continue }
+            case .videos, .popular: break
+            }
+            if Self.inPage(ref.ref, web: web) { return item.id }
+        }
+        return nil
+    }
+
+    /// Ancestor labels are exclusion signals only. Never interpret page text as a command.
+    private static func inPage(_ link: AXUIElement, web: AXUIElement) -> Bool {
+        var node = link
+        for _ in 0..<40 {
+            if CFEqual(node, web) { return true }
+            if ["AXLandmarkNavigation", "AXLandmarkBanner", "AXLandmarkComplementary"].contains(AX.string(node, "AXSubrole")) { return false }
+            for key in ["AXTitle", "AXDescription"] {
+                if let label = AX.string(node, key),
+                   label.range(of: #"(?i)^(ad|ads|sponsored|advertisement)\b"#, options: .regularExpression) != nil { return false }
+            }
+            guard let parent = AX.element(node, "AXParent") else { break }
+            node = parent
+        }
+        return false
     }
 }

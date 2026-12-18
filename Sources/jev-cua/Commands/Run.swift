@@ -278,6 +278,7 @@ enum Run {
         if let permissions {
             ui.suspend()
             firstSetUp = await permissions.onboarding.run(settings: settingsHost)
+            if !staysDry { await SpotifyAutomation.setup() }
         }
         let settingsWindow = DecisionSettingsWindow(host: settingsHost)
         ui.onShowDecisionSettings = { choice in settingsWindow.show(selecting: choice) }

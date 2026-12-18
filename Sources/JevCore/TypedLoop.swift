@@ -153,6 +153,7 @@ public actor TypedLoop {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
+        var shortcut: [SiteShortcuts.Step]?
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
@@ -193,8 +194,21 @@ public actor TypedLoop {
                 continue
             }
 
+            if steps == 0, waits == 0, decider is EverydayDecider {
+                shortcut = SiteShortcuts.plan(raw, host: seen.pageHost)
+            }
+            if let plan = shortcut, case .target(.videos)? = plan.first,
+               seen.pageHost == "youtube.com", seen.elements.contains(where: { $0.text == "Popular" && ["radio", "button"].contains($0.role) }) {
+                shortcut?.removeFirst()
+            }
+            let candidates: [Candidate]
+            if let next = shortcut?.first {
+                candidates = await next.candidate(on: seen, using: perception).map { [$0] } ?? []
+            } else {
+                candidates = StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps)
+            }
             var batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
-                                      candidates: StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps), spans: spans,
+                                      candidates: candidates, spans: spans,
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
             if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
                 guard await isCurrent(mine, mark) else { return .cancelled }
@@ -215,7 +229,9 @@ public actor TypedLoop {
             let answer: StepDecisions
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             defer { attempt?.record(in: log) }
-            if let local = StepCandidates.localClose(batch) {
+            if shortcut != nil {
+                answer = EverydayDecider.local(candidates.first.map { .candidate(id: $0.id) } ?? .wait, batch)
+            } else if let local = StepCandidates.localClose(batch) {
                 answer = local
             } else {
                 if trigger.kind == .request {
@@ -300,6 +316,13 @@ public actor TypedLoop {
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                if !dryRun, shortcut != nil {
+                    guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
+                        return .failed(outcome.result.detail)
+                    }
+                    shortcut?.removeFirst()
+                    if shortcut?.isEmpty == true { return .done }
+                }
                 // The executor verified exit. Never send the newly exposed window to a decider.
                 if !dryRun, case .closeApp = pick.action {
                     guard await isCurrent(mine, mark) else { return .cancelled }

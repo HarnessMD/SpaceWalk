@@ -300,6 +300,8 @@ public struct Candidate: Codable, Sendable, Equatable {
     public var id: String
     public var snapshotId: String
     public var action: Action
+    public var documentOptions: DocumentOptions?
+    public var spotifyControl: SpotifyControl?
     public var targetElementId: String?
     /// Verbatim payload (typed text, search query) sliced from the raw transcript.
     public var payload: String?
@@ -320,12 +322,14 @@ public struct Candidate: Codable, Sendable, Equatable {
         self.expectedPostcondition = expectedPostcondition; self.repeats = repeats; self.label = label
     }
 
-    enum CodingKeys: String, CodingKey { case id, snapshotId, action, targetElementId, payload, tier, preconditions, expectedPostcondition, repeats, label }
+    enum CodingKeys: String, CodingKey { case id, snapshotId, action, documentOptions, spotifyControl, targetElementId, payload, tier, preconditions, expectedPostcondition, repeats, label }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         snapshotId = try c.decode(String.self, forKey: .snapshotId)
         action = try c.decode(Action.self, forKey: .action)
+        documentOptions = try c.decodeIfPresent(DocumentOptions.self, forKey: .documentOptions)
+        spotifyControl = try c.decodeIfPresent(SpotifyControl.self, forKey: .spotifyControl)
         targetElementId = try c.decodeIfPresent(String.self, forKey: .targetElementId)
         payload = try c.decodeIfPresent(String.self, forKey: .payload)
         tier = try c.decode(RiskTier.self, forKey: .tier)
