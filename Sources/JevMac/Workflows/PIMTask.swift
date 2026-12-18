@@ -49,6 +49,7 @@ struct PIMTask: Sendable {
         try check()
         guard Apps.frontmost().isSame(as: origin) else { throw PIMFailure("app_changed", "The front app changed.") }
         switch workflow {
+        case .compose: throw PIMFailure("wrong_action")
         case .send, .reply:
             guard origin.bundleId == bundle else { throw PIMFailure("mail_focus", "Mail isn’t in front.") }
         case .join, .event:
@@ -58,6 +59,7 @@ struct PIMTask: Sendable {
             try await verify("activation") { (try? front()) != nil && AX.focusedWindow(AX.app(Apps.frontmost().pid)) != nil }
         }
         switch workflow {
+        case .compose: throw PIMFailure("wrong_action")
         case .searchNotes(let query), .searchMail(let query):
             try await search(query)
         case .inbox, .remindersToday:

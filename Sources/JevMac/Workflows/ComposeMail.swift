@@ -1,0 +1,151 @@
+import AppKit
+import JevCore
+
+extension ComposeTask {
+    // Never choose between two matching controls or assume that a partial traversal was unique.
+    func unique(_ root: AXUIElement, matching: (AXUIElement, String) -> Bool) throws -> AXUIElement? {
+        var queue = [root], index = 0, hit: AXUIElement?
+        while index < queue.count {
+            try Task.checkCancellation()
+            guard Mono.now() < deadline, index < 2400 else { throw WritingError.limit }
+            let node = queue[index]
+            index += 1
+            let role = AX.string(node, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" && index > 1 { continue }
+            if matching(node, role) {
+                guard hit == nil else { throw PIMFailure("ambiguous", "More than one draft or control matched.") }
+                hit = node
+            } else if role != kAXButtonRole && role != kAXTextAreaRole && role != kAXTextFieldRole {
+                queue += AX.children(node)
+            }
+        }
+        return hit
+    }
+
+    func button(_ root: AXUIElement, _ label: String) throws -> AXUIElement? {
+        try unique(root) { node, role in
+            role == kAXButtonRole && AX.bool(node, kAXEnabledAttribute) != false &&
+            names(node).contains { $0 == label || $0.hasPrefix(label + " (") }
+        }
+    }
+
+    func bindBody() throws -> Bool {
+        try check()
+        guard let root = page ?? AX.focusedWindow(AX.app(app.pid)) else { return false }
+        guard let body = try unique(root, matching: { el, role in
+            guard role == kAXTextAreaRole || role == kAXTextFieldRole || AX.bool(el, "AXEditable") == true else { return false }
+            if plan.target == "Notes" { return role == kAXTextAreaRole && AX.bool(el, "AXEditable") != false }
+            return names(el).contains { ["message body", "message body, editable", "body", "message content"].contains($0) }
+        }) else { return false }
+        let isFocused = AX.focusedElement(pid: app.pid).map { CFEqual($0, body) } ?? false
+        try bind(body, requireFocus: isFocused)
+        if !plan.reply && !plan.forward && !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw PIMFailure("not_empty", "The editor already contains text.")
+        }
+        return true
+    }
+
+    func webMail() async throws {
+        let gmail = plan.target == "Gmail"
+        if plan.reply || plan.forward {
+            guard Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid), rightSite(web) else {
+                throw PIMFailure("thread", "Open the email to reply to or forward first.")
+            }
+            page = web
+            guard let control = try button(web, plan.forward ? "forward" : "reply") else {
+                throw PIMFailure("reply", "Couldn’t identify one reply or forward button.")
+            }
+            try check()
+            guard AX.press(control) else { throw WritingError.interrupted }
+        } else {
+            // Only a fixed URL enters browser history. Fill the headers locally.
+            let url = URL(string: gmail ? "https://mail.google.com/mail/?view=cm&fs=1" :
+                                          "https://outlook.office.com/mail/deeplink/compose")
+            let previous = Browser.isBrowser(app.bundleId) ? Browser.webArea(pid: app.pid) : nil
+            try check()
+            guard let link = url, await Apps.open(url: link, inAppAt: nil) else { throw PIMFailure("launch", "Couldn’t open web mail.") }
+            try await wait {
+                let front = Apps.frontmost()
+                guard Browser.isBrowser(front.bundleId), let web = Browser.webArea(pid: front.pid),
+                      self.rightSite(web), previous.map({ !CFEqual($0, web) }) ?? true else { return false }
+                self.app = front
+                self.page = web
+                return true
+            }
+        }
+        guard let page else { throw WritingError.interrupted }
+        if !plan.reply {
+            try await wait {
+                try self.check()
+                return try self.header(page, "to") != nil
+            }
+            if let address { try await fillHeader(page, "to", address) }
+            if !plan.forward, let subject = plan.subject { try await fillHeader(page, "subject", subject) }
+        }
+        if plan.literal != nil || plan.instruction != nil { try await wait { try self.bindBody() } }
+    }
+
+    private func header(_ root: AXUIElement, _ name: String) throws -> AXUIElement? {
+        try unique(root) { el, role in
+            [kAXTextFieldRole, kAXComboBoxRole, kAXTextAreaRole].contains(role) &&
+            AX.string(el, kAXSubroleAttribute) != kAXSecureTextFieldSubrole &&
+            self.names(el).contains { $0 == name || $0 == name + " recipients" || $0 == "add a " + name }
+        }
+    }
+
+    private func fillHeader(_ root: AXUIElement, _ name: String, _ value: String) async throws {
+        guard !value.contains(where: \.isNewline), let field = try header(root, name),
+              AX.string(field, kAXValueAttribute) == "" else {
+            throw PIMFailure("header", "Couldn’t verify an empty message header.")
+        }
+        try check()
+        guard AX.setValue(field, value) else { throw WritingError.interrupted }
+        try await wait { AX.string(field, kAXValueAttribute) == value }
+    }
+
+    func appleMail() async throws {
+        try await activate("com.apple.mail")
+        let task = PIMTask(workflow: .inbox, origin: app, enabled: enabled)
+        let program: String
+        if plan.reply || plan.forward {
+            let operation = plan.reply ? "reply (item 1 of chosenMessages) with opening window without reply to all" :
+                                         "forward (item 1 of chosenMessages) with opening window"
+            program = """
+            set chosenMessages to get selection
+            if (count chosenMessages) is not 1 then return false
+            set draftItem to \(operation)
+            """
+        } else {
+            program = "set draftItem to make new outgoing message with properties {subject:arg1, visible:true}"
+        }
+        try await task.script(program + """
+
+        if arg0 is not "" then
+            tell draftItem to make new to recipient at end of to recipients with properties {address:arg0}
+            if address of first to recipient of draftItem is not arg0 then return false
+        end if
+        return (visible of draftItem)
+        """, [address ?? "", plan.subject ?? ""])
+        if plan.literal != nil || plan.instruction != nil { try await wait { try self.bindBody() } }
+    }
+
+    func finish() async throws {
+        try check()
+        guard plan.send else { return }
+        guard wrote, let editor, let root = page ?? window, AX.string(editor, kAXValueAttribute) == expected,
+              let send = try button(root, "send") else { throw PIMFailure("send", "Couldn’t verify the message and Send button.") }
+        if let address {
+            let wanted = address.lowercased()
+            guard try unique(root, matching: { el, role in
+                guard role != kAXTextAreaRole, !CFEqual(el, editor) else { return false }
+                return self.names(el).contains { $0 == wanted || $0.hasSuffix("<" + wanted + ">") }
+                    || (self.names(el).contains("to") && AX.string(el, kAXValueAttribute)?.lowercased() == wanted)
+            }) != nil else { throw PIMFailure("recipient", "Couldn’t verify the recipient. The message remains a draft.") }
+        }
+        try check()
+        guard AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
+        try await wait {
+            AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == ""
+        }
+    }
+}

@@ -2,6 +2,7 @@ import Foundation
 
 /// A catalog command bound to the user's own words. Only identifiers go into action history.
 public enum PIMWorkflow: Codable, Sendable, Equatable {
+    case compose(ComposeRequest)
     case newNote(String), capture(String), openNote(String), searchNotes(String), append(title: String, text: String)
     case reminder(text: String, due: Date?, list: String?), remindersToday
     case agenda, nextMeeting, join, event(title: String, start: Date, minutes: Int)
@@ -9,6 +10,7 @@ public enum PIMWorkflow: Codable, Sendable, Equatable {
 
     private var descriptor: (id: String, slots: [String: String], label: String) {
         switch self {
+        case .compose(let plan): return (plan.id, [:], plan.steps.joined(separator: " → "))
         case .newNote(let title): return ("note.new", ["title": title], "Create note")
         case .capture(let text): return ("note.capture", ["text": text], "Take a note")
         case .openNote(let title): return ("note.open", ["title": title], "Open note")
@@ -40,6 +42,7 @@ public enum PIMWorkflow: Codable, Sendable, Equatable {
 
     public var bundleID: String {
         switch self {
+        case .compose: "" // A compose step pins its own editor.
         case .newNote, .capture, .openNote, .searchNotes, .append: "com.apple.Notes"
         case .reminder, .remindersToday: "com.apple.reminders"
         case .agenda, .nextMeeting, .join, .event: "com.apple.iCal"

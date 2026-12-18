@@ -69,7 +69,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
     public var disclosedPayloadSummary: String {
         switch self {
         case .eos:
-            "All decisions stay on this Mac. No text, audio, or screenshots leave the device."
+            "Decisions stay on this Mac. Writing can use a saved Google or OpenAI key for instructions and selected text."
         case .jev, .gpt6Luna:
             "Each step sends \(providerName) the text from the screen and accessibility tree (secure fields masked), plus your words and custom instructions. No screenshots."
         case .geminiDecision2:
@@ -224,6 +224,21 @@ public actor HostedCostTracker {
             callCount += 1
         }
         return cost
+    }
+
+    // 12 KB of UTF-8 plus instructions and 512 output tokens. Retain on cancellation.
+    private static let writingReserve = 0.002
+    func reserveWriting() -> String? {
+        rolloverIfNeeded()
+        guard dailySpendUSD + Self.writingReserve <= Double(dailyCapCents) / 100 else { return nil }
+        dailySpendUSD += Self.writingReserve
+        callCount += 1
+        return currentDayUTC
+    }
+
+    func settleWriting(day: String, actual: Double) {
+        rolloverIfNeeded()
+        if day == currentDayUTC { dailySpendUSD += actual - Self.writingReserve }
     }
 
     /// Charge both limits atomically. Keep the reservation if usage never arrives.

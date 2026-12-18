@@ -43,7 +43,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
 
     var cost: String {
         switch self {
-        case .eos: "On this Mac · Free"
+        case .eos: "Decisions on this Mac · Free"
         case .jev: "Hosted · Uses your key"
         case .luna, .gemini: "Hosted · Estimated $0.027 per active hour"
         }
@@ -180,6 +180,8 @@ public struct DecisionSettings: View {
                 .padding(8).background((active == .eos ? Color.green : .orange).opacity(0.2),
                                        in: RoundedRectangle(cornerRadius: 8))
             Text("Switches on the next step, no restart.").foregroundStyle(.secondary)
+            Text("Writing uses a saved Google or OpenAI key, even with local decisions. Only writing instructions and text you ask to transform go to that service.")
+                .font(.callout).foregroundStyle(.secondary)
             if let fallback, active != .eos {
                 Label(fallback, systemImage: "exclamationmark.triangle")
             }

@@ -12,10 +12,12 @@ public actor MacExecutor: Executing {
     private nonisolated let asked: Mode
     /// nil asks `LiveInput` at every step.
     private nonisolated let liveAllowed: Bool?
+    private let writer: ComposeWriter?
     private let log: RunLog?
     private let resolver: (any ElementResolving)?
 
-    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil, liveAllowed: Bool? = nil) {
+    public init(mode: Mode = .live, log: RunLog? = nil, resolver: (any ElementResolving)? = nil, liveAllowed: Bool? = nil, writer: ComposeWriter? = nil) {
+        self.writer = writer
         self.asked = mode; self.liveAllowed = liveAllowed; self.log = log; self.resolver = resolver
     }
 
@@ -81,6 +83,14 @@ public actor MacExecutor: Executing {
                 let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
                 return outcome(candidate, t0, .failed, reason.detail, .failed, .none, "", "")
+            }
+        case .pim(.compose(let plan)):
+            do {
+                try await ComposeTask.perform(plan, screen: observation, writer: writer, enabled: { self.mode == .live })
+                return outcome(candidate, t0, .acknowledged, "Done.", .verified, .fieldValue, plan.id, "")
+            } catch {
+                let detail = (error as? WritingError)?.message ?? (error as? PIMFailure)?.detail ?? WritingError.service.message
+                return outcome(candidate, t0, .failed, detail, .failed, .none, "", "")
             }
         case .pim(let flow):
             do {

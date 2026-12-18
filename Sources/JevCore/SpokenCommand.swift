@@ -40,7 +40,7 @@ public enum SpokenCommand {
         if !verbs.contains(verb), !pairs.contains(start), let text = rest(words[i...]),
            SystemWorkflow.parse(text) != nil { return text }
         guard !sayings.contains(start) else { return nil }
-        guard verbs.contains(verb) || pairs.contains(start) || BrowserEditWorkflow.matchesAdditionalCommand(start, in: raw) || PIMWorkflow.parse(raw) != nil else { return nil }
+        guard verbs.contains(verb) || pairs.contains(start) || ComposeRequest.match(raw) != nil || BrowserEditWorkflow.matchesAdditionalCommand(start, in: raw) || PIMWorkflow.parse(raw) != nil else { return nil }
         return rest(words[i...])
     }
 

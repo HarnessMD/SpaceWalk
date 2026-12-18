@@ -36,7 +36,10 @@ public struct WorkflowCatalog: Sendable {
     /// The bundled catalog, decoded on first use (a few ms).
     public static let shared: WorkflowCatalog = {
         let entries = (try? JSONDecoder().decode([Entry].self, from: Data(CatalogData.json.utf8))) ?? []
-        return WorkflowCatalog(entries)
+        let writing = (try? JSONDecoder().decode([Entry].self, from: Data(WritingCatalog.json.utf8))) ?? []
+        // Keep the original slot schema for IDs already served by the shipped picker.
+        let existing = Set(entries.map(\.id))
+        return WorkflowCatalog(entries + writing.filter { !existing.contains($0.id) })
     }()
 }
 
