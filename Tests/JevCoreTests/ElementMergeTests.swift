@@ -132,13 +132,13 @@ struct ElementMergeTests {
         #expect(out.map(\.text) == ["Name:"])
     }
 
-    @Test func aDeniedLabelReadFromPixelsIsWithheld() {
+    @Test func onlyTruncatedSensitiveLabelsAreWithheld() {
         let bare = Self.control("", 200, 200), twoLines = Self.control("", 400, 200, 100, 60), long = Self.control("", role: "row", 200, 400, 600)
         let lines = [Self.line("Resend", 210, 205), Self.line("Empty", 410, 205), Self.line("Trash", 410, 230),
                      Self.line(String(repeating: "word ", count: 14) + "delete", 210, 405, 400), Self.line("Send", 200, 500), Self.line("Total: 42", 200, 550)]
         let out = ElementMerge.merge([bare, twoLines, long, Self.control("Save", 600, 500)], shields: [], lines: lines, window: Self.window)
-        #expect(out.elements.map(\.text) == ["Save", "Total: 42"], "a control, a label on two lines, one past the length limit, and bare text")
-        #expect(out.withheld.count == 4 && out.withheld.allSatisfy { $0.fromPixels == true })
+        #expect(Set(out.elements.map(\.text)) == ["Resend", "Empty Trash", "Save", "Send", "Total: 42"])
+        #expect(out.withheld.count == 1 && out.withheld.allSatisfy { $0.fromPixels == true })
     }
 
     @Test func textReportedByAccessibilityMayMentionADeniedWord() {

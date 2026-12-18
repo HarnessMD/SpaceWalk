@@ -441,7 +441,7 @@ extension LabRunner {
             let picked: String? = {
                 switch policy.outcome {
                 case .act: return policy.candidate?.targetElementId ?? "none"
-                case .disambiguate: return "ambiguous"
+                case .ignore(reason: "ambiguous target"): return "ambiguous"
                 default: return ans?.choice == Questions.targetNone ? "none" : ans?.choice
                 }
             }()
@@ -450,8 +450,8 @@ extension LabRunner {
             let selected = ans?.choice
             let correct: Bool = {
                 switch cmd.expect {
-                case "none": return policy.outcome.name != "act" && policy.outcome.name != "disambiguate"
-                case "ambiguous": return policy.outcome.name == "disambiguate"
+                case "none": return policy.outcome.name != "act" && picked != "ambiguous"
+                case "ambiguous": return picked == "ambiguous"
                 default:
                     if policy.outcome.name == "act", policy.candidate?.targetElementId == cmd.expect { return true }
                     // The right element was selected and policy then refused it (deny-listed app): selection is right.

@@ -1,27 +1,5 @@
 import Foundation
 
-/// Holds the first answer to one confirmation and drops every later one (a late card tap
-/// after the deadline, or a second tap).
-private final class AnswerBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: ConfirmationAnswer?
-    private var waiter: CheckedContinuation<ConfirmationAnswer, Never>?
-    func resolve(_ a: ConfirmationAnswer) {
-        lock.lock()
-        guard value == nil else { lock.unlock(); return }
-        value = a
-        let w = waiter; waiter = nil
-        lock.unlock()
-        w?.resume(returning: a)
-    }
-    func wait() async -> ConfirmationAnswer {
-        await withCheckedContinuation { c in
-            lock.lock()
-            if let v = value { lock.unlock(); c.resume(returning: v) } else { waiter = c; lock.unlock() }
-        }
-    }
-}
-
 private func chunks(_ s: String, _ size: Int) -> [String] {
     var out: [String] = [], current = ""
     for ch in s { current.append(ch); if current.count >= size { out.append(current); current = "" } }
@@ -89,9 +67,7 @@ public enum EventPlanner {
     }
 }
 
-/// Runs agent actions one at a time: gate, then a Yes if the gate asks for one, then the
-/// interruption check, then the events. Any input from the user cancels every queued action and
-/// pauses; the kill switch stops. Neither ever resumes on its own: only `resume()` does.
+/// Runs one action at a time. Takeover invalidates the current request and drops all queued steps.
 ///
 /// Seams (docs/SEAMS.md): it reads the screen through `Perceiving`, tells the UI everything
 /// through `SessionEvent`, and is reached from the session through `GatedExecutor: Executing`.
@@ -99,12 +75,12 @@ public actor ActionRunner {
     public struct Step: Sendable, Equatable {
         public var action: AgentAction
         public var modelRiskHigh: Bool
-        /// The decision model was not confident in this step: it asks first.
+        /// The decision model was not confident in this step: refuse it.
         public var modelUnsure: Bool
         /// The candidate this step was built from, when it came through `Executing`.
         public var origin: Candidate?
         /// For typed text: `SpanCandidate.range` of the words in the transcript. A typed step
-        /// that needs a Yes and has no span is refused: its text is not the user's words.
+        /// from a candidate with no span is refused: its text is not the user's words.
         public var span: Range<Int>?
         /// The target element as it was when the step was decided, and the look it was in. Element ids are
         /// per-walk indices, so the fresh look finds it again by what it is (`ElementTracker.find`).
@@ -126,7 +102,6 @@ public actor ActionRunner {
         /// The inner executor ran a delegated candidate; its own outcome, verification included.
         case delegated(ExecutionOutcome)
         case refused(String)
-        case declined(ConfirmationAnswer)
         case cancelled(String)
         case failed(String)
     }
@@ -135,8 +110,6 @@ public actor ActionRunner {
     /// hears about all of it through `SessionEvent`.
     public enum Note: Sendable, Equatable {
         case gate(action: String, verdict: GateVerdict)
-        case asked(action: String, categories: [LockedCategory])
-        case answered(action: String, answer: ConfirmationAnswer)
         case borrowingPointer(app: String, why: String, expectedMs: Int)
         case borrowEnded
         case posted(action: String, events: Int)
@@ -183,7 +156,6 @@ public actor ActionRunner {
 
     private let sink: any EventSink
     private let perception: any Perceiving
-    private let confirmer: any Confirmer
     private let inner: (any Executing)?
     private let onEvent: @Sendable (SessionEvent) -> Void
     private let now: @Sendable () -> Double
@@ -200,9 +172,6 @@ public actor ActionRunner {
     private var killSwitch: KillSwitch
     /// Bumped by every takeover and stop. A step that sees it change stops before its next event.
     private var epoch = 0
-    /// The question on the card now. A stop or a takeover answers it No at once, so the card
-    /// goes with the task instead of waiting out its deadline (#82 follow-up).
-    private var openQuestion: AnswerBox?
     /// What bumped `epoch` last, for the sentence when a step decided before it is refused.
     private var lastCut: Cut?
     private enum Cut { case stop, takeover, failure }
@@ -270,7 +239,7 @@ public actor ActionRunner {
                 timing: Timing = Timing(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
                 now: @escaping @Sendable () -> Double = { Mono.now() },
                 sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
-        self.sink = sink; self.perception = perception; self.confirmer = confirmer; self.inner = inner
+        self.sink = sink; self.perception = perception; self.inner = inner
         self.allowPointer = allowPointer; self.ownPid = ownPid; self.killSwitch = killSwitch; self.timing = timing
         self.onEvent = onEvent; self.now = now; self.sleep = sleep
     }
@@ -326,16 +295,18 @@ public actor ActionRunner {
     /// Runs queued steps until the queue is empty, or a takeover or stop ends the run.
     public func run() async -> [(Step, Outcome)] {
         guard state == .ready else { return [] }
+        let started = epoch
         var results: [(Step, Outcome)] = []
         while state == .ready || state == .running, !queue.isEmpty {
             state = .running
             let step = queue.removeFirst()
             let outcome = await perform(step)
             results.append((step, outcome))
+            guard epoch == started else { return results }
             switch outcome {
             case .failed: cancelAll(); lastCut = .failure
-            case .declined, .refused:
-                // "Press Enter 3 times": after a No, the candidate's other steps do not ask again.
+            case .refused:
+                // "Press Enter 3 times": a refusal cancels the remaining repeats.
                 if let id = step.origin?.id { queue.removeAll { $0.origin?.id == id } }
             default: break
             }
@@ -400,7 +371,7 @@ public actor ActionRunner {
         if let pin = pinnedApp, pin.pid != observation.app.pid {
             scope(.covered)   // another app is in front of the task's app
             let notice = "You switched to \(observation.app.name), so SpaceWalk stopped working in \(pin.name)."
-            takeOver(reason: notice, taskAppInFront: false)
+            takeOver(reason: notice)
             return .cancelled(notice)
         }
         if let decidedIn = step.app, !observation.app.isSame(as: decidedIn) { return .refused(Self.screenChanged(plain)) }
@@ -429,60 +400,10 @@ public actor ActionRunner {
         // 1. The safety decision, on the fresh screen.
         let verdict = LockedListGate.judge(Self.gateRequest(step, held: held, target: target, on: observation, under: under))
         note(.gate(action: label, verdict: verdict))
-        var fresh = observation, approved = Set<LockedCategory>()
-        switch verdict {
-        case .deny(let why): return .refused(why)
-        case .confirm(let findings):
-            if let speech = SpeechTiming.current {
-                guard await speech.waitIfNeeded(), epoch == started, state == .running else {
-                    return .cancelled("The request was interrupted.")
-                }
-            }
-            // Typed text must be the user's own words, with the span the card underlines.
-            guard let origin = Self.origin(step, app: observation.app.name) else { return .refused(Self.notYourWords) }
-            note(.asked(action: label, categories: findings.map(\.category)))
-            let request = ConfirmationRequest(category: findings[0].category,
-                                              reason: findings.map(\.why).joined(separator: "; "),
-                                              preview: Self.preview(step, target: target, held: held),
-                                              origin: origin, issuedAt: now(), app: observation.app.name,
-                                              actionKind: Self.actionKind(step.action),
-                                              mayMovePointer: needsPointer)
-            onEvent(.pendingConfirmation(step.origin))
-            let answer = await ask(request)
-            onEvent(.pendingConfirmation(nil))
-            note(.answered(action: label, answer: answer))
-            // Cut while the card was up (a stop or takeover also answers it No): say so, not "declined".
-            guard epoch == started else { return .cancelled(cutBefore) }
-            guard answer == .yes else { return .declined(answer) }
-            // The screen may have changed while the card was open: the target must still be the same.
-            if target?.fromPixels == true { await perception.rereadText() }
-            await perception.invalidate()
-            fresh = await look(taskApp)
-            if fresh.unavailable { return epoch == started ? .refused(Self.cantRead(observation.app.name)) : .cancelled(cutBefore) }
-            if step.action.elementId != nil {
-                // The Yes was for that very thing, not for another one like it.
-                guard let t = target, let again = ElementTracker.find(t, from: observation.elements, in: fresh.elements, texts: (observation.texts, fresh.texts)),
-                      await isStill(t, in: observation, again, in: fresh) else {
-                    return epoch == started ? .refused(Self.screenChanged(plain))
-                                            : .cancelled(cutBefore)
-                }
-                step.action = step.action.retargeted(to: again.id)
-            }
-            // The Yes answered one request. Judge again on the fresh screen: anything the
-            // person did not see on the card (another app, a new reason) is not approved.
-            approved = Set(findings.map(\.category))
-            switch LockedListGate.judge(Self.gateRequest(step, held: held, target: fresh.element(id: step.action.elementId ?? ""), on: fresh, under: under)) {
-            case .deny(let why): return .refused(why)
-            case .confirm(let now) where !Set(now.map(\.category)).isSubset(of: approved):
-                return epoch == started ? .refused(Self.changedWhileAnswering)
-                                        : .cancelled(cutBefore)
-            default: break
-            }
-        case .allow: break
-        }
+        let fresh = observation
+        if case .deny(let why) = verdict { return .refused(why) }
+        if case .type(let text, _) = step.action, step.span == nil, step.origin != nil || text.contains(where: { $0.isNewline }) { return .refused(Self.notYourWords) }
 
-        // 2. The interruption check runs after the safety decision (Freefall B2): a takeover
-        // while the card was open cancels the step even if the answer was Yes.
         guard epoch == started, state == .running else { return .cancelled(cutBefore) }
 
         switch step.action {
@@ -519,7 +440,7 @@ public actor ActionRunner {
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
         if let t = target2, t.isRecognisedText {
-            return await clickText(step, t, on: fresh, approved: approved, pointerOnly: needsPointer, label: label, plain: plain, started: started)
+            return await clickText(step, t, on: fresh, pointerOnly: needsPointer, label: label, plain: plain, started: started)
         }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
         // Keys, and text for the focused field, are not aimed at anything.
@@ -568,9 +489,10 @@ public actor ActionRunner {
     /// What is under recognised text: it must be the same app's window, with nothing else to press.
     private func spot(_ t: Element, on o: Observation) async -> Spot {
         switch await perception.under(ScreenPoint(t.frame), in: o.app) {
-        // Such a control is never offered by its own name either.
-        case .nothingToPress(let label, _) where Config.isDenied(text: label): .refused(Self.wrongPoint("that spot is something I never click"))
-        case .nothingToPress(let label, let takesClicks): .clear(label: label, takesClicks: takesClicks)
+        case .nothingToPress(let label, let takesClicks):
+            // A second label under the point cannot authorize a different action.
+            if !StepCandidates.authorized(label, by: t.text) { .refused(Self.wrongPoint("the text changed")) }
+            else { .clear(label: label, takesClicks: takesClicks) }
         case .control: .refused(Self.wrongPoint("the click would land on something else"))
         case .otherWindow: .refused(Self.covered(t, app: o.app.name))
         case .unreadable: .refused(Self.wrongPoint("I can't tell what's under that spot"))
@@ -591,11 +513,11 @@ public actor ActionRunner {
     private struct ClearText { let text: Element, look: Observation, takesClicks: Bool, picture: Int }
     private enum TextCheck { case clear(ClearText), stop(Outcome) }
 
-    /// Clicks text the app reports no control for, after a Yes. The click goes to the app alone, so the user's
+    /// Clicks text the app reports no control for, after rechecking its position. The click goes to the app alone, so the user's
     /// pointer stays put, and the app may ignore it. Only where such a click is known not to arrive, none is sent and
     /// the pointer is borrowed instead. One click either way: if nothing changes, the first may only be slow, so the
     /// spot is marked and never pressed again.
-    private func clickText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, pointerOnly: Bool, label: String, plain: String?, started: Int) async -> Outcome {
+    private func clickText(_ step: Step, _ t: Element, on seen: Observation, pointerOnly: Bool, label: String, plain: String?, started: Int) async -> Outcome {
         let to = ScreenPoint(t.frame), wait = timing.wait(.full, from: lastPoint, to: to)
         lastPoint = to
         cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
@@ -604,7 +526,7 @@ public actor ActionRunner {
 
         defer { endBorrowing() }
         if pointerOnly, sink.acts {
-            // The hand that answered the card may still be on its way.
+            // Leave the pointer alone while the user is moving it.
             var waits = 0
             while now() - mouseMovedAt < Self.mouseRestS, waits < 25 { await sleep(200); waits += 1 }
             guard epoch == started else { return .cancelled(cutBefore) }
@@ -617,11 +539,10 @@ public actor ActionRunner {
             guard epoch == started else { return .cancelled(cutBefore) }
         }
         let spot: ClearText
-        switch await checkText(step, t, on: seen, approved: approved, plain: plain, started: started) {
+        switch await checkText(step, t, on: seen, plain: plain, started: started) {
         case .stop(let o): return o
         case .clear(let c): spot = c
         }
-        // The card promised nothing about the pointer.
         guard pointerOnly || spot.takesClicks else { return mark(spot.text, plain: plain, Self.onlyText(spot.text.text)) }
         let at = ScreenPoint(spot.text.frame)
         return await send(pointerOnly ? .clickWithPointer(at: at) : .clickInApp(at: at), to: spot, label: label, plain: plain, started: started)
@@ -634,9 +555,8 @@ public actor ActionRunner {
         onEvent(.pointerBorrow(nil))
     }
 
-    /// Everything once more, on a picture taken now: the same text, the only one, nothing else under it, and nothing
-    /// for the gate to ask that the Yes did not cover.
-    private func checkText(_ step: Step, _ t: Element, on seen: Observation, approved: Set<LockedCategory>, plain: String?, started: Int) async -> TextCheck {
+    /// Everything once more, on a picture taken now: the same text, the only one, nothing else under it, and a valid gate decision.
+    private func checkText(_ step: Step, _ t: Element, on seen: Observation, plain: String?, started: Int) async -> TextCheck {
         await perception.rereadText()
         await perception.invalidate()
         let now = await look(taskApp)
@@ -651,8 +571,9 @@ public actor ActionRunner {
         }
         var step = step
         step.action = step.action.retargeted(to: again.id)
-        guard case .confirm(let findings) = LockedListGate.judge(Self.gateRequest(step, held: held, target: again, on: now, under: under)),
-              Set(findings.map(\.category)).isSubset(of: approved) else { return .stop(.refused(Self.changedWhileAnswering)) }
+        if case .deny(let reason) = LockedListGate.judge(Self.gateRequest(step, held: held, target: again, on: now, under: under)) {
+            return .stop(.refused(reason))
+        }
         guard epoch == started, state == .running else { return .stop(.cancelled(cutBefore)) }
         return .clear(ClearText(text: again, look: now, takesClicks: takesClicks, picture: picture))
     }
@@ -691,12 +612,6 @@ public actor ActionRunner {
         return mark(spot.text, plain: plain, Self.nothingHappened(spot.text.text))
     }
 
-    /// Whether the thing found after a Yes is the very one the Yes was for.
-    private func isStill(_ t: Element, in observation: Observation, _ again: Element, in fresh: Observation) async -> Bool {
-        if again.isRecognisedText { return Self.isOnlyOne(again, in: fresh) }
-        return await perception.isSame(t.id, in: observation.snapshotId, as: again.id, in: fresh.snapshotId)
-    }
-
     /// Whether no control or other text on the screen says the same. Not known when part of the list was cut.
     static func isOnlyOne(_ e: Element, in o: Observation) -> Bool {
         let words = LockedListGate.words(e.text)
@@ -728,46 +643,6 @@ public actor ActionRunner {
         return text.isEmpty ? nil : text
     }
 
-    /// Asks once and waits for the first answer or the deadline, whichever comes first. A later
-    /// answer for the same id is ignored, so a card can never approve a step after it lapsed.
-    private func ask(_ request: ConfirmationRequest) async -> ConfirmationAnswer {
-        let box = AnswerBox()
-        let confirmer = self.confirmer
-        let ms = timing.confirmTimeoutMs
-        let asking = Task {
-            let answer = await confirmer.confirm(request)
-            if answer == .yes { HostedStep.current?.confirmed() }
-            box.resolve(answer)
-        }
-        let deadline = Task { try? await Task.sleep(for: .milliseconds(ms)); if !Task.isCancelled { box.resolve(.timedOut) } }
-        openQuestion = box
-        let answer = await box.wait()
-        if openQuestion === box { openQuestion = nil }
-        asking.cancel(); deadline.cancel()
-        return answer
-    }
-
-    /// The exact text the card shows: what will be typed, the control's label, or the keys.
-    static func preview(_ step: Step, target: Element?, held: Modifiers) -> String {
-        switch step.action {
-        case .type(let text, _): return text
-        case .click(let id, _): return target?.text ?? id
-        case .key(let combo): return KeyCombo(combo.key, combo.modifiers.union(held)).label
-        case .delegate(let c): return c.payload ?? c.action.humanLabel
-        default: return step.action.label
-        }
-    }
-
-    /// Typed text is the user's own words; everything else is something on screen.
-    /// Nil for typed text with no span: it is not the user's words, so there is nothing to ask.
-    static func origin(_ step: Step, app: String) -> ConfirmationRequest.Origin? {
-        switch step.action {
-        case .type(let text, _): return step.span.map { .userWords(text: text, span: $0) }
-        case .delegate(let c) where c.payload != nil: return step.span.map { .userWords(text: c.payload!, span: $0) }
-        default: return .screen(app: app)
-        }
-    }
-
     /// The app a delegated action brings to the front, if it opens one. Menu commands, scrolls
     /// and going back keep the pin.
     static func openedApp(by action: Action) -> (@Sendable (AppIdentity) -> Bool)? {
@@ -790,20 +665,6 @@ public actor ActionRunner {
         return "The screen changed before I could \(verb)\(plain[space...]), so nothing was \(done)."
     }
 
-    /// The card's verb, from the action's type only.
-    static func actionKind(_ action: AgentAction) -> ConfirmationActionKind {
-        switch action {
-        case .click: return .click
-        case .type: return .type
-        case .key(let combo) where combo.key == .named(.return) || combo.key == .named(.enter): return .pressReturn
-        case .delegate(let c): return ConfirmationActionKind(c.action)
-        case .key, .scroll, .holdModifiers, .releaseModifiers: return .other
-        }
-    }
-
-    /// After a Yes, the fresh screen raised something the card did not show.
-    public static let changedWhileAnswering = "The screen changed while you were answering, so nothing was done."
-
     /// Panel sentences for failures inside SpaceWalk (Pam). The details go to the notes only.
     public static let notFound = "I couldn't find that on screen, so nothing was done."
     public static let internalFault = "Something went wrong inside SpaceWalk, so nothing was done."
@@ -821,8 +682,6 @@ public actor ActionRunner {
     public static let stoppedNotice = "Stopped."
     public static let isPaused = "SpaceWalk is paused, so nothing was done."
     public static let wasStopped = "SpaceWalk was stopped, so nothing was done."
-    public static let saidNo = "You said no, so nothing was done."
-    public static let noAnswer = "You didn't answer in time, so nothing was done."
 
     /// The cursor's label: a verb and the target's visible name ("Click Export", "Type in
     /// Search"). Never an element id, `Action.summary` or the text being typed.
@@ -1091,25 +950,21 @@ public actor ActionRunner {
         if let ownPid, o.targetPid == ownPid, !pointerBorrowed { return }
         // Drive mode: during a request any input of the user's cancels, as with the pointer borrowed.
         if o.cancels(targetApp: targetApp, pointerBorrowed: pointerBorrowed || (allowPointer && openTasks > 0)) {
-            takeOver(reason: nil, taskAppInFront: !(o.kind == .appActivated && o.targetPid != targetApp))
+            takeOver()
         }
     }
 
     /// The user took over (see `InputObservation.cancels`): cancel every queued action and pause.
-    public func takeOver(reason: String? = nil) { takeOver(reason: reason, taskAppInFront: true) }
-
-    private func takeOver(reason: String?, taskAppInFront: Bool) {
+    public func takeOver(reason: String? = nil) {
         guard state == .ready || state == .running else { return }
         let dropped = cancelAll()
         lastCut = .takeover
-        state = .paused
+        state = .ready
+        beginTask()
         stopReadingText()
         note(.tookOver(dropped: dropped))
-        // The ring and its Clear square mark where SpaceWalk stopped. Over another app's window
-        // they would mark the wrong thing, so then they get no position (Pam).
-        cursor(AgentCursorState(.paused, at: taskAppInFront && cursorShown ? lastPoint : nil))
-        // The struck-through steps in the panel show what was dropped (wireframe 04).
-        onEvent(.cancelled(reason: reason ?? Self.pausedByYou))
+        cursor(AgentCursorState(.idle, at: nil))
+        onEvent(.cancelled(reason: "Stopped"))
     }
 
     /// At once: the request itself ends only when its decider has answered.
@@ -1147,8 +1002,6 @@ public actor ActionRunner {
     @discardableResult
     private func cancelAll() -> Int {
         epoch += 1
-        openQuestion?.resolve(.no)   // the card goes now; its asking task is cancelled
-        openQuestion = nil
         let n = queue.count
         queue.removeAll()
         held = []
@@ -1173,7 +1026,7 @@ public struct GatedExecutor: Executing {
 
     /// `Candidate.tier` is fixed by the action's kind (every click is `.gated`), not rated by a
     /// model, so it does not raise the step: the locked list judges what is clicked.
-    /// `riskHigh` is the decider's own rating of the step, which does raise it to a confirmation.
+    /// `riskHigh` is the decider's own rating of the step, recorded independently of confidence.
     public static func steps(for c: Candidate, span: Range<Int>? = nil, decided: Element? = nil, on seen: Observation? = nil, riskHigh: Bool = false, unsure: Bool = false, app: AppIdentity? = nil) -> [ActionRunner.Step] {
         func step(_ a: AgentAction) -> ActionRunner.Step {
             var s = ActionRunner.Step(a, modelRiskHigh: riskHigh, modelUnsure: unsure, origin: c, span: span, decided: decided, app: app)
@@ -1219,7 +1072,6 @@ public struct GatedExecutor: Executing {
         case .delegated(let o): return o
         // A refusal is one sentence for the panel (Pam): no "refused:" in front of it.
         case .refused(let why): return out(.failed, why)
-        case .declined(let a): return out(.failed, a == .timedOut ? ActionRunner.noAnswer : ActionRunner.saidNo)
         // Every reason is a full sentence; the panel shows it as it is.
         case .cancelled(let why): return out(.failed, why)
         case .failed(let why): return out(.failed, why)

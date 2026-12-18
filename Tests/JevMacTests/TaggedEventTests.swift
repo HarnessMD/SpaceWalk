@@ -115,8 +115,8 @@ struct TaggedEventTests {
         let runner = ActionRunner(sink: sink, perception: StillScreen(screen))
         await runner.enqueue([.init(.type(text: "milk", elementId: nil)), .init(.key(.named(.delete, .command)))])
         let results = await runner.run()
-        #expect(results.map(\.1) == [.done, .declined(.no)], "cmd+delete waits for a Yes the default never gives")
-        #expect(log.all.count == 2)
+        #expect(results.map(\.1) == [.done, .done])
+        #expect(log.all.count == 4)
         // Feeding our own posted events back as the monitor would is not a takeover.
         for (ev, _) in log.all { await runner.observe(CGEventFactory.observation(ev, type: .keyDown)) }
         #expect(await runner.state == .ready)

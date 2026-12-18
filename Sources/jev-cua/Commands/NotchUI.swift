@@ -64,7 +64,6 @@ final class NotchWindow: NSObject, OverlayRenderer {
     var onClick: (() -> Void)? { didSet { shape.onClick = onClick } }
     var onMute: (() -> Void)?
     var onStop: (() -> Void)?
-    var onResume: (() -> Void)?
     var pauseReason: String? {
         didSet {
             guard oldValue != pauseReason else { return }
@@ -182,7 +181,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     func finish(_ notice: String?, unverified: Bool) {
         transient = notice ?? (unverified ? "Finished" : "Done")
         done = notice != nil ? false : unverified ? nil : true
-        scheduleFold(seconds: notice == nil ? 1.8 : 4)
+        scheduleFold(seconds: notice == "Stopped" ? 2 : notice == nil ? 1.8 : 4)
         update()
     }
 
@@ -206,8 +205,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
             if pauseExpanded || hovering {
                 glyph = "Ⅱ"
                 text = pauseReason
-                label = "Resume"
-                action = onResume
+
             }
         } else if let step = model.chips.last(where: { $0.state == .running }) {
             text = step.label

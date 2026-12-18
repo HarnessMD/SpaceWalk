@@ -78,8 +78,7 @@ import Testing
         #expect(events.all.last == .armed(nil))
     }
 
-    /// Item 2c: before this, a pending confirmation never lapsed.
-    @Test func anUnansweredConfirmationLapses() async {
+    @Test func sendActsOnceWithoutPendingConfirmation() async {
         let clock = ManualClock()
         let perception = FakePerception()
         let executor = FakeExecutor(perception: perception)
@@ -87,17 +86,11 @@ import Testing
         let session = CommandSession(decider: FakeJev(), perception: perception, executor: executor, log: RunLog.discarding(), clock: clock, onEvent: { events.add($0) })
         await session.handleTranscript(TranscriptRevision(utteranceId: "u1", text: "send it press enter", isFinal: true, at: clock.now()))
         await drain(session)
-        #expect(await session.pendingCandidate?.action.kind == "press_enter")
-        clock.advance(ms: Double(Config.candidateTtlMs) - 500)
-        await session.tick()
-        #expect(await session.pendingCandidate != nil, "still inside the window")
-        clock.advance(ms: 600)
-        await session.tick()
-        #expect(await session.pendingCandidate == nil, "lapsed")
-        #expect(events.all.contains(.notice("confirmation lapsed: Return")))
+        #expect(await session.pendingCandidate == nil)
+        #expect(executor.summaries.count == 1)
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "confirm", isFinal: true, at: clock.now()))
         await drain(session)
-        #expect(executor.summaries.isEmpty, "a late confirm runs nothing")
+        #expect(executor.summaries.count == 1, "a late confirm runs nothing")
     }
 
     /// Item 3d: answered in code, with the front app's examples, and no model call.

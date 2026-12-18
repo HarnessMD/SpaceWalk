@@ -55,12 +55,12 @@ struct TypedSessionTests {
         #expect(Self.notices(box).isEmpty, "the step's own sentence is enough")
     }
 
-    @Test func aNoToAHighRiskStepEndsTheLoop() async {
+    @Test func highRiskDoesNotAsk() async {
         let (session, _, sink, confirmer, box) = await Self.make([TypedLoopTests.button], ScriptedDecider([.pick("click_element", risk: .high)]))
         await session.replan("new note")
-        #expect(await confirmer.asked.count == 1, "the model's high risk asks first")
-        #expect(await sink.events.isEmpty)
-        #expect(Self.results(box).map(\.detail) == [ActionRunner.saidNo])
+        #expect(await confirmer.asked.isEmpty)
+        #expect(await !sink.events.isEmpty)
+        #expect(Self.results(box).map(\.status) == [.acknowledged])
     }
 
     @Test func aDecisionFromBeforeAStopNeverRunsEvenAfterResume() async {
@@ -91,7 +91,7 @@ struct TypedSessionTests {
         await session.replan("new note")
         await second.withLock { $0 }?.value
         #expect(await sink.events.isEmpty, "the first request's decision came too late")
-        #expect(Self.notices(box) == ["I couldn't find what I need on screen, so I stopped."], "only the second request reports")
+        #expect(Self.notices(box) == ["Failed: I couldn't find what I need on screen, so I stopped."], "only the second request reports")
     }
 
     /// On a screen where the user can move to Mail while a step is being decided.
@@ -119,7 +119,7 @@ struct TypedSessionTests {
             if n == 2 { screen.state.withLock { $0.quit = true } }
         }
         await session.replan("new note")
-        #expect(Self.notices(box) == ["I can't read Notes right now, so I stopped."])
+        #expect(Self.notices(box) == ["Failed: I can't read Notes right now, so I stopped."])
     }
 
     @Test func aStepDecidedInOneAppNeverRunsInAnother() async {
@@ -173,13 +173,11 @@ struct TypedSessionTests {
         #expect(box.events.withLock { $0.contains(.agentCursor(AgentCursorState(.acting, label: "Open Safari"))) })
     }
 
-    @Test func aDryRunStillAsksAndAYesOnlyShowsTheStep() async {
-        // Return with no field in focus could press any default button, so the gate asks. A dry run keeps the gate.
+    @Test func aDryRunShowsBothStepsWithoutAsking() async {
         let script: [ScriptedDecider.Choice] = [.pick("press_escape"), .pick("press_enter"), .done]
         let (no, _, refused) = await Self.dry([TypedLoopTests.button], script)
         await no.replan("press escape and then enter")
-        #expect(Self.results(refused).map(\.status) == [.acknowledged, .failed])
-        #expect(Self.results(refused).last?.detail == ActionRunner.saidNo)
+        #expect(Self.results(refused).map(\.status) == [.acknowledged, .acknowledged])
         let (yes, _, approved) = await Self.dry([TypedLoopTests.button], script, answer: .yes)
         await yes.replan("press escape and then enter")
         #expect(Self.notices(approved) == ["Dry run, nothing was sent. 1. Press Escape. 2. Press Return."])

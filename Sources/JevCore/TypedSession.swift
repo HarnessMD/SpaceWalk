@@ -90,7 +90,12 @@ public actor TypedSession: Replanning {
         let task = Task { [onEvent, log] in
             let end = await work(loop)
             log?.log("request_end", ["end": .string(Self.token(for: end))])
-            if let sentence = Self.sentence(for: end) { onEvent(.notice(sentence)) }
+            if let sentence = Self.sentence(for: end) {
+                switch end {
+                case .shown, .alreadyOpen: onEvent(.notice(sentence))
+                default: onEvent(.notice("Failed: " + sentence.split(whereSeparator: { $0.isNewline }).joined(separator: " ")))
+                }
+            }
         }
         current = task
         await task.value

@@ -918,7 +918,6 @@ final class RunUI: NSObject {
     func bindNotch(_ host: PanelHost, handsFree: HandsFree?) {
         guard let notch = renderer as? NotchWindow else { return }
         notch.onStop = { host.stopAll() }
-        notch.onResume = { host.resume() }
         notch.handsFree = handsFree
         notch.onMute = { handsFree?.setMuted(true) }
         notchListening = handsFree?.objectWillChange.sink { [weak self, weak notch, weak handsFree] in

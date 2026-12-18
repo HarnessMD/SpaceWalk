@@ -10,7 +10,6 @@ import SwiftUI
 /// - The live sink refuses all input unless `LiveInput` allows it: the VM variable, or the "Live actions"
 ///   menu switch, which the person turns on and confirms in the running app (`setLive`).
 /// - Drive mode is off.
-/// - Locked actions ask on Darrell's confirmation card inside the panel: only Yes approves, once; no answer within the runner's deadline is No.
 /// - No picture reaches a model. The perception reads text from the screen on this Mac while a request runs, and
 ///   only that text goes to the decider, which can be a hosted one (the person's yes, 18 December 2026).
 ///
@@ -20,7 +19,6 @@ import SwiftUI
 /// A dry run (the default outside a VM with live input on) sends nothing, so there is nothing to take over:
 /// it opens without watching the keyboard and mouse, and without that permission. A line says it is one.
 /// Turning the switch on starts the watching first, and fails without the permission.
-/// The confirmation card still asks, and a Yes there only lets the dry run show that step.
 @MainActor
 final class TypedPanelUI {
     let panel: TypedPanel
@@ -46,7 +44,7 @@ final class TypedPanelUI {
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, confirmer: cards.asker, lock: lock, apps: InstalledApps.entries(),
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: InstalledApps.entries(),
                                dryRun: dryRun && !LiveInput.isSwitchedOn, log: log) { event in
             Task { @MainActor in
                 ui.apply(event)

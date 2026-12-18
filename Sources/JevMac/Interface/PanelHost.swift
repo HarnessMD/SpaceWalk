@@ -214,6 +214,7 @@ public final class PanelHost: PanelCommands {
                     step = s.label
                     if runState == .ready || runState == .running { activity = .acting(step: step ?? "") }
                 case .showing:
+                    guard !interrupted else { continue }
                     // Drive off, "Look here": the cursor marks the target and nothing is clicked.
                     step = s.label
                     if runState == .ready || runState == .running { activity = .showing(target: step ?? "") }
@@ -233,7 +234,7 @@ public final class PanelHost: PanelCommands {
                     if completedSteps.count > 20 { completedSteps.removeFirst() }
                     step = nil
                 } else if !interrupted {
-                    notice = outcome.result.detail
+                    notice = "Failed: " + outcome.result.detail.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
                 } else if outcome.result.detail == ActionRunner.tookOverDuring {
                     // Cut off partway by the user: keep the half-done warning as the Paused reason.
                     reason = outcome.result.detail
@@ -247,6 +248,7 @@ public final class PanelHost: PanelCommands {
                 taskApp = app; visibility = v
             case .cancelled(let why):
                 reason = why
+                if why == "Stopped" { notice = why; activity = .ready; step = nil }
                 interrupted = true
                 changed = true
             default: break

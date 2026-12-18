@@ -48,7 +48,7 @@ public struct SimplePanel: View {
                             listening: mic.listening, muted: mic.muted, call: mic.otherAppHasMic ? mic.line : nil,
                             hold: mic.isOn ? nil : startup.shortcut.display, draft: $draft,
                             mute: mic.toggleMute, edit: { editing = true }, stop: host.stopAll,
-                            resume: host.resume, dismiss: { dismissed = true }, submit: host.submit)
+                            dismiss: { dismissed = true }, submit: host.submit)
             }
         }
         .onChange(of: host.notice) { dismissed = false }
@@ -86,7 +86,7 @@ struct TaskSurface: View {
     let call: String?
     let hold: String?
     @Binding var draft: String
-    let mute, edit, stop, resume, dismiss: () -> Void
+    let mute, edit, stop, dismiss: () -> Void
     let submit: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -213,15 +213,7 @@ struct TaskSurface: View {
         if activity.active {
             Button(action: stop) { Label("Stop", systemImage: "stop.fill").frame(minWidth: 78) }
                 .buttonStyle(.borderedProminent).tint(.red)
-            if case .paused = activity {
-                Spacer(minLength: 0)
-                if listening && hold == nil {
-                    Text("or say “SpaceWalk” and what you want.")
-                        .font(.callout).multilineTextAlignment(.center)
-                    Spacer(minLength: 0)
-                }
-                Button("Resume", action: resume).buttonStyle(.borderedProminent)
-            } else { Text(listening && hold == nil ? "or press Esc twice, or say “stop”" : "or press Esc twice").foregroundStyle(.secondary) }
+            Text(listening && hold == nil ? "or press Esc twice, or say “stop”" : "or press Esc twice").foregroundStyle(.secondary)
         } else if notice != nil && heard == nil {
             Spacer()
             Button("Dismiss", action: dismiss)

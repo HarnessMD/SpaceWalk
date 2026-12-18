@@ -30,8 +30,8 @@ struct TypedPanelTests {
         await panel.host.pending?.value
         for _ in 0..<20 { await Task.yield() }
         await panel.host.sync()
-        #expect(panel.host.notice == "I couldn't decide what to do next, so I stopped.")
-        #expect(forwarded.all.contains(.notice("I couldn't decide what to do next, so I stopped.")), "RunUI gets the loop's events too")
+        #expect(panel.host.notice == "Failed: I couldn't decide what to do next, so I stopped.")
+        #expect(forwarded.all.contains(.notice("Failed: I couldn't decide what to do next, so I stopped.")), "RunUI gets the loop's events too")
         #expect(panel.perception.targetPid == 7, "the loop looked through the shared perception")
         #expect(await panel.host.runner.state == .ready)
     }
@@ -43,8 +43,8 @@ struct TypedPanelTests {
         await panel.host.sync()
         panel.host.handle(.notice("Nothing changed on screen, so I stopped."))
         await panel.host.sync()
-        #expect(panel.host.notice == nil)
-        #expect(panel.host.takenOver == ActionRunner.pausedByYou)
+        #expect(panel.host.notice == "Stopped")
+        #expect(panel.host.takenOver == nil)
     }
 
     /// Always the first step on offer of one kind.

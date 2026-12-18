@@ -31,7 +31,7 @@ extension StepCandidates {
             matches = choices.indices.contains(index) ? [choices[index]] : []
         }
         if matches.isEmpty { matches = lists }
-        guard matches.count == 1, let e = matches.first, !Config.isDenied(text: e.text),
+        guard matches.count == 1, let e = matches.first, authorized(e.text, by: raw),
               e.checked != true, e.role != "checkbox" || e.checked == false, e.hasTwin != true, !Policy.closesMoreThanATab(e, transcript: raw) else { return [] }
         return [Candidate(id: "c01", snapshotId: o.snapshotId, action: .clickElement(elementId: e.id),
                           targetElementId: e.id, expectedPostcondition: lists.contains(where: { $0.id == e.id })

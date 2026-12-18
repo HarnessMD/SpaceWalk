@@ -203,14 +203,8 @@ public actor CommandSession {
     private var previousIntent: String?
     private var lastChangeAt: TimeInterval = 0
     private var lastQuietAt: TimeInterval = 0
-    private var pending: Candidate?
-    private var pendingRevision: Int = 0
     /// A `.wait` that asked to be re-evaluated: the tick re-decides once this time has passed.
     private var retryAt: TimeInterval?
-    /// Badge choices after a `.disambiguate` decision: a spoken number resolves in code.
-    private var choices: (elements: [Element], observation: Observation)?
-    /// When the pending confirmation was asked; it lapses after `candidateTtlMs`.
-    private var pendingAt: TimeInterval = 0
     /// Non-nil while Jev is unreachable: the overlay shows it until the next answer arrives.
     private var outage: String?
     /// Requests in a row that got no answer. One stall is not an outage (through AI Gateway the
@@ -301,17 +295,6 @@ public actor CommandSession {
         lastChangeAt = now
         retryAt = nil
         guard let u = utterance else { return }
-        // Numbered badges on screen: "two" / "the second one" picks in code, no model call.
-        if let c = choices, let n = Self.spokenChoice(rev.text, count: c.elements.count) {
-            let e = c.elements[n - 1]
-            choices = nil; onEvent(.disambiguation(nil))
-            consumedPrefix = u.rawText; consumedGen += 1
-            let candidate = Candidate(id: Ident.make("c"), snapshotId: c.observation.snapshotId, action: .clickElement(elementId: e.id),
-                                      targetElementId: e.id, expectedPostcondition: "'\(e.text)' pressed", label: e.text)
-            log.log("choice", ["number": .number(Double(n)), "element": .string(e.id)])
-            await dispatch(candidate, observation: c.observation, utteranceId: u.id, revision: u.revision, decidedAt: now)
-            return
-        }
         guard let unconsumed = Transcript.stripConsumed(raw: u.rawText, consumedPrefix: consumedPrefix) else {
             log.log("revision_ignored", ["reason": "does not align with consumed prefix", "text": log.text(u.rawText)])
             return
@@ -339,7 +322,6 @@ public actor CommandSession {
     /// waiting utterance once the silence window has passed.
     public func tick() async {
         let now = clock.now()
-        expirePending(now: now)
         guard let u = utterance, inFlight == nil, !executing else { return }
         let silent = silentMs(now: now)
         // Armed for exactly these words: the commit window decides, on the answers in hand.
@@ -391,23 +373,18 @@ public actor CommandSession {
         inFlight?.cancel(); inFlight = nil; inFlightRevision = nil
         scheduled?.cancel(); scheduled = nil
         replacedFinals = []; finalSettled = true   // the user cancelled: nothing to report
-        pending = nil
         disarm()
-        if choices != nil { choices = nil; onEvent(.disambiguation(nil)) }
         onEvent(.cancelled(reason: why.sentence))
-        onEvent(.pendingConfirmation(nil))
         log.log("cancel", ["reason": .string(why.rawValue)])
         await lock?.stopOthers(than: .voice, why)
     }
 
-    public var pendingCandidate: Candidate? { pending }
+    public var pendingCandidate: Candidate? { nil }
 
     /// True when the current utterance has no unconsumed words left (or there is none).
     public var isConsumedEntirely: Bool { utterance.map(isConsumedEntirely) ?? true }
 
     /// The controller closed the utterance (silence boundary, pause): stop deciding on it.
-    /// Executions already dispatched finish; a pending confirmation survives so "confirm"
-    /// can still arrive as the next utterance.
     public func endUtterance(reason: String) {
         guard let u = utterance else { return }
         scheduled?.cancel(); scheduled = nil
@@ -438,16 +415,6 @@ public actor CommandSession {
         log.log("undo", ["action": log.text(u.action.summary)])
         let c = Candidate(id: Ident.make("c"), snapshotId: obs.snapshotId, action: inverse, expectedPostcondition: "reversed \(u.action.summary)")
         await dispatch(c, observation: obs, utteranceId: utterance?.id ?? "undo", revision: utterance?.revision ?? 0, decidedAt: clock.now(), spoken: false)
-    }
-
-    /// A confirmation nobody answered lapses (review 2026-09-28, item 2c): before this, a "yes"
-    /// minutes later still ran it, and the notch stayed open on the prompt.
-    private func expirePending(now: TimeInterval) {
-        guard let p = pending, (now - pendingAt) * 1000 >= Double(JevCore.Config.candidateTtlMs) else { return }
-        pending = nil
-        log.log("pending_expired", ["action": log.text(p.action.summary)])
-        onEvent(.pendingConfirmation(nil))
-        onEvent(.notice("confirmation lapsed: \(p.action.humanLabel)"))
     }
 
     /// Reports an outage once when it starts and once when Jev answers again.
@@ -549,7 +516,6 @@ public actor CommandSession {
     public var isIdle: Bool { inFlight == nil && scheduled == nil && !executing && !rerunRequested }
 
     private func runDecision(utteranceId: String, revision: Int, unconsumed: String, isFinal: Bool, silent: Double, stable: Double, trigger: String) async {
-        expirePending(now: clock.now())
         let observation = await perception.observe()
         // The screen is locked: nothing may run, and nothing said near a locked Mac goes to Jev.
         if observation.app.bundleId == JevCore.Config.lockScreenBundleId {
@@ -558,10 +524,14 @@ public actor CommandSession {
             return
         }
         if screenLocked { screenLocked = false; log.log("screen_unlocked") }
+        if observation.localOnly {
+            if isFinal { onEvent(.notice("Failed: Local input required.")) }
+            return
+        }
         let spans = Spans.extract(from: unconsumed)
         var ctx = DecisionContext(rawTranscript: unconsumed, isFinal: isFinal, frontmostApp: observation.app.name,
                                   frontmostBundleId: observation.app.bundleId, focusedField: observation.focusedField,
-                                  pendingConfirmation: pending?.action.summary, recentActions: recentActions,
+                                  pendingConfirmation: nil, recentActions: recentActions,
                                   elements: observation.elements, installedApps: Questions.relevantInstalledApps(config.installedApps, transcript: unconsumed),
                                   runningApps: config.runningApps)
         ctx.offscreen = observation.offscreen
@@ -618,7 +588,7 @@ public actor CommandSession {
         let intent = resp.answers["intent"]?.choice?.choice ?? "none"
         let input = PolicyInput(answers: resp.answers, spans: spans, context: superseded ? { var c = ctx; c.isFinal = false; return c }() : ctx,
                                 silentMs: superseded ? 0 : silent, intentStable: previousIntent == intent,
-                                pending: pending, snapshotId: observation.snapshotId, transcriptStableMs: superseded ? 0 : stable)
+                                pending: nil, snapshotId: observation.snapshotId, transcriptStableMs: superseded ? 0 : stable)
         let policy = Policy.evaluate(input)
         previousIntent = intent
 
@@ -637,7 +607,7 @@ public actor CommandSession {
             // Everything `jev-cua replay` needs to re-run the policy with current thresholds.
             record["replay"] = .object(["answers": .encoding(resp.answers), "spans": .encoding(spans), "context": .encoding(input.context),
                                         "silent_ms": .number(input.silentMs), "intent_stable": .bool(input.intentStable),
-                                        "pending": pending.map { .encoding($0) } ?? .null, "snapshot": .string(observation.snapshotId)])
+                                        "pending": .null, "snapshot": .string(observation.snapshotId)])
         }
         log.log("decision", record)
         onEvent(.decided(decision, summary: policy.summary, candidate: policy.candidate))
@@ -645,25 +615,17 @@ public actor CommandSession {
         // Only the current utterance may act.
         guard utterance?.physicalId == utteranceId else { return }
         // A new command while badges are showing means the user moved on.
-        if choices != nil, policy.outcome.name == "act" || policy.outcome.name == "confirm" { choices = nil; onEvent(.disambiguation(nil)) }
         switch policy.outcome {
         case .act:
             guard let candidate = policy.candidate else { return }
             armed = nil   // no event: the dispatch's chip takes the ghost chip's place
             let remainder = consume(policy.commandSpan ?? unconsumed, of: unconsumed)
-            if pending?.id == candidate.id { pending = nil; onEvent(.pendingConfirmation(nil)) }
             await dispatch(candidate, observation: observation, utteranceId: utteranceId, revision: revision, decidedAt: t0)
-            if Transcript.wordCount(remainder) >= 2 { rerunRequested = true }
-        case .confirm:
-            guard let candidate = policy.candidate else { return }
-            disarm()
-            let remainder = consume(policy.commandSpan ?? unconsumed, of: unconsumed)
-            pending = candidate; pendingRevision = revision; pendingAt = clock.now()
-            onEvent(.pendingConfirmation(candidate))
             if Transcript.wordCount(remainder) >= 2 { rerunRequested = true }
         case .ignore(let reason):
             disarm()
-            if reason == "cancelled" { _ = consume(unconsumed, of: unconsumed); pending = nil; onEvent(.pendingConfirmation(nil)) }
+            if reason == "ambiguous target" { onEvent(.notice("Failed: Ambiguous target.")) }
+            if reason == "cancelled" { _ = consume(unconsumed, of: unconsumed) }
             // Chatter judged on a committed clause is done with: consume it so a command that
             // follows in the same breath is judged on its own words ("...go after it | open the
             // Notes app" needed a repeat on 2026-09-20). A partial is left alone: it may still
@@ -680,12 +642,6 @@ public actor CommandSession {
                 updateArmed(policy: policy, input: input, utteranceId: utteranceId, revision: revision, unconsumed: unconsumed, isFinal: isFinal,
                             observation: observation, spans: spans, resp: resp)
             }
-        case .disambiguate(let ids):
-            disarm()
-            _ = consume(policy.commandSpan ?? unconsumed, of: unconsumed)
-            let els = ids.compactMap { id in observation.elements.first { $0.id == id } }
-            choices = (els, observation)
-            onEvent(.disambiguation(els))
         }
     }
 

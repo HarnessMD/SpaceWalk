@@ -11,7 +11,7 @@ public actor TypedLoop {
         public var span: Range<Int>?
         /// The model's view, which can only make the gate stricter.
         public var riskHigh: Bool
-        /// The decider's own probability for this step is below `confidenceFloor`: the gate asks first.
+        /// The decider's own probability for this step is below `confidenceFloor`: the gate refuses it.
         public var unsure: Bool
         public var observation: Observation
         /// The runner's mark from before the decision.
@@ -138,8 +138,9 @@ public actor TypedLoop {
         shown = []
         let mine = epoch, dry = dryRun()
         running += 1
+        let requestMark = await mark()
         await perception.readText(true)
-        let end = await go(raw, mine, dry, input)
+        let end = await go(raw, mine, dry, input, requestMark)
         running -= 1
         if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, end != .tooSlow, !shown.isEmpty else { return end }
@@ -149,7 +150,7 @@ public actor TypedLoop {
         }
     }
 
-    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double) async -> End {
+    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
@@ -168,7 +169,7 @@ public actor TypedLoop {
         while true {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             let model = decider.name
-            let mark = await mark()
+            guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
             if previous == nil { await perception.prepareFirstLook(app: front) }
             else { await perception.invalidate() }
@@ -210,6 +211,17 @@ public actor TypedLoop {
             var batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: candidates, spans: spans,
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
+            if seen.localOnly {
+                guard last == nil else { return changed ? .done : .unchanged }
+                guard let pick = StepCandidates.localInput(raw, on: seen, spans: spans, candidates: batch.candidates) else { return .stuck }
+                let span = pick.payload.flatMap { spans.payload(text: $0)?.range }
+                if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: pick)) { return .cancelled }
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                let outcome = await run(Pick(candidate: pick, span: span, riskHigh: false, unsure: false, observation: seen,
+                                             mark: mark, trigger: trigger, lastStepEnded: ended))
+                if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                return dryRun ? .shown([pick.plainWords]) : .done
+            }
             if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
                 guard await isCurrent(mine, mark) else { return .cancelled }
                 switch target {
@@ -284,7 +296,10 @@ public actor TypedLoop {
                 guard waits <= limits.waits else { return .stuck }
                 try? await Task.sleep(for: .milliseconds(limits.waitMs))
             case .candidate(let id):
+                guard answer.actionP >= Self.confidenceFloor else { return .undecided }
                 guard var pick = batch.candidates.first(where: { $0.id == id }) else { return .stuck }
+                if case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return .stuck }
+                if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return .stuck }
                 let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
                 if case .typeText(_, let placement) = pick.action {
                     guard let span else { return .stuck }
@@ -304,7 +319,7 @@ public actor TypedLoop {
                 if let speech = SpeechTiming.current {
                     guard await speech.waitIfNeeded(for: pick), await isCurrent(mine, mark) else { return .cancelled }
                 }
-                let selection = Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: !(answer.actionP >= Self.confidenceFloor), observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended)
+                let selection = Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: false, observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended)
                 let outcome = await HostedStep.$current.withValue(dryRun ? nil : attempt) { await run(selection) }
                 if attempt?.missed == true {
                     guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }

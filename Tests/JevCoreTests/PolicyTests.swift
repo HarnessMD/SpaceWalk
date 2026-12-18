@@ -70,13 +70,13 @@ import Testing
         #expect(r.candidate?.humanLabel == "Click “Take Photo”", "the chip names the element, not its id")
     }
 
-    @Test func ambiguousClickTargetDisambiguates() {
+    @Test func ambiguousClickTargetFails() {
         var i = input("click the button", isFinal: true, intent: "click_element", mutate: { a in
             a["click_target"] = self.target("e01", probs: ["e01": 0.46, "e02": 0.44, "none": 0.1], conf: 0.2)
         })
         i.context.elements = elements()
         let r = Policy.evaluate(i)
-        #expect(r.outcome == .disambiguate(candidateIds: ["e01", "e02"]))
+        #expect(r.outcome == .ignore(reason: "ambiguous target"))
         #expect(r.candidate == nil)
     }
 
@@ -206,7 +206,7 @@ import Testing
         let noField = Policy.evaluate(input("type hello", isFinal: true, intent: "type_text", span: "hello"))
         #expect(noField.outcome == .wait(reason: "no field focused", retryInMs: nil))
         let secure = Policy.evaluate(input("type hello", isFinal: true, intent: "type_text", field: FocusedField(role: "textfield", secure: true), span: "hello"))
-        #expect(secure.outcome.name == "wait")
+        #expect(secure.outcome.name == "act")
         let ok = Policy.evaluate(input("type hello", isFinal: true, intent: "type_text", field: FocusedField(role: "textarea"), span: "hello"))
         #expect(ok.candidate?.action == .typeText(text: "hello"))
     }
@@ -244,27 +244,25 @@ import Testing
         #expect(catalog.candidate?.action == .openSite(url: "https://en.wikipedia.org/wiki/Main_Page", label: "wikipedia"))
     }
 
-    @Test func gatedTierAsksForConfirmationWhenDestructive() {
-        // press_enter is gated; with destructive high it needs a spoken confirm.
+    @Test func destructiveRatingDoesNotPrompt() {
         let r = Policy.evaluate(input("press enter", isFinal: true, intent: "press_enter", destructive: 0.8))
-        #expect(r.outcome.name == "confirm")
+        #expect(r.outcome.name == "act")
         let safe = Policy.evaluate(input("press enter", isFinal: true, intent: "press_enter", destructive: 0.1))
         #expect(safe.outcome.name == "act")
     }
 
-    @Test func pendingConfirmationIsResolvedByConfirmOrCancel() {
+    @Test func oldPendingActionsCannotBeRevived() {
         let pending = Candidate(id: "p1", snapshotId: "s", action: .pressEnter, expectedPostcondition: "")
         let yes = Policy.evaluate(input("confirm", isFinal: true, intent: "confirm", pending: pending))
-        #expect(yes.outcome == .act(candidateId: "p1"))
+        #expect(yes.candidate == nil)
         let no = Policy.evaluate(input("cancel", isFinal: true, intent: "cancel", pending: pending))
-        #expect(no.outcome == .ignore(reason: "cancelled"))
+        #expect(no.candidate == nil)
     }
 
-    @Test func denyListBlocksTypingInDeniedApps() {
+    @Test func localTypingIsAllowedInMessagingApps() {
         let r = Policy.evaluate(input("type hello", isFinal: true, intent: "type_text", field: FocusedField(role: "textarea"),
                                       bundle: "com.apple.MobileSMS", span: "hello"))
-        #expect(r.outcome.name == "ignore")
-        #expect(r.reasons.last?.name == "deny_list")
+        #expect(r.outcome.name == "act")
     }
 
     @Test func scrollAmountFromScore() {
@@ -332,12 +330,12 @@ import Testing
         i.context.menus = [MenuItem(id: "m01", path: "File › New Window"), MenuItem(id: "m03", path: "File › Close Window")]
         let r = Policy.evaluate(i)
         #expect(r.candidate?.action == .menuItem(id: "m03", path: "File › Close Window"))
-        // A destructive menu path is denied even when Jev picks it confidently.
+        // The user explicitly requested deletion.
         var j = input("delete the note", isFinal: true, intent: "menu_item", mutate: { a in
             a["menu_target"] = self.target("m09", probs: ["m09": 0.95, "none": 0.05], conf: 0.9)
         })
         j.context.menus = [MenuItem(id: "m09", path: "File › Move to Trash")]
-        #expect(Policy.evaluate(j).outcome.name == "ignore")
+        #expect(Policy.evaluate(j).outcome.name == "act")
         // No menu offered: waits rather than acting.
         let none = Policy.evaluate(input("save", isFinal: true, intent: "menu_item"))
         #expect(none.outcome.name == "wait")
@@ -541,8 +539,8 @@ import Testing
         #expect(Feedback.statusLine(for: speaking.outcome, reasons: speaking.reasons) == nil, "still talking")
         #expect(Feedback.engages(speaking.outcome))
         let missing = Policy.evaluate(input("google", isFinal: true, intent: "web_search", site: "google"))
-        #expect(Feedback.statusLine(for: missing.outcome, reasons: missing.reasons) == "search for what?")
-        #expect(Feedback.statusLine(for: .ignore(reason: "denied: element 'Delete'"), reasons: []) == "won't do that: element 'Delete'")
+        #expect(Feedback.statusLine(for: missing.outcome, reasons: missing.reasons) == "Failed: Incomplete request.")
+        #expect(Feedback.statusLine(for: .ignore(reason: "denied: element 'Delete'"), reasons: []) == "Failed: element 'Delete'")
         #expect(Feedback.statusLine(for: .act(candidateId: "c"), reasons: []) == "", "an act clears it; the chip carries it")
     }
 

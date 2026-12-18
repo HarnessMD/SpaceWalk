@@ -115,15 +115,7 @@ public enum AXWalker {
                 // Page content outranks browser chrome when the element cap bites.
                 let f = Found(element: e, ref: el, key: "\(role)|\(e.text)|\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width)),\(Int(frame.height))",
                               priority: inWeb || !isBrowserWindow ? 0 : 1)
-                if Config.isDenied(text: text) {
-                    if onScreen {
-                        var kept = e
-                        kept.id = String(format: "w%02d", result.withheld.count + 1)
-                        result.withheld.append(kept)
-                        result.shields.append(frame)
-                    }
-                }
-                else if onScreen { found.append(f) }
+                if onScreen { found.append(f) }
                 else if pressable, !text.isEmpty { offscreen.append(f) }
             }
             if node.role == kAXStaticTextRole, onScreen, !tooSmall, let frame = node.frame, let text = node.value ?? node.title, !text.isEmpty,

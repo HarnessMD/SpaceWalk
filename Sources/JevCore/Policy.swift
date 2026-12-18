@@ -93,18 +93,6 @@ public enum Policy {
         let window = commitWindowMs(intent: intent, input: input)
         let committed = ctx.isFinal || input.silentMs >= Double(window)
 
-        // 1. Pending confirmation.
-        if let pending = input.pending {
-            if intent == "confirm", conf >= Config.T.intentConfidence {
-                _ = check("intent", "confirm (\(fmt(conf)))", fmt(Config.T.intentConfidence), true, "pending action confirmed")
-                return result(.act(candidateId: pending.id), "confirmed: \(pending.action.summary)", candidate: pending)
-            }
-            if intent == "cancel", conf >= Config.T.intentConfidence {
-                _ = check("intent", "cancel (\(fmt(conf)))", fmt(Config.T.intentConfidence), true, "pending action cancelled")
-                return result(.ignore(reason: "cancelled"), "cancelled pending action")
-            }
-        }
-
         // 1b. A follow-up phrase: no verb of its own, but it supplies what the last action needs
         // ("open wikipedia" … "mark zuckerberg" searches Wikipedia; "open the notes app" … "Mark
         // Zuckerberg" types into the note). Jev judges the relation; code maps it onto the action.
@@ -228,17 +216,9 @@ public enum Policy {
         }
         guard let candidate = built.candidate else {
             if built.disambiguate.count >= 2 {
-                return result(.disambiguate(candidateIds: built.disambiguate), "which one? say a number (\(built.disambiguate.count) choices)")
+                return result(.ignore(reason: "ambiguous target"), "Failed: Ambiguous target.")
             }
             return result(.wait(reason: built.reason ?? "missing argument", retryInMs: nil), built.reason ?? "missing argument")
-        }
-
-        // 8. Gated tier and destructive.
-        if candidate.tier == .gated {
-            let d = a["destructive"]?.noul ?? 0
-            let safe = d < Config.T.destructive
-            _ = check("destructive", fmt(d), fmt(Config.T.destructive), safe, safe ? "reversible action" : "needs spoken confirmation")
-            if !safe { return result(.confirm(candidateId: candidate.id), "say confirm to \(candidate.action.summary)", candidate: candidate) }
         }
 
         // 9. Deny list re-check.
@@ -440,11 +420,11 @@ public enum CandidateBuilder {
             // when editable elements exist, so its absence means "focused or nothing".
             var target: String? = nil
             if let t = a["type_target"]?.choice, t.choice != Questions.targetFocused, t.choice != Questions.targetNone,
-               t.confidence >= Config.T.targetConfidence, let e = ctx.elements.first(where: { $0.id == t.choice && $0.editable && !$0.secure }) {
+               t.confidence >= Config.T.targetConfidence, let e = ctx.elements.first(where: { $0.id == t.choice && $0.editable }) {
                 reasons.append(GateReason(name: "type_target", value: "\(e.id) '\(e.text)' (\(fmt(t.confidence)))", threshold: fmt(Config.T.targetConfidence), pass: true, note: "named field"))
                 target = e.id
             }
-            let focusedOk = ctx.focusedField.map { !$0.secure && isEditable($0.role) } ?? false
+            let focusedOk = ctx.focusedField.map { isEditable($0.role) } ?? false
             guard target != nil || focusedOk else {
                 reasons.append(GateReason(name: "focused_field", value: ctx.focusedField?.role ?? "none", threshold: "editable, not secure", pass: false, note: "no field focused"))
                 return wait("no field focused")
@@ -503,7 +483,7 @@ public enum CandidateBuilder {
             reasons.append(GateReason(name: "click_target", value: "\(top.id) (\(fmt(t.confidence)), p \(fmt(top.p)))",
                                       threshold: "conf >= \(fmt(Config.T.targetConfidence)), p >= \(fmt(Config.T.targetTopProb))", pass: false,
                                       note: contenders.count >= 2 ? "ambiguous between \(contenders.count)" : "not confident"))
-            if contenders.count >= 2 { return Built(candidate: nil, reason: "which one?", disambiguate: contenders) }
+            if contenders.count >= 2 { return Built(candidate: nil, reason: "ambiguous target", disambiguate: contenders) }
             return wait("not sure which element")
 
 
@@ -580,7 +560,7 @@ public enum CandidateBuilder {
             return make(.webSearch(url: template.replacingOccurrences(of: "%s", with: query), query: phrase, site: entry.option), payload: phrase,
                         post: "active tab URL contains \(entry.option) search for the phrase")
         case .openApp, .newNote, .typeText, .clickElement, .pressEnter:
-            guard let field = ctx.focusedField, !field.secure, isEditable(field.role) else {
+            guard let field = ctx.focusedField, isEditable(field.role) else {
                 reasons.append(GateReason(name: "followup_target", value: ctx.focusedField?.role ?? "none", threshold: "editable field focused", pass: false, note: "nowhere to type"))
                 return Built(candidate: nil, reason: "no field focused")
             }
@@ -631,20 +611,17 @@ public enum CandidateBuilder {
     }
 
     static func isEditable(_ role: String) -> Bool {
-        ["textbox", "textarea", "textfield", "searchfield", "combobox", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role)
+        ["securetextfield", "textbox", "textarea", "textfield", "searchfield", "combobox", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role)
     }
 
     /// Deny list re-check on the built candidate (plan 9.4 step 9).
     public static func denial(for candidate: Candidate, context: DecisionContext) -> String? {
         switch candidate.action {
         case .clickElement(let id):
-            if let e = (context.elements + context.offscreen).first(where: { $0.id == id }), Config.isDenied(text: e.text) { return "element '\(e.text)'" }
-            if let b = context.frontmostBundleId, Config.denyApps.contains(b) { return "clicks inside \(context.frontmostApp)" }
-        case .typeText, .pressEnter:
-            if let b = context.frontmostBundleId, Config.denyApps.contains(b) { return "typing inside \(context.frontmostApp)" }
+            if let e = (context.elements + context.offscreen).first(where: { $0.id == id }),
+               !StepCandidates.authorized(e.text, by: context.rawTranscript) { return "unrequested action" }
         case .menuItem(_, let path):
-            if Config.isMenuDenied(path: path) { return "menu command '\(path)'" }
-            if let b = context.frontmostBundleId, Config.denyApps.contains(b) { return "menu commands inside \(context.frontmostApp)" }
+            if !StepCandidates.authorized(path, by: context.rawTranscript) { return "unrequested menu command" }
         default: break
         }
         return nil

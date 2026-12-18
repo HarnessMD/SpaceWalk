@@ -38,8 +38,8 @@ public enum Config {
         /// prevented a wrong fire; the confidence gate caught each transient (e.g. "open x" at
         /// 0.32). Above this confidence a single revision may fire; below it stability is required.
         public static let earlyHighConfidence = 0.85
-        public static let targetConfidence = 0.45   // else disambiguate
-        public static let targetTopProb = 0.35      // and the winner needs this much mass
+        public static let targetConfidence = 0.50   // else disambiguate
+        public static let targetTopProb = 0.50      // and the winner needs this much mass
         public static let spanConfidence = 0.35     // below this: wait, then search proceeds / type asks
         public static let destructive = 0.50        // above this on a gated action: spoken confirm
         public static let candidateCount = 3        // badges shown when ambiguous

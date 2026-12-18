@@ -58,13 +58,13 @@ public enum StepCandidates {
                 // A field without a label, such as a note's body, can be typed into only while it has the focus.
                 if let focused = o.focusedField, !focused.secure, !Config.isDenied(text: focused.label ?? "") { add(.typeText(text: text), payload: text, post: "the focused field contains the text") }
             }
-            let menus = o.menus.filter { !Config.isMenuDenied(path: $0.path) }.map { ($0, overlap($0.path, said)) }.filter { $0.1 > 0 }
+            let menus = o.menus.filter { authorized($0.path, by: raw) }.map { ($0, overlap($0.path, said)) }.filter { $0.1 > 0 }
             for (menu, _) in menus.sorted(by: { $0.1 > $1.1 }).prefix(maxMenus) { add(.menuItem(id: menu.id, path: menu.path), post: "the menu command ran") }
             if o.focusedField?.secure != true { add(.pressEnter, post: "the screen changed") }
             add(.pressEscape, post: "the screen changed")
             for d in [ScrollDirection.down, .up] { add(.scroll(direction: d, amount: .page), post: "the view scrolled \(d.rawValue)") }
             if Config.browserBundleIds.contains(o.app.bundleId) { add(.goBack, post: "the previous page is shown") }
-            for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && !Config.isDenied(text: e.text) {
+            for e in o.elements where !e.editable && !e.secure && !e.text.isEmpty && authorized(e.text, by: raw) {
                 // Static text does nothing when clicked. Text only seen as pixels may be a button. Two buttons side by
                 // side can be read as one line, so it is offered only when the request has every word of it, and
                 // only when nothing was cut from the list: another like it could be in the rest.
@@ -83,6 +83,43 @@ public enum StepCandidates {
             Candidate(id: String(format: "c%02d", i + 1), snapshotId: o.snapshotId, action: a.action, targetElementId: a.target?.id, payload: a.payload,
                       expectedPostcondition: a.post, label: a.target.map(\.text))
         }
+    }
+
+    /// Screen labels can identify a control, but cannot supply an instruction.
+    static func authorized(_ label: String, by request: String) -> Bool {
+        let categories = Set(LockedListGate.labelCategories(label).map(\.category))
+        let requested = Set(LockedListGate.labelCategories(request).map(\.category))
+        guard categories.isSubset(of: requested) else { return false }
+        if LockedListGate.assentWords.contains(tokens(label)) || Config.isMenuDenied(path: label) && categories.isEmpty {
+            return isNamed(label, in: Set(tokens(request)))
+        }
+        return true
+    }
+
+    /// A protected screen has no model fallback. Only direct, unambiguous commands run.
+    static func localInput(_ raw: String, on o: Observation, spans: SpanSet, candidates: [Candidate]) -> Candidate? {
+        let words = tokens(raw)
+        guard !words.isEmpty, o.app.bundleId != Config.lockScreenBundleId else { return nil }
+        let action: Action
+        var payload: String?
+        if [["enter"], ["return"], ["press", "enter"], ["press", "return"]].contains(words)
+            || (words == ["send"] && LockedListGate.messagingApps.contains(o.app.bundleId.lowercased())) {
+            action = .pressEnter
+        } else if ["type", "write", "enter"].contains(words.first ?? ""),
+                  let span = spans.payload.first(where: { $0.range == 1..<Transcript.tokens(raw).count }) {
+            action = .typeText(text: span.text)
+            payload = span.text
+        } else {
+            let exact = candidates.filter { candidate in
+                switch candidate.action {
+                case .openApp(_, let name): return words == ["open"] + tokens(name) || words == ["launch"] + tokens(name)
+                case .clickElement: return words == ["click"] + tokens(candidate.label ?? "")
+                default: return false
+                }
+            }
+            return exact.count == 1 ? exact.first : nil
+        }
+        return Candidate(id: "local", snapshotId: o.snapshotId, action: action, payload: payload, expectedPostcondition: "Input delivered")
     }
 
     /// Only rank when clicks compete for space. Count each word once per eligible control.
@@ -106,14 +143,12 @@ public enum StepCandidates {
         return ranked.prefix(room).sorted().map { clicks[$0] }
     }
 
-    /// Installed apps the user named that are not in `Config.apps`, the longest name first. Never one on
-    /// the deny list, or one that runs commands or changes system settings or secrets.
+    /// Installed apps the user named that are not in `Config.apps`, the longest name first. The lock screen is never a target.
     static func otherApps(_ apps: [Config.AppEntry], in phrase: String) -> [Config.AppEntry] {
-        let blocked = Set(Config.denyApps.map { $0.lowercased() }).union(LockedListGate.shellApps).union(LockedListGate.systemApps)
         let known = Set(Config.apps.map { $0.bundleId.lowercased() })
         let named = apps.compactMap { app -> (app: Config.AppEntry, length: Int)? in
             let id = app.bundleId.lowercased(), name = tokens(app.name)
-            guard !id.isEmpty, !name.isEmpty, !blocked.contains(id), !known.contains(id) else { return nil }
+            guard !id.isEmpty, !name.isEmpty, id != Config.lockScreenBundleId, !known.contains(id) else { return nil }
             // "Microsoft Word" is also asked for as "Word".
             let short = name.count > 1 && ["microsoft", "adobe"].contains(name[0]) ? Array(name.dropFirst()) : name
             return [name, short].contains { phrase.contains(" " + $0.joined(separator: " ") + " ") } ? (app, name.count) : nil
