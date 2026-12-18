@@ -15,6 +15,8 @@ final class ComposeTask {
     var address: String?
     var expected = ""
     var caret = NSRange()
+    var mailID: Int?
+    var replyRow: AXUIElement?
     var wrote = false
     var focused = false
 
@@ -51,8 +53,19 @@ final class ComposeTask {
             selection = value
         }
         try job.check()
-        try await Composition.run(plan, writer: writer, selection: selection, deadline: job.deadline,
-                                  prepare: { try await job.prepare() },
+        var replyText: String?
+        if plan.needsReplyText {
+            if plan.id == "mail.respond" {
+                replyText = try await job.selectedMail()
+                try await job.prepare() // verify the selection again before the provider sees it
+            } else {
+                try await job.prepare()
+                replyText = try job.selectedBubble()
+            }
+            try job.check()
+        }
+        try await Composition.run(plan, writer: writer, selection: selection, replyText: replyText, deadline: job.deadline,
+                                  prepare: { if !plan.needsReplyText { try await job.prepare() } },
                                   insert: { try await job.insert($0) },
                                   finish: { try await job.finish() })
     }
@@ -66,9 +79,15 @@ final class ComposeTask {
               AX.focusedField(pid: app.pid)?.secure != true else { throw WritingError.interrupted }
         let browser = Browser.isBrowser(app.bundleId)
         let listed = browser ? ScreenCapture.titles(pid: app.pid, at: AX.frame(current)) : []
-        guard (!Config.denyApps.contains(app.bundleId) || plan.acceptsInstructionOnly(in: app.bundleId)),
+        guard (!Config.denyApps.contains(app.bundleId) || plan.matchesPrivateDestination(in: app.bundleId)),
               !Blackout().covers(app: app, title: AX.string(current, kAXTitleAttribute), listed: listed,
                                  english: browser && Browser.isEnglish(app.bundleId, pid: app.pid)) else { throw WritingError.protected }
+        if let replyRow {
+            guard AX.bool(replyRow, kAXSelectedAttribute) == true,
+                  AX.element(replyRow, kAXWindowAttribute).map({ CFEqual($0, current) }) == true else {
+                throw WritingError.interrupted
+            }
+        }
         if let page {
             guard let now = Browser.webArea(pid: app.pid), CFEqual(now, page), rightSite(now) else { throw WritingError.interrupted }
         }

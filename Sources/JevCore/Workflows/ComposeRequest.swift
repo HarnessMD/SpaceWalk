@@ -15,9 +15,16 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
     public var reply: Bool { id.hasSuffix(".respond") }
     public var mail: Bool { ["Gmail", "Outlook", "Mail"].contains(target) }
 
-    /// The destination may receive a draft from the instruction alone. Never read
-    /// selections or conversation context from these otherwise restricted apps.
-    public func acceptsInstructionOnly(in bundle: String) -> Bool {
+    // A catalog hint alone cannot authorize reading a private message.
+    public var needsReplyText: Bool {
+        guard let instruction, id == "mail.respond" || id == "msg.respond" else { return false }
+        let command = instruction.prefix(upTo: instruction.range(of: #"(?i)\s+(?:saying|body|about|regarding|asking|with a note)\b"#, options: .regularExpression)?.lowerBound ?? instruction.endIndex)
+        return command.range(of: #"(?i)\b(reply|response)\b"#, options: .regularExpression) != nil
+            && Self.match(instruction)?.id == id
+    }
+
+    /// No general selection access, even when writing to the matching destination.
+    public func matchesPrivateDestination(in bundle: String) -> Bool {
         !selection && ((target == "Mail" && bundle == "com.apple.mail")
             || (target == "Messages" && bundle == "com.apple.MobileSMS"))
     }
@@ -25,7 +32,7 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
     public func canStart(on screen: Observation) -> Bool {
         guard !screen.unavailable, !target.isEmpty else { return false }
         guard screen.localOnly else { return true }
-        return acceptsInstructionOnly(in: screen.app.bundleId) && !screen.blackedOut
+        return matchesPrivateDestination(in: screen.app.bundleId) && !screen.blackedOut
             && screen.focusedField?.secure != true && !screen.elements.contains(where: \.secure)
             && !screen.offscreen.contains(where: \.secure) && !screen.withheld.contains(where: \.secure)
     }
