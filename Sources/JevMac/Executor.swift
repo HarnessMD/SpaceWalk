@@ -74,6 +74,12 @@ public actor MacExecutor: Executing {
         switch candidate.action {
         case .spotifySearch(let query):
             if let control = candidate.spotifyControl {
+                if control == .nowPlayingPlay || control == .nowPlayingPause {
+                    guard NowPlaying.send(play: control == .nowPlayingPlay) else {
+                        return outcome(candidate, t0, .failed, "Playback control unavailable", .failed, .none, "", "")
+                    }
+                    return outcome(candidate, t0, .acknowledged, "Playback command accepted", .verified, .none, "", "")
+                }
                 guard await SpotifyAutomation.send(control) else {
                     return outcome(candidate, t0, .failed, "Spotify control unavailable", .failed, .none, "", "")
                 }
@@ -88,7 +94,7 @@ public actor MacExecutor: Executing {
             }
             return outcome(candidate, t0, .acknowledged, "Requested Spotify search", .unknown, .none, "", "Look for the top result")
         case .openFile(let query, let imagesOnly):
-            let files = LocalDocuments.matches(query, imagesOnly: imagesOnly, options: candidate.documentOptions)
+            let files = await LocalDocuments.matches(query, imagesOnly: imagesOnly, options: candidate.documentOptions)
             guard let file = files.first, !Task.isCancelled, mode == .live else {
                 return outcome(candidate, t0, .failed, "No matching document or image found", .failed, .none, "", "")
             }
@@ -863,5 +869,17 @@ extension MacPerception: SiteResolving {
             node = parent
         }
         return false
+    }
+}
+
+/// Separate play and pause commands avoid toggling a player into the opposite state.
+/// MediaRemote is private and may be absent. Fail closed instead of launching another app.
+private enum NowPlaying {
+    static func send(play: Bool) -> Bool {
+        guard let framework = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY) else { return false }
+        defer { dlclose(framework) }
+        guard let symbol = dlsym(framework, "MRMediaRemoteSendCommand") else { return false }
+        typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
+        return unsafeBitCast(symbol, to: SendCommand.self)(play ? 0 : 1, nil)
     }
 }

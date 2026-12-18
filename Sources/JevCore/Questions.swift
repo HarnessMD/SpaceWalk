@@ -336,8 +336,8 @@ public enum Questions {
     /// "<value> in the <name> field" after "and" is a clause too ("… and Lovelace in the last
     /// name field"). Ordered by position.
     public static func goalClauses(_ goal: String) -> [String] {
-        let verbs: Set<String> = ["open", "search", "google", "create", "make", "type", "write", "click", "press", "go", "take", "scroll", "find", "look", "pull", "switch", "launch", "select", "choose", "add", "start", "close", "play", "put", "enter", "fill", "return", "navigate", "snap"]
-        let words = goal.split(separator: " ").map(String.init)
+        let verbs: Set<String> = ["pause", "resume", "send", "delete", "sort", "show", "visit", "tap", "open", "search", "google", "create", "make", "type", "write", "click", "press", "go", "take", "scroll", "find", "look", "pull", "switch", "launch", "select", "choose", "add", "start", "close", "play", "put", "enter", "fill", "return", "navigate", "snap"]
+        let words = goal.split(whereSeparator: \.isWhitespace).map(String.init)
         var segments: [[String]] = [[]]
         var i = 0
         func restLooksLikeValueInField(_ from: Int) -> Bool {
@@ -355,13 +355,13 @@ public enum Questions {
             else if w == "next", verbs.contains(next) { cut = 1 }
             // "titled groceries" / "called X" / "named X" is its own step (typing the title), kept with its keyword.
             else if ["titled", "called", "named"].contains(w), !next.isEmpty, let previous = segments.last?.last,
-                    w == "titled" || !SiteShortcuts.namedItems.contains(Transcript.normalizeToken(previous)) { segments.append([]) }
+                    ["note", "notes"].contains(Transcript.normalizeToken(previous)) { segments.append([]) }
             // "with milk and eggs as the body" is the content step of a note or field.
             else if w == "with", !next.isEmpty, !segments[segments.count - 1].isEmpty,
                     words[i...].map({ Transcript.normalizeToken($0) }).joined(separator: " ").range(of: #" as the (body|content|text|title|note)$"#, options: .regularExpression) != nil { segments.append([]) }
-            let endsWithComma = words[i].hasSuffix(",")
+            let endsWithComma = words[i].hasSuffix(",") && verbs.contains(next)
             if cut > 0 { if !segments[segments.count - 1].isEmpty { segments.append([]) }; i += cut; continue }
-            segments[segments.count - 1].append(words[i].trimmingCharacters(in: CharacterSet(charactersIn: ",")))
+            segments[segments.count - 1].append(words[i])
             if endsWithComma, !segments[segments.count - 1].isEmpty { segments.append([]) }
             i += 1
         }

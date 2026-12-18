@@ -1,6 +1,7 @@
 import Foundation
 
 public enum SpotifyControl: String, Codable, Sendable {
+    case nowPlayingPlay, nowPlayingPause
     case play, pause, next = "next track", previous = "previous track"
 }
 
@@ -28,6 +29,11 @@ extension StepCandidates {
         case "next", "next song", "next track": .next
         case "previous", "previous song", "previous track": .previous
         default: nil
+        }
+        if words == ["play"] || words == ["pause"] {
+            var result = step(.spotifySearch(query: words[0]), "Playback changed")
+            result[0].spotifyControl = words == ["play"] ? .nowPlayingPlay : .nowPlayingPause
+            return result
         }
         let otherPlayer = o.app.bundleId == "com.apple.Music" || o.pageHost == "youtube.com"
         if let control, explicit || (!otherPlayer && (spotify || !["next", "previous"].contains(command.joined(separator: " ")))) {

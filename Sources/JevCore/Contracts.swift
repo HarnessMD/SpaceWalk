@@ -286,6 +286,7 @@ extension Action {
 extension Candidate {
     /// The overlay's line: a click names its element ("Click “Archive”"), not its id.
     public var humanLabel: String {
+        if spotifyControl != nil { return plainWords }
         var s = action.humanLabel
         if case .clickElement = action, let label, !label.isEmpty { s = "Click “\(label.prefix(24))”" }
         return repeats > 1 ? "\(s) ×\(repeats)" : s

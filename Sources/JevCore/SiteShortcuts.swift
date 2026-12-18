@@ -7,12 +7,21 @@ public protocol SiteResolving: Sendable {
 
 public enum SiteTarget: Sendable {
     case organic, channel(String), videos, popular, video(sorted: Bool)
+
+    var name: String {
+        switch self {
+        case .organic: "the first result"
+        case .channel: "the channel"
+        case .videos: "Videos"
+        case .popular: "Popular"
+        case .video: "the video"
+        }
+    }
 }
 
 enum SiteShortcuts {
     static let images: Set<String> = ["photo", "picture", "image"]
     static let files = images.union(["file", "folder", "document", "spreadsheet"])
-    static let namedItems = files.union(["video", "song", "channel", "album", "playlist", "track", "movie"])
 
     enum Step {
         case search(String, String, String)

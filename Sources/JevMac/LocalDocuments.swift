@@ -38,22 +38,31 @@ enum LocalDocuments {
         return stem.hasPrefix(term) ? 1 : 2
     }
 
-    static func matches(_ term: String, imagesOnly: Bool, options: DocumentOptions? = nil) -> [URL] {
+    static func matches(_ term: String, imagesOnly: Bool, options: DocumentOptions? = nil) async -> [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
         // Never interpolate Spotlight syntax supplied by speech.
         let name = term.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "*")
         guard !name.isEmpty,
               let query = MDQueryCreate(nil, "kMDItemFSName == '*\(name)*'cd" as CFString, nil, nil) else { return [] }
         MDQuerySetSearchScope(query, [home.path] as CFArray, 0)
-        guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+        let deadline = Mono.now() + 2
+        let limit = 200
+        MDQuerySetMaxCount(query, limit)
+        MDQuerySetDispatchQueue(query, DispatchQueue.global(qos: .userInitiated))
+        guard MDQueryExecute(query, 0) else { return [] }
+        defer { MDQueryStop(query) }
+        while !MDQueryIsGatheringComplete(query) {
+            guard !Task.isCancelled, Mono.now() < deadline else { return [] }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         let wanted = normalized(term)
         var results: [(file: URL, rank: Int, used: Date)] = []
-        for i in 0..<MDQueryGetResultCount(query) {
+        for i in 0..<min(limit, MDQueryGetResultCount(query)) {
+            guard Mono.now() < deadline, !Task.isCancelled else { return [] }
             guard let ref = MDQueryGetResultAtIndex(query, i) else { continue }
             let item = Unmanaged<MDItem>.fromOpaque(ref).takeUnretainedValue()
             guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String else { continue }
             let file = URL(fileURLWithPath: path)
-            guard !Task.isCancelled else { return [] }
             if safe(file, home: home, imagesOnly: imagesOnly, options: options) {
                 let date = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date ?? .distantPast
                 results.append((file, rank(file, term: wanted), date))

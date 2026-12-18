@@ -11,13 +11,17 @@ import JevCore
 /// An id that the snapshot no longer holds (the screen was read again in between) resolves to
 /// nil. The press then fails and the hit test reads `.unknown`, so the step is refused, never
 /// guessed. Live input still needs `LiveInput.isAllowed`.
-public final class LiveElements: Perceiving, @unchecked Sendable {
+public final class LiveElements: Perceiving, SiteResolving, @unchecked Sendable {
     private let base: any Perceiving & ElementResolving
     private let lock = NSLock()
     private var snapshotId: String?
     private var pid: pid_t?
 
     public init(_ base: any Perceiving & ElementResolving) { self.base = base }
+
+    public func siteTarget(_ target: SiteTarget, on screen: Observation) async -> String? {
+        await (base as? any SiteResolving)?.siteTarget(target, on: screen)
+    }
 
     public func observe() async -> Observation {
         let o = await base.observe()

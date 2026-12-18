@@ -52,7 +52,7 @@ public actor TypedLoop {
         case blocked(app: String)
         /// A step was refused, declined or failed. One sentence for the panel.
         case failed(String)
-        case tooManySteps, tooSlow
+        case tooManySteps, tooSlow, timedOut, missingTarget(String)
         /// A newer request, a stop or a takeover came in between.
         case cancelled
         /// A dry run went as far as it can. The steps it showed, in a person's words.
@@ -92,13 +92,6 @@ public actor TypedLoop {
     private var words: String?
     /// One that was replaced can still be waiting for its decider.
     private var running = 0
-    /// What the request has done so far. Compared without the screen: an app whose screen
-    /// changes all the time got the same text ten times, because no two looks were ever the same.
-    private var acted: Set<String> = []
-    /// Which of the user's words have been typed. The same words are never typed twice, in any field: a
-    /// field's own label can change once it holds text.
-    private var typed: [Range<Int>] = []
-
     /// - Parameters:
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
@@ -121,7 +114,7 @@ public actor TypedLoop {
     /// How long a step waits for text that is still being read.
     static let textWaitS = 1.5
 
-    private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch }
+    private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch && !Task.isCancelled }
 
     /// The same request again, from a fresh look at the screen. Nothing happens if there was none.
     public func resume(input: Double = Mono.now()) async -> End {
@@ -133,28 +126,60 @@ public actor TypedLoop {
     public func start(_ raw: String, input: Double = Mono.now()) async -> End {
         pending?.cancel()
         epoch += 1
-        acted = []; typed = []
         words = raw
         shown = []
         let mine = epoch, dry = dryRun()
         running += 1
-        let requestMark = await mark()
-        await perception.readText(true)
-        let end = await go(raw, mine, dry, input, requestMark)
+        let request = Task {
+            let requestMark = await mark()
+            await perception.readText(true)
+            return await self.queue(raw, mine, dry, input, requestMark)
+        }
+        let timer = Task {
+            try await Task.sleep(for: .seconds(30))
+            request.cancel()
+        }
+        let result = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
+        timer.cancel()
+        let end: End = request.isCancelled && mine == epoch && !Task.isCancelled ? .timedOut : result
         running -= 1
         if running == 0 { await perception.readText(false) }
-        guard dry, mine == epoch, end != .tooSlow, !shown.isEmpty else { return end }
+        guard dry, mine == epoch, end != .tooSlow, end != .timedOut, !shown.isEmpty else { return end }
         switch end {
         case .cancelled, .failed, .unreadable: return end
         default: return .shown(shown.map(\.words))
         }
     }
 
-    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int) async -> End {
+    private struct Progress {
+        var goal: String?
+        var results: [String] = []
+        var count = 0
+        var sortedVideos = false
+    }
+
+    private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        let clauses = Questions.goalClauses(goal)
+        let multiple = clauses.count > 1
+        var progress = Progress(goal: multiple ? goal : nil)
+        var end = End.stuck
+        for clause in multiple ? clauses : [goal] {
+            guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            end = await go(clause, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress)
+            guard end == .done || end == .alreadyOpen else { return end }
+        }
+        return progress.count > 0 ? .done : end
+    }
+
+    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int, _ progress: inout Progress) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
         var shortcut: [SiteShortcuts.Step]?
+        // Repeated snapshots within this clause cannot replay an action or overlapping text.
+        var acted: Set<String> = []
+        var typed: [Range<Int>] = []
+        let shownStart = shown.count
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
@@ -171,18 +196,34 @@ public actor TypedLoop {
             let model = decider.name
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
-            if previous == nil { await perception.prepareFirstLook(app: front) }
+            if previous == nil, progress.count == 0 { await perception.prepareFirstLook(app: front) }
             else { await perception.invalidate() }
             let seen = await perception.observe(app: front)
-            guard mine == epoch else { return .cancelled }
+            guard mine == epoch, !Task.isCancelled else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
             if let noticed { trigger = Trigger(kind: .screen, at: noticed) }
             else if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
             previous = seen; noticed = nil
-            if let last, !last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified { changed = true }
+            if let last {
+                changed = last.outcome.result.status == .acknowledged && last.outcome.verification.outcome != .failed &&
+                    (!last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified)
+                // Never send a local-only clause to the model after it changes focus.
+                if last.before.localOnly { return changed ? .done : .unchanged }
+                if shortcut != nil {
+                    if !changed {
+                        guard waits < limits.waits else { return .unchanged }
+                        waits += 1
+                        try? await Task.sleep(for: .milliseconds(limits.waitMs))
+                        continue
+                    }
+                    if shortcut?.isEmpty == true { return .done }
+                }
+                if shortcut == nil, progress.goal != nil, changed || dryRun,
+                   Self.coversRequest(raw, action: last.action, on: last.before) { return .done }
+            }
             // A verified no-op (for example, scrolling at the end) still needs the usual decision.
-            if !dryRun, steps == 1, let last, last.outcome.result.status == .acknowledged,
+            if shortcut == nil, !dryRun, steps == 1, let last, last.outcome.result.status == .acknowledged,
                last.outcome.verification.outcome == .verified, !last.before.sameScreen(as: seen),
                Self.coversRequest(raw, action: last.action, on: last.before) {
                 return await isCurrent(mine, mark) ? .done : .cancelled
@@ -197,6 +238,11 @@ public actor TypedLoop {
 
             if steps == 0, waits == 0, decider is EverydayDecider {
                 shortcut = SiteShortcuts.plan(raw, host: seen.pageHost)
+                if progress.sortedVideos, case .target(.video)? = shortcut?.first {
+                    shortcut = [.target(.video(sorted: true))]
+                }
+                progress.sortedVideos = false
+                if case .target? = shortcut?.first, !(perception is any SiteResolving) { shortcut = nil }
             }
             if let plan = shortcut, case .target(.videos)? = plan.first,
                seen.pageHost == "youtube.com", seen.elements.contains(where: { $0.text == "Popular" && ["radio", "button"].contains($0.role) }) {
@@ -211,16 +257,28 @@ public actor TypedLoop {
             var batch = DecisionBatch(snapshotId: seen.snapshotId, intentEpoch: mine, utterance: utterance, customInstructions: customInstructions, observation: seen,
                                       candidates: candidates, spans: spans,
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
+            batch.wholeGoal = progress.goal
+            if progress.goal != nil { batch.recentResults = Array(progress.results.suffix(3)) }
             if seen.localOnly {
                 guard last == nil else { return changed ? .done : .unchanged }
                 guard let pick = StepCandidates.localInput(raw, on: seen, spans: spans, candidates: batch.candidates) else { return .stuck }
                 let span = pick.payload.flatMap { spans.payload(text: $0)?.range }
                 if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: pick)) { return .cancelled }
                 guard await isCurrent(mine, mark) else { return .cancelled }
+                guard progress.count < min(12, limits.steps) else { return .tooManySteps }
                 let outcome = await run(Pick(candidate: pick, span: span, riskHigh: false, unsure: false, observation: seen,
                                              mark: mark, trigger: trigger, lastStepEnded: ended))
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
-                return dryRun ? .shown([pick.plainWords]) : .done
+                guard mine == epoch else { return .cancelled }
+                progress.count += 1
+                if dryRun { return .shown([pick.plainWords]) }
+                guard progress.goal != nil else { return .done }
+                // Later clauses can leave the protected app. Keep this payload local.
+                progress.goal = progress.goal?.replacingOccurrences(of: raw, with: "[local action]")
+                progress.results.append("\(pick.action.kind): \(outcome.result.status.rawValue)")
+                last = (pick.action, outcome, seen, pick.action.kind)
+                noticed = await settle(from: nil, mine)
+                continue
             }
             if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
                 guard await isCurrent(mine, mark) else { return .cancelled }
@@ -293,12 +351,15 @@ public actor TypedLoop {
                 guard text == .new else { return await isCurrent(mine, mark) ? .needsVision : .cancelled }
             case .wait:
                 waits += 1
-                guard waits <= limits.waits else { return .stuck }
+                guard waits <= limits.waits else {
+                    if case .target(let target)? = shortcut?.first { return .missingTarget(target.name) }
+                    return .stuck
+                }
                 try? await Task.sleep(for: .milliseconds(limits.waitMs))
             case .candidate(let id):
                 guard answer.actionP >= Self.confidenceFloor else { return .undecided }
                 guard var pick = batch.candidates.first(where: { $0.id == id }) else { return .stuck }
-                if case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return .stuck }
+                if shortcut == nil, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return .stuck }
                 if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return .stuck }
                 let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
                 if case .typeText(_, let placement) = pick.action {
@@ -307,7 +368,7 @@ public actor TypedLoop {
                     pick.payload = span.text
                 }
                 if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
-                if dryRun, shown.contains(where: { $0.action == pick.action }) { return .stuck }
+                if dryRun, shown.dropFirst(shownStart).contains(where: { $0.action == pick.action }) { return .stuck }
                 let key = Self.key(pick, on: seen), range = pick.action.types ? span?.range : nil
                 if let key, acted.contains(key) { return .repeated }
                 if let range, let before = typed.first(where: { $0.overlaps(range) }) {
@@ -315,10 +376,11 @@ public actor TypedLoop {
                     if let last, last.action.types, changed, last.outcome.verification.outcome != .failed, Self.nothingAfter(before, in: raw) { return .done }
                     return .repeated
                 }
-                guard steps < limits.steps else { return .tooManySteps }
+                guard progress.count < min(12, limits.steps) else { return .tooManySteps }
                 if let speech = SpeechTiming.current {
                     guard await speech.waitIfNeeded(for: pick), await isCurrent(mine, mark) else { return .cancelled }
                 }
+                guard !Task.isCancelled else { return .cancelled }
                 let selection = Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: false, observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended)
                 let outcome = await HostedStep.$current.withValue(dryRun ? nil : attempt) { await run(selection) }
                 if attempt?.missed == true {
@@ -326,17 +388,29 @@ public actor TypedLoop {
                     guard retry(model) else { return .tooSlow }
                     continue
                 }
+                progress.count += 1
                 steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 ended = Mono.now()
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
-                if !dryRun, shortcut != nil {
+                let description = DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen))
+                progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
+                if !dryRun, progress.goal != nil,
+                   outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return .unchanged }
+                if shortcut != nil {
+                    if dryRun {
+                        shown.append((pick.action, pick.plainWords))
+                        // The next target belongs to a page we did not load.
+                        return .shown(shown.map(\.words))
+                    }
                     guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
                         return .failed(outcome.result.detail)
                     }
+                    if case .target(.popular)? = shortcut?.first { progress.sortedVideos = true }
                     shortcut?.removeFirst()
-                    if shortcut?.isEmpty == true { return .done }
+                    // The executor already checked the loaded URL and query.
+                    if shortcut?.isEmpty == true, outcome.verification.outcome == .verified { return .done }
                 }
                 // The executor verified exit. Never send the newly exposed window to a decider.
                 if !dryRun, case .closeApp = pick.action {
@@ -346,7 +420,7 @@ public actor TypedLoop {
                 }
                 if let key { acted.insert(key) }
                 if let range { typed.append(range) }
-                last = (pick.action, outcome, seen, DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen)))
+                last = (pick.action, outcome, seen, description)
                 if dryRun {
                     shown.append((pick.action, pick.plainWords))
                     if pick.action.leavesTheScreen { return .stuck }
@@ -376,10 +450,11 @@ extension TypedLoop {
         let rest = Array(words.dropFirst())
         switch action {
         case .clickElement(let id):
-            guard ["click", "tap", "press"].contains(verb),
-                  let target = screen.elements.first(where: { $0.id == id }) else { return false }
+            guard let target = screen.elements.first(where: { $0.id == id }) else { return false }
             let name = StepCandidates.tokens(target.text)
-            guard !name.isEmpty else { return false }
+            if name.first == "new", ["make", "create"].contains(verb),
+               rest == name || rest == ["a"] + name { return true }
+            guard ["click", "tap", "press"].contains(verb), !name.isEmpty else { return false }
             return rest == name || rest == ["on"] + name || rest == ["the"] + name
                 || rest == ["on", "the"] + name
         case .openApp(_, let name):
