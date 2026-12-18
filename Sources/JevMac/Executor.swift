@@ -828,13 +828,12 @@ public enum SpotifyAutomation {
         if status == noErr || status == errAEEventNotPermitted { UserDefaults.standard.set(true, forKey: key) }
     }
 
-    static func send(_ command: SpotifyControl) -> Bool {
+    /// Off the main thread, with a 2 s limit: a stuck Spotify cannot freeze the notch.
+    nonisolated static func send(_ command: SpotifyControl) async -> Bool {
         guard Apps.running(bundleId: Config.spotifyID) != nil, permission(prompt: false) == noErr else { return false }
         // Only fixed enum values enter the script. Search text always uses the URL path.
-        var error: NSDictionary?
-        guard let script = NSAppleScript(source: "tell application id \"com.spotify.client\" to \(command.rawValue)") else { return false }
-        script.executeAndReturnError(&error)
-        return error == nil
+        let source = "with timeout of 2 seconds\ntell application id \"com.spotify.client\" to \(command.rawValue)\nend timeout"
+        return (try? await OSAScript.run(source)) != nil
     }
 }
 
