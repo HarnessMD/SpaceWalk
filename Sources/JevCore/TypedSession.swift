@@ -153,6 +153,7 @@ struct LoggedDecider: Decider {
         if isNamedFromPixels(c, on: o) { return "\(c.action.kind) on a control named from the screen" }
         return switch c.action {
         case .spotifySearch: c.spotifyControl == nil ? "Search Spotify" : c.plainWords
+        case .openFolder: "Open Finder folder"
         case .openFile: "Find a document"
         case .typeText: "Type text"
         case .webSearch(_, _, let site): "Search \(site)"

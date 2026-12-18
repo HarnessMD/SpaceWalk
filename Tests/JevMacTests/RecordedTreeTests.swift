@@ -38,6 +38,20 @@ struct RecordedTreeTests {
         #expect(!r.truncated)
     }
 
+    @Test func onlyEnabledMenuItemsHaveCandidateTitles() {
+        let fields: [AnyObject] = ["AXMenuItem" as NSString, "Open…" as NSString, NSNumber(value: false), NSArray()]
+        #expect(MenuBar.enabledTitle(fields) == nil)
+        var enabled = fields
+        enabled[2] = NSNumber(value: true)
+        #expect(MenuBar.enabledTitle(enabled) == "Open")
+    }
+
+    @Test func disabledControlsStayOutOfRecognisedTargets() throws {
+        let line = TextLine(text: "Old", confidence: 1, frame: try #require(Self.tree.nodes[2].node.frame))
+        let result = ScreenMerger.merge(Self.tree.walk(), lines: [line], display: Self.tree.display)
+        #expect(!result.elements.contains { $0.text == "Old" })
+    }
+
     @Test func recordingKeepsTheWalkTheSame() throws {
         let copy = RecordedAXTree.record(Self.tree, root: 0, app: "Sample", bundleId: "com.example.sample", display: Self.tree.display)
         #expect(copy.nodes.count == Self.tree.nodes.count)

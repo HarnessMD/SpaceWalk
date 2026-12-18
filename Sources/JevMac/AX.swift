@@ -135,7 +135,7 @@ public enum AX {
 
     static func focusedField(pid: pid_t) -> FocusedField? {
         let app = Self.app(pid)
-        guard let el = element(app, kAXFocusedUIElementAttribute) else { return nil }
+        guard let el = element(app, kAXFocusedUIElementAttribute), bool(el, kAXEnabledAttribute) != false else { return nil }
         let role = normalizeRole(string(el, kAXRoleAttribute) ?? "", subrole: string(el, kAXSubroleAttribute))
         guard editableRoles.contains(role) || (bool(el, "AXEditable") ?? false) else { return nil }
         let value = role == "securetextfield" ? nil : string(el, kAXValueAttribute)

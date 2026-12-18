@@ -93,6 +93,12 @@ public actor MacExecutor: Executing {
                 return outcome(candidate, t0, .failed, "Could not search Spotify", .failed, .none, "", "")
             }
             return outcome(candidate, t0, .acknowledged, "Requested Spotify search", .unknown, .none, "", "Look for the top result")
+        case .openFolder(let name):
+            guard let url = FinderPlaces.url(name), !Task.isCancelled, mode == .live,
+                  await Apps.open(url: url, inAppAt: nil) else {
+                return outcome(candidate, t0, .failed, "Could not open the Finder location", .failed, .none, "", "")
+            }
+            return outcome(candidate, t0, .acknowledged, "Opened in Finder", .verified, .none, "Finder location accepted", "")
         case .openFile(let query, let imagesOnly):
             let files = await LocalDocuments.matches(query, imagesOnly: imagesOnly, options: candidate.documentOptions)
             guard let file = files.first, !Task.isCancelled, mode == .live else {

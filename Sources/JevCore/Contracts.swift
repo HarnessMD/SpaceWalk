@@ -180,6 +180,7 @@ public enum TextPlacement: String, Codable, Sendable {
 /// Every executable action with all its arguments. Built by code from Jev's option picks.
 public enum Action: Codable, Sendable, Equatable {
     case spotifySearch(query: String)
+    case openFolder(name: String)
     case openFile(query: String, imagesOnly: Bool)
     case openApp(bundleId: String, name: String)
     case closeApp(bundleId: String, name: String)
@@ -209,6 +210,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var kind: String {
         switch self {
         case .spotifySearch: "spotify_search"
+        case .openFolder: "open_folder"
         case .openFile: "open_file"
         case .openApp: "open_app"
         case .closeApp: "close_app"
@@ -238,6 +240,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var summary: String {
         switch self {
         case .spotifySearch(let name): "spotify_search \(name)"
+        case .openFolder(let name): "open_folder \(name)"
         case .openFile(let name, _): "open_file \(name)"
         case .openApp(_, let name): "open_app \(name)"
         case .closeApp(_, let name): "close_app \(name)"
@@ -265,6 +268,7 @@ extension Action {
         func q(_ t: String) -> String { "“\(t.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))”" }
         switch self {
         case .spotifySearch(let name): return "Search Spotify for \(name)"
+        case .openFolder(let name): return "Open \(name) in Finder"
         case .openFile(let name, _): return "Find file \(name)"
         case .openApp(_, let name): return "Open \(name)"
         case .closeApp(_, let name): return "Quit \(name)"

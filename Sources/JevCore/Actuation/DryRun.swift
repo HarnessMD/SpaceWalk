@@ -96,6 +96,7 @@ extension Candidate {
             case .some(let control): return "Spotify: " + control.rawValue
             case nil: return "Search Spotify for \(name)"
             }
+        case .openFolder(let name): return "Open \(name) in Finder"
         case .openFile(let name, _): return "Find file \(name)"
         case .openApp(_, let app): return "Open \(app)"
         case .closeApp(_, let name): return "Quit \(name)"
@@ -118,7 +119,7 @@ extension Action {
     /// After one of these the next step belongs to another screen, which a dry run never gets to.
     var leavesTheScreen: Bool {
         switch self {
-        case .openFile, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
+        case .openFolder, .openFile, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
         case .typeText, .clickElement, .pressEnter, .pressEscape, .scroll: false
         case .closeApp: true
         }

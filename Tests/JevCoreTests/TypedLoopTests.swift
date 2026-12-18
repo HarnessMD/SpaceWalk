@@ -65,7 +65,24 @@ final class ScriptedDecider: Decider {
     }
 }
 
+extension TypedScreen: FinderResolving {
+    func hasFolder(_ name: String) async -> Bool { name == "applications" }
+}
+
 struct TypedLoopTests {
+    @Test func aFinderPlaceRunsLocallyOnce() async {
+        let screen = TypedScreen([])
+        let script = ScriptedDecider([.fail]) { Issue.record("Unexpected model call") }
+        let loop = TypedLoop(perception: screen, decider: EverydayDecider(inner: script)) { pick in
+            #expect(pick.candidate.action == .openFolder(name: "applications"))
+            var result = screen.run(pick.candidate, pick.span, pick.riskHigh)
+            result.verification.outcome = .verified
+            return result
+        }
+        #expect(await loop.start("Could you please open the Applications folder in Finder for me?") == .done)
+        #expect(screen.state.withLock { $0.ran.count } == 1)
+    }
+
     static let button = StepCandidatesTests.element("e01", "New Note")
     static let field = StepCandidatesTests.element("e02", "Title", role: "textbox", editable: true)
     private static func loop(_ screen: TypedScreen, _ script: ScriptedDecider, steps: Int = 12) -> TypedLoop {

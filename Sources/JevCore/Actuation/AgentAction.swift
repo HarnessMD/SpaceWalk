@@ -34,7 +34,7 @@ public enum AgentAction: Codable, Sendable, Equatable {
     var leavesTheAppInFrontAlone: Bool {
         guard case .delegate(let c) = self else { return false }
         switch c.action {
-        case .openApp, .openSite, .webSearch: return true
+        case .openFolder, .openApp, .openSite, .webSearch: return true
         default: return false
         }
     }

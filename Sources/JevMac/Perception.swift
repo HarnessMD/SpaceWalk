@@ -230,8 +230,7 @@ public actor MacPerception: Perceiving, ElementResolving {
                               "collapsed": .number(Double(r.collapsed)), "truncated": .bool(r.truncated), "took_ms": .number(r.tookMs)])
         } else { screen?.forget() }
         let host: String? = Browser.isBrowser(app.bundleId) ? Browser.currentURL(pid: app.pid).flatMap { URL(string: $0)?.host?.replacingOccurrences(of: "www.", with: "") } : nil
-        // Menu-bar commands, read once per app while it stays in front (MenuBar caches); the
-        // executor reads the enabled state at press time, since it changes faster than the cache.
+        // Only enabled commands enter the snapshot. The executor checks again at press time.
         var menus: [MenuItem] = []
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
             for (i, e) in MenuBar.entries(pid: app.pid).enumerated() { menus.append(MenuItem(id: String(format: "m%02d", i + 1), path: e.title)) }

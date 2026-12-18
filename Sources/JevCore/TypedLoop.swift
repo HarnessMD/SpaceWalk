@@ -184,7 +184,14 @@ public actor TypedLoop {
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
-        let opening = decider is EverydayDecider ? StepCandidates.openRequest(raw, apps: apps) : nil
+        var opening: Action?
+        if decider is EverydayDecider {
+            opening = StepCandidates.openRequest(raw, apps: apps)
+            if let name = StepCandidates.folderName(raw), opening == nil || name == "applications",
+               let places = perception as? any FinderResolving, await places.hasFolder(name) {
+                opening = .openFolder(name: name)
+            }
+        }
         let closing = ["close", "quit"].contains(StepCandidates.tokens(SpokenCommand.shortcut(raw)).first ?? "")
         var since = input
         while true {
@@ -260,7 +267,10 @@ public actor TypedLoop {
                 shortcut?.removeFirst()
             }
             let candidates: [Candidate]
-            if let opening, case .openApp(let bundle, _) = opening {
+            if let opening, case .openFolder = opening {
+                candidates = [Candidate(id: "c01", snapshotId: seen.snapshotId, action: opening,
+                                        expectedPostcondition: "Finder opens the folder")]
+            } else if let opening, case .openApp(let bundle, _) = opening {
                 candidates = [Candidate(id: "c01", snapshotId: seen.snapshotId, action: opening,
                                         expectedPostcondition: "frontmost app is \(bundle)")]
             } else if let next = shortcut?.first {
