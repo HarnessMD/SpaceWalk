@@ -90,11 +90,11 @@ extension BrowserEditWorkflow {
             ?? parts(#"(?:search (?:this|the) page for|find in page) (.+)"#) { return .find(p[0]) }
         // An ordinal belongs to the site's result list, not a control named "first".
         if key.range(of: #"^(?:open|click|follow|tap) (?:the )?(?:first|second|third|last|next|previous|this .+|selected .+) link$"#, options: .regularExpression) != nil { return nil }
-        if let p = parts(#"(?:click|open|follow|tap) (?:the )?(.+) link"#)
+        if let p = parts(#"(?:click|open|follow|tap) (?:on )?(?:the )?(.+) link"#)
             ?? parts(#"(?:click|open|follow|tap) (?:the )?link (?:called|named) (.+)"#) { return .link(p[0]) }
-        if let p = parts(#"(?:press|click|tap) (?:the )?(.+?) button"#) { return .button(p[0]) }
+        if let p = parts(#"(?:press|click|tap) (?:on )?(?:the )?(.+?) button"#) { return .button(p[0]) }
         if !["press enter", "press return", "press escape", "press tab"].contains(key),
-           let p = parts(#"(?:click|tap|press) (.+)"#) { return .button(p[0]) }
+           let p = parts(#"(?:click|tap|press) (?:on )?(?:the )?(.+)"#) { return .button(p[0]) }
         return nil
     }
 }
