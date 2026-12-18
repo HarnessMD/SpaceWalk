@@ -14,6 +14,22 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
     public var forward: Bool { id.hasSuffix(".forward") }
     public var reply: Bool { id.hasSuffix(".respond") }
     public var mail: Bool { ["Gmail", "Outlook", "Mail"].contains(target) }
+
+    /// The destination may receive a draft from the instruction alone. Never read
+    /// selections or conversation context from these otherwise restricted apps.
+    public func acceptsInstructionOnly(in bundle: String) -> Bool {
+        !selection && ((target == "Mail" && bundle == "com.apple.mail")
+            || (target == "Messages" && bundle == "com.apple.MobileSMS"))
+    }
+
+    public func canStart(on screen: Observation) -> Bool {
+        guard !screen.unavailable, !target.isEmpty else { return false }
+        guard screen.localOnly else { return true }
+        return acceptsInstructionOnly(in: screen.app.bundleId) && !screen.blackedOut
+            && screen.focusedField?.secure != true && !screen.elements.contains(where: \.secure)
+            && !screen.offscreen.contains(where: \.secure) && !screen.withheld.contains(where: \.secure)
+    }
+
     public var steps: [String] {
         var list = [forward ? "Prepare forward" : reply ? "Prepare reply" : mail ? "Open draft" : "Check editor"]
         if recipient != nil { list.append("Fill recipient") }

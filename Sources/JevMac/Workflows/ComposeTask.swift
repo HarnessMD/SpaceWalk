@@ -27,10 +27,9 @@ final class ComposeTask {
 
     static func perform(_ plan: ComposeRequest, screen: Observation, writer: ComposeWriter?,
                         enabled: @escaping @Sendable () -> Bool) async throws {
-        let literalMail = plan.instruction == nil && ((plan.target == "Mail" && screen.app.bundleId == "com.apple.mail")
-            || (plan.target == "Messages" && screen.app.bundleId == "com.apple.MobileSMS"))
-        guard !screen.unavailable, (!screen.localOnly || literalMail), !(plan.selection && screen.localOnly), screen.app.isSame(as: Apps.frontmost()),
-              !plan.target.isEmpty else { throw WritingError.protected }
+        guard plan.canStart(on: screen), screen.app.isSame(as: Apps.frontmost()) else {
+            throw WritingError.protected
+        }
         let job = ComposeTask(plan, app: screen.app, enabled: enabled)
         try job.check()
         if let person = plan.recipient {
@@ -67,11 +66,7 @@ final class ComposeTask {
               AX.focusedField(pid: app.pid)?.secure != true else { throw WritingError.interrupted }
         let browser = Browser.isBrowser(app.bundleId)
         let listed = browser ? ScreenCapture.titles(pid: app.pid, at: AX.frame(current)) : []
-        let localDestination = (plan.target == "Messages" && app.bundleId == "com.apple.MobileSMS")
-            || (plan.target == "Mail" && app.bundleId == "com.apple.mail")
-        // Mail and Messages are blocked apps: a draft may be written there from the user's own words, but their
-        // selected text is never sent to the writing service.
-        guard (!Config.denyApps.contains(app.bundleId) || (localDestination && !plan.selection)),
+        guard (!Config.denyApps.contains(app.bundleId) || plan.acceptsInstructionOnly(in: app.bundleId)),
               !Blackout().covers(app: app, title: AX.string(current, kAXTitleAttribute), listed: listed,
                                  english: browser && Browser.isEnglish(app.bundleId, pid: app.pid)) else { throw WritingError.protected }
         if let page {
