@@ -224,6 +224,8 @@ public actor TypedLoop {
             if let workflow, last == nil {
                 let identity = await perception.observeApp(front)
                 if workflow.supports(identity.app) { appOnly = identity }
+                // A just-created note can expose its title before the caret gets there.
+                if case .type = workflow, progress.count > 0, identity.app.bundleId == "com.apple.Notes" { appOnly = nil }
             }
             if appOnly == nil, last == nil, opening != nil || closing {
                 let identity = await perception.observeApp(front)
@@ -244,21 +246,39 @@ public actor TypedLoop {
             if seen.unavailable { return await isCurrent(mine, mark) ? because("app_unavailable", .unreadable(app: seen.app.name)) : .cancelled }
             guard seen.app.bundleId != Config.lockScreenBundleId else { return because("protected:lock_screen", .unreadable(app: seen.app.name)) }
             if let workflow, last == nil, workflow.supports(seen.app) {
-                let candidate = workflow.candidate(on: seen)
+                var candidate = workflow.candidate(on: seen)
+                var span: Range<Int>?
+                if case .type(let text) = workflow, progress.count > 0, seen.app.bundleId == "com.apple.Notes",
+                   seen.focusedField == nil, let range = spans.payload(text: text)?.range {
+                    let fields = StepCandidates.build(from: seen, words: raw, spans: spans).filter {
+                        $0.action == .typeText(text: text) && $0.targetElementId != nil
+                    }
+                    if fields.count == 1 { candidate = fields[0]; span = range }
+                }
                 if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
                 guard await isCurrent(mine, mark) else { return .cancelled }
                 guard progress.count < min(12, limits.steps) else { return because("step_limit", .tooManySteps) }
                 timeline?.mark(.decisionStart); timeline?.mark(.decisionEnd)
                 timeline?.decided(tier: "local_shortcut")
-                let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
+                let outcome = await run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false,
                                              observation: seen, mark: mark, trigger: trigger))
                 timeline?.stepRan()
                 guard mine == epoch, !Task.isCancelled else { return .cancelled }
                 guard outcome.result.status == .acknowledged else {
                     return because("workflow_failed:" + workflow.id, .failed(outcome.result.detail))
                 }
-                if dryRun { return .shown([candidate.plainWords]) }
-                guard outcome.verification.outcome == .verified else { return because("workflow_unverified:" + workflow.id, .unchanged) }
+                if dryRun {
+                    shown.append((candidate.action, candidate.plainWords))
+                    return .shown(shown.map(\.words))
+                }
+                if case .typeText(let text, _) = candidate.action, outcome.verification.outcome == .unknown {
+                    await perception.invalidate()
+                    let after = await perception.observe(app: seen.app)
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    guard after.focusedField?.valuePreview == text else { return because("note_text_unverified", .unchanged) }
+                } else if outcome.verification.outcome != .verified {
+                    return because("workflow_unverified:" + workflow.id, .unchanged)
+                }
                 timeline?.changed(by: "verify", at: Mono.now())
                 progress.count += 1
                 progress.results.append(workflow.id + " verified")

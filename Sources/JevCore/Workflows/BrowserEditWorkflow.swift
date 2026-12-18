@@ -101,3 +101,14 @@ public enum BrowserEditWorkflow: Codable, Equatable, Sendable {
         guard slots.keys == self.slots.keys else { return nil }
     }
 }
+
+/// Adapter for the catalog router. Reject missing, unsupported or extra slots before dispatch.
+public struct BrowserEditRegistry: Sendable {
+    public init() {}
+
+    public func candidate(id: String, slots: [String: String], on screen: Observation) -> Candidate? {
+        guard let workflow = BrowserEditWorkflow(id: id, slots: slots), workflow.supports(screen.app),
+              !screen.unavailable, !screen.blackedOut, !screen.unreadable else { return nil }
+        return workflow.candidate(on: screen)
+    }
+}
