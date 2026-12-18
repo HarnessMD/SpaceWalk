@@ -417,6 +417,26 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func frontPid() async -> Int32 { apps.frontmost().pid }
 
+    /// The supported browser whose window is nearest the front (windows are listed front to back), else the default
+    /// browser when it is supported and not running. Only owners and layers are read, never window titles.
+    public func browser() async -> (app: AppIdentity, running: Bool)? {
+        let supported = BrowserEditWorkflow.browsers
+        let running = NSWorkspace.shared.runningApplications.filter { supported.contains($0.bundleIdentifier ?? "") && !$0.isTerminated }
+        if !running.isEmpty {
+            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            let order: [pid_t] = windows.compactMap {
+                ($0[kCGWindowLayer as String] as? Int) == 0 ? ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value : nil
+            }
+            let rank = { (app: NSRunningApplication) in order.firstIndex(of: app.processIdentifier) ?? Int.max }
+            guard let pick = running.min(by: { rank($0) < rank($1) }) else { return nil }
+            return (AppIdentity(name: pick.localizedName ?? "", bundleId: pick.bundleIdentifier ?? "", pid: pick.processIdentifier), true)
+        }
+        guard let web = URL(string: "https://example.com"), let url = NSWorkspace.shared.urlForApplication(toOpen: web),
+              let id = Bundle(url: url)?.bundleIdentifier, supported.contains(id) else { return nil }
+        let name = url.deletingPathExtension().lastPathComponent
+        return (AppIdentity(name: name, bundleId: id, pid: 0), false)
+    }
+
     static let fingerprintNodes = 250, fingerprintMs = 60.0
 
     /// Breadth first, so it sees a new window, sheet, page or row sooner than a change deep inside one. The

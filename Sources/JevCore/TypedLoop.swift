@@ -198,7 +198,9 @@ public actor TypedLoop {
         for clause in multiple ? clauses : [goal] {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             end = await go(clause, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress)
-            guard end == .done || end == .alreadyOpen else { return end }
+            // A dry run shows each clause in turn: nothing ran, so the next clause has nothing to wait on.
+            let shownStep = if dry, case .shown = end { true } else { false }
+            guard end == .done || end == .alreadyOpen || shownStep else { return end }
         }
         return progress.count > 0 ? .done : end
     }
@@ -316,6 +318,38 @@ public actor TypedLoop {
         case .words(let tier): routeTried = true; routerTier = tier
         }
         let planStep = plan.first != nil
+        // A tab command said away from a browser goes to the browser used last, brought forward first. With none
+        // running, "new tab" opens the default browser and anything else fails in one line: never an app's close or quit.
+        var browserShown = false
+        if let workflow, workflow.followsBrowser {
+            let here = await perception.observeApp(await app())
+            if !workflow.supports(here.app) {
+                guard let target = await perception.browser(), target.running || workflow == .newTab else {
+                    return because("browser_none:" + workflow.id, .failed("No browser is open."))
+                }
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                let candidate = Candidate(id: "c01", snapshotId: here.snapshotId, action: .openApp(bundleId: target.app.bundleId, name: target.app.name),
+                                          expectedPostcondition: "frontmost app is \(target.app.bundleId)")
+                // A dry run that already showed this browser opening is, by now, in it.
+                if dryRun, shown.contains(where: { $0.action == candidate.action }) { browserShown = true } else {
+                    let timeline = RequestTimeline.current
+                    timeline?.decided(tier: "local_shortcut")
+                    let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false, observation: here, mark: mark, trigger: trigger))
+                    timeline?.stepRan()
+                    guard mine == epoch, !Task.isCancelled else { return .cancelled }
+                    guard outcome.result.status == .acknowledged else { return because("browser_open:" + workflow.id, .failed(outcome.result.detail)) }
+                    if dryRun {
+                        shown.append((candidate.action, candidate.plainWords))
+                        browserShown = true
+                        if !target.running { return .shown(shown.map(\.words)) }
+                    } else {
+                        progress.count += 1
+                        // A browser that was not running opens on a fresh window: that is the new tab.
+                        if !target.running { return .done }
+                }
+                }
+            }
+        }
         var since = input
         while true {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
@@ -351,6 +385,12 @@ public actor TypedLoop {
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? because("app_unavailable", .unreadable(app: seen.app.name)) : .cancelled }
             guard seen.app.bundleId != Config.lockScreenBundleId else { return because("protected:lock_screen", .unreadable(app: seen.app.name)) }
+            if let workflow, last == nil, workflow.followsBrowser, !workflow.supports(seen.app) {
+                guard browserShown else { return because("browser_not_front:" + workflow.id, .failed("The browser didn’t come forward.")) }
+                let step = workflow.candidate(on: seen)
+                shown.append((step.action, step.plainWords))
+                return .shown(shown.map(\.words))
+            }
             if let workflow, last == nil, workflow.supports(seen.app) {
                 var candidate = workflow.candidate(on: seen)
                 var span: Range<Int>?
@@ -495,7 +535,10 @@ public actor TypedLoop {
                 if outcome.result.status == .failed { return because("step_failed", .failed(outcome.result.detail)) }
                 guard mine == epoch else { return .cancelled }
                 progress.count += 1
-                if dryRun { return .shown([pick.plainWords]) }
+                if dryRun {
+                    shown.append((pick.action, pick.plainWords))
+                    return .shown(shown.map(\.words))
+                }
                 guard progress.goal != nil else { return .done }
                 progress.results.append("\(pick.action.kind): \(outcome.result.status.rawValue)")
                 directInput = true
@@ -680,6 +723,8 @@ public actor TypedLoop {
                 last = (pick.action, outcome, seen, description)
                 if dryRun {
                     shown.append((pick.action, pick.plainWords))
+                    // An app opened or quit ends its clause, as it does live, so the next clause is shown too.
+                    if appOnly != nil, pick.action.isAppCommand { return .shown(shown.map(\.words)) }
                     if pick.action.leavesTheScreen { return because("dry_run_leaves_screen", .stuck) }
                 }
                 // A second Return, Escape or Back is never caught as a repeat. The field it left and a short quiet

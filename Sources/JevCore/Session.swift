@@ -23,6 +23,9 @@ public protocol Perceiving: Sendable {
     func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool
     /// The process in front. Reads nothing of what it shows.
     func frontPid() async -> Int32
+    /// The browser a tab command means: the running one used last (`running`), else the default one, not yet open.
+    /// nil when no browser the workflows support can be found. Reads nothing of what any app shows.
+    func browser() async -> (app: AppIdentity, running: Bool)?
     /// A cheap sign of what that app shows, to tell whether the screen has changed since the last one. It
     /// covers the top of the window only, so "the same" is a hint and never proof. nil when it cannot be
     /// taken: an app nothing is read from, or one that answers too slowly.
@@ -65,6 +68,7 @@ extension Perceiving {
     public func rereadText() async {}
     public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint { .unreadable }
     public func windowPicture(new: Bool) async -> Int? { nil }
+    public func browser() async -> (app: AppIdentity, running: Bool)? { nil }
     /// For perception that only knows the app in front.
     public func observe(app pinned: AppIdentity?) async -> Observation {
         let front = await observe()
