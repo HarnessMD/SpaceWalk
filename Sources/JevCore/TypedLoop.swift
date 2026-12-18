@@ -432,6 +432,7 @@ public actor TypedLoop {
                 switch await routeFirst(raw, on: seen, opening: opening) {
                 case .none: break
                 case .older(let tier): routerTier = tier
+                case .single(let tier, let step): routerTier = tier; plan = [step]
                 case .plan(let route, let feed):
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     return await runPlan(raw, route: route, feed: feed, mine, dryRun, mark, already: progress.count)
@@ -442,7 +443,7 @@ public actor TypedLoop {
             if let step = plan.first {
                 // Not here, on this look: a miss the plan may get past with one more look or a new plan.
                 guard let made = workflows.candidate(id: step.id, slots: step.slots, refs: refs, on: seen) else {
-                    return because("workflow_unavailable:\(step.id)", .unchanged)
+                    return because("workflow_unavailable:\(step.id)", planStep ? .unchanged : .failed("SpaceWalk couldn’t do that here."))
                 }
                 routed = made
                 routed?.id = "c01"
@@ -699,6 +700,8 @@ extension TypedLoop {
         case none
         /// One step that an older route runs from the words. The timeline's tier.
         case older(String)
+        /// One registry step, run once on today's path. The timeline's tier and the step.
+        case single(String, PlanStep)
         /// A plan for the step runner, still streaming in.
         case plan(Route, PlanFeed)
     }
@@ -716,7 +719,8 @@ extension TypedLoop {
         // today's path, which takes the user's own words.
         let registry = first.map { workflows.candidate(id: $0.id, slots: $0.slots, on: seen) != nil } ?? false
         var single = false
-        if first != nil, !registry { single = await feed.next(1) == .end }
+        // The rules plan all at once, so a lone step is known at once: it runs as it did before plans, with no retry.
+        if first != nil, !registry || planner is RulePlanner { single = await feed.next(1) == .end }
         // Ids and scores are ours; slots hold the user's words and stay out of the log.
         log?.log("router", ["ms": .number((route.ms * 10).rounded() / 10), "rule": route.rule.map { .string($0.id) } ?? .null,
                             "top": .string(route.shortlist.prefix(3).map(\.id).joined(separator: ",")),
@@ -725,7 +729,9 @@ extension TypedLoop {
         let tier = route.rule.map { PlanStep(id: $0.id, slots: $0.slots) == first } == true ? "router_rule" : "router_shortlist"
         if single {
             await feed.finish(invalid: false)
-            return WorkflowRegistries.localRoutes.contains(first.id) ? .older(tier) : .none
+            if WorkflowRegistries.localRoutes.contains(first.id) { return .older(tier) }
+            guard registry, !seen.localOnly, opening == nil else { return .none }
+            return .single(tier, first)
         }
         // A protected screen keeps today's local path, and an app the words open is opened first.
         guard !seen.localOnly, opening == nil || first.id == "app.open" else { await feed.finish(invalid: false); return .none }
