@@ -498,8 +498,8 @@ public enum Browser {
 /// Every event is tagged as ours (`SpaceWalkEvent`), so the input monitor never mistakes it for the user.
 public enum Keys {
     public static func press(_ keyCode: CGKeyCode, flags: CGEventFlags = [], pid: pid_t? = nil) {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else { return }
+        guard let down = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: false) else { return }
         down.flags = flags; up.flags = flags
         SpaceWalkEvent.tag(down); SpaceWalkEvent.tag(up)
         if let pid { down.postToPid(pid); up.postToPid(pid) } else { down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap) }
@@ -527,8 +527,9 @@ public enum Keys {
     /// Types Unicode text as keystroke events, in short chunks.
     static func type(_ text: String, pid: pid_t? = nil) async {
         for chunk in text.chunked(20) {
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { continue }
+            guard let down = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: false) else { continue }
+            down.flags = []; up.flags = []
             let units = Array(chunk.utf16)
             units.withUnsafeBufferPointer { down.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
             units.withUnsafeBufferPointer { up.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
@@ -542,9 +543,10 @@ public enum Keys {
     /// move precedes the press and both events carry click count 1, without which web pages and
     /// many controls do not treat the pair as a click.
     static func click(at point: CGPoint) {
-        guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
-              let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return }
+        guard let move = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+              let down = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return }
+        move.flags = []; down.flags = []; up.flags = []
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         up.setIntegerValueField(.mouseEventClickState, value: 1)
         SpaceWalkEvent.tag(move); SpaceWalkEvent.tag(down); SpaceWalkEvent.tag(up)
@@ -564,8 +566,9 @@ public enum Keys {
         var remaining = abs(lines)
         while remaining > 0 {
             let step = min(3, remaining)
-            guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: direction * Int32(step), wheel2: 0, wheel3: 0) else { return }
+            guard let ev = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .line, wheelCount: 1, wheel1: direction * Int32(step), wheel2: 0, wheel3: 0) else { return }
             ev.location = point
+            ev.flags = []
             SpaceWalkEvent.tag(ev)
             ev.post(tap: .cghidEventTap)
             remaining -= step

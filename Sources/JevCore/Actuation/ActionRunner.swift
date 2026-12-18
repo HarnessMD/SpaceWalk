@@ -50,7 +50,7 @@ public enum EventPlanner {
     ///     there, and a scroll with no element scrolls there.
     ///   - usePointer: false (the default) clicks in the background with `press`, which never
     ///     touches the user's pointer. True plans the real-pointer click, Drive mode's fallback.
-    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, usePointer: Bool = false) -> Plan? {
+    public static func plan(_ action: AgentAction, target: Element?, lastPoint: ScreenPoint?, held: Modifiers, focused: FocusedField? = nil, usePointer: Bool = false) -> Plan? {
         func click(_ id: String, _ button: MouseButton, _ p: ScreenPoint) -> [[InputEvent]] {
             usePointer ? [[.mouseMove(to: p)], [.mouseDown(button, at: p, on: id), .mouseUp(button, at: p)]]
                        : [[.press(elementId: id, at: p)]]
@@ -68,6 +68,9 @@ public enum EventPlanner {
                 let p = ScreenPoint(t.frame)
                 point = p
                 groups = click(id, .left, p)
+            }
+            if target.map(LockedListGate.isSearch) ?? LockedListGate.isSearch(focused) {
+                groups.append([.keyDown(.character("a"), modifiers: .command), .keyUp(.character("a"), modifiers: .command)])
             }
             groups += chunks(text, textChunk).map { [.text($0)] }
             return Plan(groups: groups, point: point, movesPointer: usePointer && id != nil)
@@ -522,14 +525,14 @@ public actor ActionRunner {
         // Keys, and text for the focused field, are not aimed at anything.
         let pace = step.action.elementId == nil ? Pace.atOnce : Self.pace(step.action, target: target2, verdict: verdict)
         // First in the background: the user's pointer is never touched.
-        if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held) {
+        if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, focused: fresh.focusedField) {
             switch await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: pace, typing: typing) {
             case .outcome(let o): return o
             case .needsPointer: break
             }
         }
         // The background click was not possible. Only Drive mode may borrow the real pointer.
-        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, usePointer: true),
+        guard let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, focused: fresh.focusedField, usePointer: true),
               plan.movesPointer else {
             note(.failed(action: label, detail: "no plan for the target"))
             return .refused(Self.notFound)

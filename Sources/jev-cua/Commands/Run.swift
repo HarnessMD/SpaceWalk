@@ -186,6 +186,17 @@ enum Run {
             Task { @MainActor in
                 if let typed = typedRef.value {
                     if !ui.hasNotch { typed.show() }   // nothing runs out of sight
+                    // The chord ends on the first release. The other key can still be down.
+                    let shortcut = startupRef.value?.shortcut ?? .defaultShortcut
+                    let deadline = Mono.now() + 2
+                    while !CGEventSource.flagsState(.hidSystemState).intersection(CGEventFlags(rawValue: UInt64(shortcut.cocoaFlagsRawValue))).isEmpty
+                            || CGEventSource.keyState(.hidSystemState, key: CGKeyCode(shortcut.keyCode)) {
+                        guard Mono.now() < deadline else {
+                            ui.apply(.notice("Failed: Talk keys still held."))
+                            return
+                        }
+                        do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                    }
                     typed.submit(words)
                 } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
