@@ -59,7 +59,6 @@ public actor TypedSession: Replanning {
             log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate, on: pick.observation)) ?? .null, "status": .string(outcome.result.status.rawValue),
                                     "detail": LoggedDecider.isNamedFromPixels(pick.candidate, on: pick.observation) ? .null : log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
                                     "unsure": .bool(pick.unsure), "ms": .number((Mono.now() - at) * 1000)])
-            if HostedStep.current?.missed == true { return outcome }
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome
@@ -133,7 +132,7 @@ public actor TypedSession: Replanning {
         case .blocked(let app): "\(app) is on the blocked list, so SpaceWalk doesn't click or type in it. Nothing was done."
         case .timedOut: "The request took longer than 30 seconds."
         case .missingTarget(let name): "Couldn't find \(name)."
-        case .tooSlow: "Two steps in a row missed the time limit, so I stopped."
+        case .tooSlow: "the model didn't answer. Try again."
         case .undecided: "I couldn't decide what to do next, so I stopped."
         case .tooManySteps: "That took too many steps, so I stopped."
         }

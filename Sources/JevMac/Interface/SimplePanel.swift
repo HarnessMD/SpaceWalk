@@ -101,7 +101,7 @@ struct TaskSurface: View {
 
     private var status: (text: String, color: Color)? {
         switch activity {
-        case .thinking: ("Thinking", .purple)
+        case .thinking: ("Thinking…", .purple)
         case .acting: ("Working", .purple)
         case .paused: ("Paused", .yellow)
         case .showing: ("Showing", .purple)
@@ -192,7 +192,7 @@ struct TaskSurface: View {
             switch activity {
             case .paused(let step, let reason):
                 Label(reason + (step.isEmpty ? "" : " Next: " + step), systemImage: "pause.fill")
-            case .thinking: working("Thinking")
+            case .thinking: working("Thinking…")
             case .acting(let step): working(step.isEmpty ? "Working" : step)
             case .showing(let target): Label(target + ". Nothing will be clicked.", systemImage: "eye")
             case .listening(let words, _, _): title(words)

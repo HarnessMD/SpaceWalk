@@ -610,7 +610,7 @@ public actor SwappableDecider: Decider {
             )
         }
 
-        let timeoutMs = min(hostedTimeoutMs, 900)
+        let timeoutMs = realtime ? HostedStep.timeoutMs : min(hostedTimeoutMs, 900)
         do {
             let step = try await Self.runWithTimeout(timeoutMs: timeoutMs) {
                 try await HostedCostTracker.$reservation.withValue(reservation) {

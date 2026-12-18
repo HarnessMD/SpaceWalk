@@ -7,7 +7,7 @@ public enum SpotifyControl: String, Codable, Sendable {
 
 extension StepCandidates {
     static func music(_ raw: String, on o: Observation) -> [Candidate]? {
-        let request = SpokenCommand.request(in: raw) ?? raw
+        let request = SpokenCommand.shortcut(raw)
         let words = tokens(request)
         let spotify = o.app.bundleId == Config.spotifyID
         func step(_ action: Action, _ post: String, target: Element? = nil) -> [Candidate] {

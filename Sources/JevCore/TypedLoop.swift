@@ -183,22 +183,28 @@ public actor TypedLoop {
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
-        var since = input, misses = 0
-        func retry(_ model: String) -> Bool {
-            misses += 1
-            guard misses < 2 else { return false }
-            notice("Still waiting for " + model)
-            since = Mono.now()
-            return true
-        }
+        let opening = decider is EverydayDecider ? StepCandidates.openRequest(raw, apps: apps) : nil
+        let closing = ["close", "quit"].contains(StepCandidates.tokens(SpokenCommand.shortcut(raw)).first ?? "")
+        var since = input
         while true {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
-            let model = decider.name
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
-            if previous == nil, progress.count == 0 { await perception.prepareFirstLook(app: front) }
-            else { await perception.invalidate() }
-            let seen = await perception.observe(app: front)
+            let seen: Observation
+            var appOnly: Observation?
+            if last == nil, opening != nil || closing {
+                let identity = await perception.observeApp(front)
+                if opening != nil || StepCandidates.closeTarget(raw, apps: apps, screen: identity) != nil {
+                    appOnly = identity
+                }
+            }
+            if let appOnly {
+                seen = appOnly
+            } else {
+                if previous == nil, progress.count == 0 { await perception.prepareFirstLook(app: front) }
+                else { await perception.invalidate() }
+                seen = await perception.observe(app: front)
+            }
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
@@ -236,7 +242,7 @@ public actor TypedLoop {
                 continue
             }
 
-            if steps == 0, waits == 0, decider is EverydayDecider {
+            if appOnly == nil, steps == 0, waits == 0, decider is EverydayDecider {
                 shortcut = SiteShortcuts.plan(raw, host: seen.pageHost)
                 if progress.sortedVideos, case .target(.video)? = shortcut?.first {
                     shortcut = [.target(.video(sorted: true))]
@@ -249,7 +255,10 @@ public actor TypedLoop {
                 shortcut?.removeFirst()
             }
             let candidates: [Candidate]
-            if let next = shortcut?.first {
+            if let opening, case .openApp(let bundle, _) = opening {
+                candidates = [Candidate(id: "c01", snapshotId: seen.snapshotId, action: opening,
+                                        expectedPostcondition: "frontmost app is \(bundle)")]
+            } else if let next = shortcut?.first {
                 candidates = await next.candidate(on: seen, using: perception).map { [$0] } ?? []
             } else {
                 candidates = StepCandidates.build(from: seen, words: raw, spans: spans, apps: apps)
@@ -295,11 +304,12 @@ public actor TypedLoop {
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
             if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
             // Taken while the decider thinks, so it costs the step nothing.
-            async let before = limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
+            let needsFingerprint = appOnly == nil
+            async let before = needsFingerprint && limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             defer { attempt?.record(in: log) }
-            if shortcut != nil {
+            if opening != nil || shortcut != nil {
                 answer = EverydayDecider.local(candidates.first.map { .candidate(id: $0.id) } ?? .wait, batch)
             } else if let local = StepCandidates.localClose(batch) {
                 answer = local
@@ -318,12 +328,9 @@ public actor TypedLoop {
                         answer = try await HostedStep.$localStep.withValue(true) { try await decider.decide(batch) }
                     }
                 } catch {
-                    if attempt?.missed == true {
-                        guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
-                        guard retry(model) else { return .tooSlow }
-                        continue
-                    }
-                    return await isCurrent(mine, mark) ? .undecided : .cancelled
+                    guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
+                    if case DeciderError.malformed = error { return .undecided }
+                    return attempt == nil ? .undecided : .tooSlow
                 }
             }
             guard await isCurrent(mine, mark) else { return .cancelled }
@@ -383,11 +390,6 @@ public actor TypedLoop {
                 guard !Task.isCancelled else { return .cancelled }
                 let selection = Pick(candidate: pick, span: span?.range, riskHigh: answer.risk.level >= .high, unsure: false, observation: seen, mark: mark, trigger: trigger, lastStepEnded: ended)
                 let outcome = await HostedStep.$current.withValue(dryRun ? nil : attempt) { await run(selection) }
-                if attempt?.missed == true {
-                    guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
-                    guard retry(model) else { return .tooSlow }
-                    continue
-                }
                 progress.count += 1
                 steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 ended = Mono.now()
@@ -412,8 +414,8 @@ public actor TypedLoop {
                     // The executor already checked the loaded URL and query.
                     if shortcut?.isEmpty == true, outcome.verification.outcome == .verified { return .done }
                 }
-                // The executor verified exit. Never send the newly exposed window to a decider.
-                if !dryRun, case .closeApp = pick.action {
+                // The executor verified activation or exit. Never send the newly exposed window to a decider.
+                if !dryRun, appOnly != nil, pick.action.isAppCommand {
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     return outcome.result.status == .acknowledged && outcome.verification.outcome == .verified
                         ? .done : .failed(outcome.result.detail)
@@ -430,7 +432,6 @@ public actor TypedLoop {
                 noticed = await settle(from: pick.action.needsFullSettle ? nil : await before, mine)
             }
             guard mine == epoch else { return .cancelled }
-            misses = 0
             if case .candidate = answer.action { since = ended ?? Mono.now() }
             else { since = Mono.now() }
         }

@@ -940,7 +940,7 @@ final class RunUI: NSObject {
         }
         let was = notch.task
         notch.task = switch activity {
-        case .thinking: "Thinking"
+        case .thinking: "Thinking…"
         case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
         default: nil
         }

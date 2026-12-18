@@ -30,12 +30,29 @@ public enum SpokenCommand {
             return rest(words[i...])
         }
         if verb == "play", said.count > 1 {
-            guard said.count > 3, said.dropLast().last == "on", ["spotify", "youtube"].contains(said.last ?? "") else { return nil }
+            var playback = said
+            if playback.last == "please" { playback = playback.dropLast() }
+            if playback.suffix(2).elementsEqual(["for", "me"]) { playback = playback.dropLast(2) }
+            guard playback.count > 3, playback.dropLast().last == "on", ["spotify", "youtube"].contains(playback.last ?? "") else { return nil }
         }
         if verb == "pause", said.count > 1, !["pause music", "pause playback", "pause spotify"].contains(said.joined(separator: " ")) { return nil }
         let start = said.prefix(2).joined(separator: " ")
         guard verbs.contains(verb) || pairs.contains(start), !sayings.contains(start) else { return nil }
         return rest(words[i...])
+    }
+
+    /// Strip courtesy words only for shortcut matching. Keep dictated text and its spans intact.
+    static func shortcut(_ raw: String) -> String {
+        var words = (request(in: raw) ?? raw).split(whereSeparator: \.isWhitespace).map(String.init)[...]
+        while let first = words.first, fillers.contains(Transcript.normalizeToken(first)) { words = words.dropFirst() }
+        if politeAsks.contains(words.prefix(2).map(Transcript.normalizeToken)) { words = words.dropFirst(2) }
+        while let first = words.first, fillers.contains(Transcript.normalizeToken(first)) { words = words.dropFirst() }
+        while let last = words.last {
+            if Transcript.normalizeToken(last) == "please" { words = words.dropLast() }
+            else if words.suffix(2).map(Transcript.normalizeToken) == ["for", "me"] { words = words.dropLast(2) }
+            else { break }
+        }
+        return words.joined(separator: " ")
     }
 
     /// Whether it starts with the name, apart from small words before it.

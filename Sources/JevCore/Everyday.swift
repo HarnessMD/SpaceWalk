@@ -8,6 +8,31 @@ extension StepCandidates {
             && !LockedListGate.shellApps.contains(id) && !LockedListGate.systemApps.contains(id)
     }
 
+    /// Prefer a whole name or alias. Accept a shortened name only for one distinct app.
+    static func namedApps(_ target: [String], in apps: [Config.AppEntry]) -> [Config.AppEntry] {
+        guard !target.isEmpty else { return [] }
+        let exact = apps.filter { app in
+            ([app.name] + app.spoken.components(separatedBy: ", ")).contains { tokens($0) == target }
+        }
+        if !exact.isEmpty { return exact }
+        guard target.joined().count >= 4 else { return [] }
+        return apps.filter { app in
+            let name = tokens(app.name)
+            return name.suffix(target.count).elementsEqual(target) || name.joined() == target.joined()
+        }
+    }
+
+    static func openRequest(_ raw: String, apps: [Config.AppEntry]) -> Action? {
+        let words = tokens(SpokenCommand.shortcut(raw))
+        let start = words.starts(with: ["switch", "to"]) || words.starts(with: ["go", "to"])
+        guard start || ["open", "launch"].contains(words.first ?? "") else { return nil }
+        let target = Array(words.dropFirst(start ? 2 : 1))
+        let matches = namedApps(target, in: Config.apps + apps)
+        guard let app = matches.first, !app.bundleId.isEmpty,
+              matches.allSatisfy({ $0.bundleId.lowercased() == app.bundleId.lowercased() }) else { return nil }
+        return .openApp(bundleId: app.bundleId, name: app.name)
+    }
+
     enum CloseTarget {
         case app(Config.AppEntry)
         case unavailable(String)
@@ -15,7 +40,7 @@ extension StepCandidates {
 
     /// nil leaves dialogs, sidebars, tabs and other controls to normal grounding.
     static func closeTarget(_ raw: String, apps: [Config.AppEntry], screen: Observation) -> CloseTarget? {
-        var words = tokens(SpokenCommand.request(in: raw) ?? raw)
+        var words = tokens(SpokenCommand.shortcut(raw))
         if words.first == "please" { words.removeFirst() }
         guard let verb = words.first, ["close", "quit"].contains(verb) else { return nil }
         if words.last == "please" { words.removeLast() }
@@ -28,12 +53,9 @@ extension StepCandidates {
         var short = target
         if short.first == "the" { short.removeFirst() }
         if short.last == "app" { short.removeLast() }
-        let matches = (Config.apps + apps + [front, spaceWalk]).filter { app in
-            ([app.name] + app.spoken.components(separatedBy: ", ")).contains {
-                let name = tokens($0)
-                return !name.isEmpty && (name == target || name == short)
-            }
-        }
+        let catalog = Config.apps + apps + [front, spaceWalk]
+        var matches = namedApps(target, in: catalog)
+        if matches.isEmpty, short != target { matches = namedApps(short, in: catalog) }
         guard !matches.isEmpty else { return nil }
         let eligible = inFront ? matches.filter { $0.bundleId == screen.app.bundleId } : matches
         guard let app = eligible.first else {
@@ -71,5 +93,14 @@ extension StepCandidates {
                              action: .candidate(id: candidate.id), actionP: 1,
                              risk: RiskDecision(level: .low, score: 0),
                              taskDone: BoolDecision(value: false, p: 1), backend: "local", latencyMs: 0)
+    }
+}
+
+extension Action {
+    var isAppCommand: Bool {
+        switch self {
+        case .openApp, .closeApp: true
+        default: false
+        }
     }
 }

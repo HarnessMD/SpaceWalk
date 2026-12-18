@@ -226,7 +226,7 @@ extension SwappableDecider {
         credentials: any CredentialStoring,
         costTracker: HostedCostTracker = HostedCostTracker(),
         auditLog: any DeciderAuditLogging = RecordingDeciderAuditLog(),
-        hostedTimeoutMs: Int = 2500,
+        hostedTimeoutMs: Int = 4000,
         jevEndpoint: JevEndpoint = .typesafe,
         jevTransport: (any HTTPTransport)? = nil,
         openAIBaseURL: URL = GPT6LunaClient.defaultBaseURL,

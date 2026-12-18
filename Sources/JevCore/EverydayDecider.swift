@@ -64,7 +64,7 @@ public struct DocumentOptions: Codable, Sendable, Equatable {
 
 extension StepCandidates {
     static func document(_ raw: String, on screen: Observation) -> [Candidate]? {
-        var words = tokens(SpokenCommand.request(in: raw) ?? raw)
+        var words = tokens(SpokenCommand.shortcut(raw))
         guard let verb = words.first, ["open", "find", "show"].contains(verb) else { return nil }
         words.removeFirst()
         let finder = words.suffix(2) == ["in", "finder"]
