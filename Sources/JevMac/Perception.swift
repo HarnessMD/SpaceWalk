@@ -417,6 +417,20 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func frontPid() async -> Int32 { apps.frontmost().pid }
 
+    /// Reads the top menus' own item titles, enabled or not (Finder's Back is disabled with no history, and is still
+    /// Finder's): never a submenu, a window title or a file name.
+    public func menuPath(titled title: String, in app: AppIdentity) async -> String? {
+        guard app.pid > 0, let bar = AX.element(AX.app(app.pid), kAXMenuBarAttribute) else { return nil }
+        for top in AX.children(bar).dropFirst() {   // the Apple menu is first
+            let name = MenuBar.clean(AX.string(top, kAXTitleAttribute))
+            guard !name.isEmpty, !MenuBar.skippedMenus.contains(name.lowercased()) else { continue }
+            for menu in AX.children(top) where AX.children(menu).contains(where: { MenuBar.clean(AX.string($0, kAXTitleAttribute)).lowercased() == title.lowercased() }) {
+                return name + " › " + title
+            }
+        }
+        return nil
+    }
+
     /// The supported browser whose window is nearest the front (windows are listed front to back), else the default
     /// browser when it is supported and not running. Only owners and layers are read, never window titles.
     public func browser() async -> (app: AppIdentity, running: Bool)? {

@@ -26,6 +26,8 @@ public protocol Perceiving: Sendable {
     /// The browser a tab command means: the running one used last (`running`), else the default one, not yet open.
     /// nil when no browser the workflows support can be found. Reads nothing of what any app shows.
     func browser() async -> (app: AppIdentity, running: Bool)?
+    /// The path ("Go › Back") of the app's menu-bar item with this title, enabled or not. nil when it has none.
+    func menuPath(titled title: String, in app: AppIdentity) async -> String?
     /// A cheap sign of what that app shows, to tell whether the screen has changed since the last one. It
     /// covers the top of the window only, so "the same" is a hint and never proof. nil when it cannot be
     /// taken: an app nothing is read from, or one that answers too slowly.
@@ -69,6 +71,7 @@ extension Perceiving {
     public func under(_ point: ScreenPoint, in app: AppIdentity) async -> UnderPoint { .unreadable }
     public func windowPicture(new: Bool) async -> Int? { nil }
     public func browser() async -> (app: AppIdentity, running: Bool)? { nil }
+    public func menuPath(titled title: String, in app: AppIdentity) async -> String? { nil }
     /// For perception that only knows the app in front.
     public func observe(app pinned: AppIdentity?) async -> Observation {
         let front = await observe()
