@@ -88,6 +88,7 @@ enum Usage {
                                       requests (default 50), a cancel, and memory. Nothing is sent anywhere and nothing acts.
                                       --gap-ms waits between requests, as real use does; --keydown prewarms after each wait
       picker-score <testset.jsonl> [--model D] [--threshold F] [--planner] [--cpu] [--json] [--wrong F]
+      live-bench [--model D] [--word-ms N] [--check]   live mode in a dry run: early starts and key-release-to-decision ms
                                       score the trained command picker as the app decides, with no screen, no clicks
                                       and no hosted calls; prints the share decided on the Mac and the decide time
       help

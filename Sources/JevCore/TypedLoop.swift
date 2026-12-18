@@ -831,6 +831,8 @@ extension TypedLoop {
     /// The trained picker on the whole request, before the rules. Nil: today's path decides, as it does without the model.
     private func pickFirst(_ goal: String, _ picker: any CommandPicker, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
         let timeline = RequestTimeline.current
+        // The decision starts here: the timeline samples how fresh the live context is.
+        timeline?.mark(.decisionStart)
         let result: PickerResult
         do { result = try picker.pick(PickerPolicy.withoutFillers(goal)) } catch {
             log?.log("picker", ["error": .string("model_failed")])
@@ -849,6 +851,7 @@ extension TypedLoop {
         switch decision {
         case .none:
             note(decision)
+            timeline?.mark(.decisionEnd)
             timeline?.decided(tier: "picker")
             let sentence = "SpaceWalk didn’t find anything it can do for that."
             notice("Failed: " + sentence)
@@ -874,6 +877,7 @@ extension TypedLoop {
             decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, route: route, text: said)
         }
         guard case .workflow(let step) = decision else { note(decision); return nil }
+        timeline?.mark(.decisionEnd)
         var progress = Progress()
         if WorkflowRegistries.localRoutes.contains(step.id) {
             note(decision)
@@ -913,17 +917,31 @@ extension TypedLoop {
     /// Nil when it has no plan: today's path (the hosted model) decides.
     private func planPicked(_ goal: String, ids: [String], planner: any Planner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
         let front = await app()
+        let catalog = router.catalog, start = Mono.now()
+        func plan(_ context: ScreenContext) -> (Route, PlanFeed) {
+            let route = PickerPolicy.route(ids, from: router.route(goal, screen: context, apps: apps), ms: 0)
+            return (route, PlanFeed(planner.stream(goal, shortlist: route, screen: ScreenSummary(context)),
+                                    accept: { route.accepts($0, catalog: catalog, request: goal) }, changed: {}))
+        }
+        // Live mode: the planner starts from the store's fresh context while the look runs, instead of after it.
+        let live = front == nil ? RequestTimeline.current?.context?.snapshot().screenContext() : nil
+        let early = live.map(plan)
         await perception.prepareFirstLook(app: front)
         let seen = await perception.observe(app: front)
-        guard await isCurrent(mine, mark) else { return .cancelled }
-        guard !seen.unavailable, !seen.localOnly else { return nil }
+        guard await isCurrent(mine, mark), !seen.unavailable, !seen.localOnly else {
+            await early?.1.finish(invalid: false)
+            return await isCurrent(mine, mark) ? nil : .cancelled
+        }
         lastSeen = seen
-        let context = ScreenContext(seen)
-        let route = PickerPolicy.route(ids, from: router.route(goal, screen: context, apps: apps), ms: 0)
-        let catalog = router.catalog, start = Mono.now()
-        let feed = PlanFeed(planner.stream(goal, shortlist: route, screen: ScreenSummary(context)),
-                            accept: { route.accepts($0, catalog: catalog, request: goal) }, changed: {})
+        // The look found another app in front than the store had: plan again from the look.
+        let (route, feed): (Route, PlanFeed)
+        if let early, live?.bundleId == seen.app.bundleId { (route, feed) = early }
+        else {
+            await early?.1.finish(invalid: false)
+            (route, feed) = plan(ScreenContext(seen))
+        }
         let first: PlanStep? = if case .step(let step) = await feed.next(0) { step } else { nil }
+        RequestTimeline.current?.mark(.decisionEnd)
         let ms = (Mono.now() - start) * 1000
         RequestTimeline.current?.model("local_planner", ms: ms)
         log?.log("local_planner", ["ms": .number(ms.rounded()), "shortlist": .number(Double(ids.count)), "first": .string(first?.id ?? "")])
@@ -952,10 +970,12 @@ extension TypedLoop {
         planStepEnd = nil
         let timeline = RequestTimeline.current
         let runner = StepRunner(maxSteps: max(1, min(12, limits.steps) - already), label: { Self.planLabel($0) })
+        let checklist = checklist, store = timeline?.context
         let end = await runner.run(feed: feed,
             execute: { step, refs, attempt in await self.runPlanStep(goal, step, refs, attempt, mine, dry, mark) },
             replan: { refs, missed in await self.freshPlan(goal, refs, missed, mine, mark) },
-            checklist: checklist,
+            // Each step started, verified or failed wakes the live loop too.
+            checklist: { list in checklist(list); store?.write(plan: list) },
             timed: { step, attempt, result, ms in
                 timeline?.planStep(id: step.id, tier: Self.planTier(step, ran: result), attempt: attempt, result: result, ms: ms)
             })

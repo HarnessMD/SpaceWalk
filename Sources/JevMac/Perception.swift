@@ -55,6 +55,9 @@ public actor MacPerception: Perceiving, ElementResolving {
     /// last needed it.
     private var inRequest = false, capturing = false, neededAt = 0.0, startAgainAt = 0.0
     private var isReading = false, watchesAway = false
+    /// Live mode: the screen is read from the moment the talk key goes down, before there is a request (`LiveFeed`).
+    private var liveOn = false
+    private var onText: (@Sendable (Int) -> Void)?
     /// Grows with every reading that brings new text; `shownText` is what the last look somebody asked for had.
     private var newText = 0, shownText = 0
     /// What the window looked like in the picture `rereadText` took last, and the part of it that was compared.
@@ -253,7 +256,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         return obs
     }
 
-    private func isBlackedOut(_ app: AppIdentity, window: AXUIElement?, title: String?) -> Bool {
+    private nonisolated func isBlackedOut(_ app: AppIdentity, window: AXUIElement?, title: String?) -> Bool {
         // Only a browser's private window needs the window list: its own title may not give it away.
         let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
         return blackout.covers(app: app, title: title, listed: listed, english: Browser.isBrowser(app.bundleId) && Browser.isEnglish(app.bundleId, pid: app.pid))
@@ -281,11 +284,35 @@ public actor MacPerception: Perceiving, ElementResolving {
         if !on {
             handedOut = []; pinned = nil
             if watching { cached = nil; refresh() }
-            else { discardView() }
+            else if !liveOn { discardView() }
         }
     }
 
-    private var readingEnabled: Bool { watching ? !protected : inRequest }
+    private var readingEnabled: Bool { watching ? !protected : inRequest || liveOn }
+
+    /// Live mode on or off: while on, the front window is walked and its gaps read before any request asks.
+    public func live(_ on: Bool) {
+        guard on != liveOn else { return }
+        liveOn = on
+        if on { wantText() } else if !inRequest && !watching { discardView() }
+    }
+
+    /// Called with the number of lines after each reading of pixels that brought new text (live mode's OCR source).
+    public func setOnText(_ handler: (@Sendable (Int) -> Void)?) { onText = handler }
+
+    /// The current look for live mode's store: the cached one while younger than `maxAgeMs`, else a new walk. It is not
+    /// handed out, so the element ids a request holds stay as they are; a request that asks next gets this look from the cache.
+    public func peek(maxAgeMs: Double = Double(Config.snapshotTtlMs)) -> Observation {
+        if let c = cached, (Mono.now() - c.takenAt) * 1000 >= maxAgeMs { cached = nil }
+        let seen = current()
+        wantText()
+        return seen
+    }
+
+    /// Whether nothing may be read from this window: a blocked app or a private browser window.
+    public nonisolated func isPrivate(_ app: AppIdentity, window: AXUIElement?, title: String?) -> Bool {
+        Config.denyApps.contains(app.bundleId) || blackout.apps.contains(app.bundleId) || isBlackedOut(app, window: window, title: title)
+    }
 
     /// Start capture only where accessibility leaves a gap.
     private func wantText() {
@@ -359,6 +386,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         guard capturing, readingEnabled, screen?.finish(reading) == true else { return }
         newText += 1; cached = nil
         if watching && !inRequest { refresh() }
+        onText?(reading.lines.count)
         log?.log("screen_text", ["lines": .number(Double(reading.lines.count)), "took_ms": .number(reading.ms), "age_ms": .number((Mono.now() - reading.takenAt) * 1000)])
     }
 
