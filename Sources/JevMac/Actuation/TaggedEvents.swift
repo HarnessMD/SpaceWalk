@@ -118,25 +118,28 @@ public enum CGEventFactory {
             // More than one event: see `AppClick` and `PointerClick`.
             throw LiveInputError.couldNotCreate("a whole click")
         case .mouseMove(let p):
-            made = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
+            made = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: .mouseMoved, mouseCursorPosition: cg(p), mouseButton: .left)
+            made?.flags = []
         case .mouseDown(let b, let p, _), .mouseUp(let b, let p):
             let down = { if case .mouseDown = event { return true }; return false }()
             let type: CGEventType = b == .left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
-            made = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: cg(p), mouseButton: b == .left ? .left : .right)
+            made = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: cg(p), mouseButton: b == .left ? .left : .right)
+            made?.flags = []
             made?.setIntegerValueField(.mouseEventClickState, value: 1)
         case .keyDown(let k, let m), .keyUp(let k, let m):
             guard let code = keyCode(k) else { throw LiveInputError.couldNotCreate("key \(k.label)") }
             let down = { if case .keyDown = event { return true }; return false }()
-            made = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            made = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: code, keyDown: down)
             made?.flags = flags(m)
         case .text(let s):
-            made = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
+            made = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: true)
             let units = Array(s.utf16)
             units.withUnsafeBufferPointer { made?.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
             made?.flags = []
         case .scroll(let lines, let p):
             // Positive lines scroll the content down, which is a negative wheel delta.
-            made = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-lines), wheel2: 0, wheel3: 0)
+            made = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .line, wheelCount: 1, wheel1: Int32(-lines), wheel2: 0, wheel3: 0)
+            made?.flags = []
             made?.location = cg(p)
         }
         guard let ev = made else { throw LiveInputError.couldNotCreate("\(event)") }
@@ -146,7 +149,7 @@ public enum CGEventFactory {
 
     /// A text event needs a matching key up carrying the same string.
     public static func textUp(_ s: String) throws -> CGEvent {
-        guard let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { throw LiveInputError.couldNotCreate("text") }
+        guard let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 0, keyDown: false) else { throw LiveInputError.couldNotCreate("text") }
         let units = Array(s.utf16)
         units.withUnsafeBufferPointer { up.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
         up.flags = []
@@ -315,6 +318,7 @@ enum AppClick {
             ev.location = CGEventFactory.cg(p)
             ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
             ev.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.id))
+            ev.flags = []
             SpaceWalkEvent.tag(ev)
             return ev
         }

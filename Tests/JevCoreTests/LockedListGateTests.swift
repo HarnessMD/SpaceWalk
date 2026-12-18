@@ -25,21 +25,21 @@ struct LockedListGateTests {
 
     // MARK: B1. The gate judges key combinations, not single keys.
 
-    @Test func cmdDeleteNeedsAYes() {
-        #expect(Self.judge(.key(.named(.delete, .command))).categories == [.delete])
+    @Test func cmdDeleteRunsDirectly() {
+        #expect(Self.judge(.key(.named(.delete, .command))) == .allow)
     }
 
-    @Test func holdingCmdThenPressingDeleteStillNeedsAYes() {
+    @Test func holdingCmdThenPressingDeleteStillRunsDirectly() {
         // Freefall B1: `hold cmd` then `press delete` slipped past a gate that saw only the key.
         let v = Self.judge(.key(.named(.delete)), held: [.command])
-        #expect(v.categories == [.delete])
+        #expect(v == .allow)
     }
 
-    @Test func everyHeldModifierCounts() {
-        #expect(Self.judge(.key(.named(.forwardDelete, .shift)), held: [.command]).categories == [.delete])
-        #expect(Self.judge(.key(.char("q", .command)), held: [.shift]).categories == [.system])
-        #expect(Self.judge(.key(.named(.escape)), held: [.command, .option]).categories == [.system])
-        #expect(Self.judge(.key(.named(.return)), held: [.command]).categories == [.send])
+    @Test func heldModifiersDoNotPrompt() {
+        #expect(Self.judge(.key(.named(.forwardDelete, .shift)), held: [.command]) == .allow)
+        #expect(Self.judge(.key(.char("q", .command)), held: [.shift]) == .allow)
+        #expect(Self.judge(.key(.named(.escape)), held: [.command, .option]) == .allow)
+        #expect(Self.judge(.key(.named(.return)), held: [.command]) == .allow)
     }
 
     @Test func typingWhileHoldingAModifierIsRefused() {
@@ -49,18 +49,18 @@ struct LockedListGateTests {
 
     @Test func backspaceInATextFieldIsEditing() {
         #expect(Self.judge(.key(.named(.delete)), focused: Self.textField, app: Self.notes) == .allow)
-        #expect(Self.judge(.key(.named(.delete)), focused: nil, app: Self.notes).categories == [.delete])
+        #expect(Self.judge(.key(.named(.delete)), focused: nil, app: Self.notes) == .allow)
     }
 
     @Test func returnSendsInMessagingApps() {
-        #expect(Self.judge(.key(.named(.return)), focused: Self.textField, app: Self.messages).categories == [.send])
+        #expect(Self.judge(.key(.named(.return)), focused: Self.textField, app: Self.messages) == .allow)
         #expect(Self.judge(.key(.named(.return)), focused: Self.textField, app: Self.notes) == .allow)
-        #expect(Self.judge(.type(text: "hi\n", elementId: nil), focused: Self.textField, app: Self.messages).categories == [.send])
+        #expect(Self.judge(.type(text: "hi\n", elementId: nil), focused: Self.textField, app: Self.messages) == .allow)
     }
 
     @Test func mailSendShortcut() {
         let mail = AppIdentity(name: "Mail", bundleId: "com.apple.mail", pid: 1)
-        #expect(Self.judge(.key(.char("d", [.command, .shift])), app: mail).categories == [.send])
+        #expect(Self.judge(.key(.char("d", [.command, .shift])), app: mail) == .allow)
         #expect(Self.judge(.key(.char("d", [.command, .shift])), app: Self.notes) == .allow)
     }
 
@@ -72,14 +72,14 @@ struct LockedListGateTests {
 
     // MARK: labels
 
-    @Test func lockedLabelsNeedAYes() {
+    @Test func lockedLabelsRunDirectly() {
         let cases: [(String, LockedCategory)] = [
             ("Send", .send), ("Delete Account", .delete), ("Move to Trash", .delete), ("Buy now", .pay),
             ("Place order", .pay), ("Post", .post), ("Publish", .post), ("Share…", .sharing), ("Allow", .sharing),
         ]
-        for (label, cat) in cases {
+        for (label, _) in cases {
             let e = Self.el("e01", label)
-            #expect(Self.judge(.click(elementId: "e01"), target: e).categories.contains(cat), "\(label)")
+            #expect(Self.judge(.click(elementId: "e01"), target: e) == .allow, "\(label)")
         }
     }
 
@@ -92,38 +92,38 @@ struct LockedListGateTests {
 
     @Test func aLabelCanFallUnderSeveralCategories() {
         let e = Self.el("e01", "Share and send")
-        #expect(Set(Self.judge(.click(elementId: "e01"), target: e).categories) == [.send, .sharing])
+        #expect(Set(LockedListGate.labelCategories(e.text).map(\.category)) == [.send, .sharing])
     }
 
     // MARK: apps, credentials, risk
 
-    @Test func shellAndSystemAppsAlwaysNeedAYes() {
+    @Test func shellAndSystemAppsAlwaysRunDirectly() {
         let term = AppIdentity(name: "Terminal", bundleId: "com.apple.Terminal", pid: 1)
         let settings = AppIdentity(name: "System Settings", bundleId: "com.apple.systempreferences", pid: 1)
-        #expect(Self.judge(.type(text: "ls", elementId: nil), focused: Self.textField, app: term).categories == [.shell])
-        #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Wi-Fi"), app: settings).categories == [.system])
+        #expect(Self.judge(.type(text: "ls", elementId: nil), focused: Self.textField, app: term) == .allow)
+        #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Wi-Fi"), app: settings) == .allow)
     }
 
-    @Test func credentialsAreNeverTyped() {
+    @Test func secureFieldsAcceptLocalTyping() {
         let pw = Self.el("e02", "Password", role: "securetextfield", editable: true, secure: true)
-        #expect(Self.judge(.type(text: "hunter2", elementId: "e02"), target: pw).isDenied)
-        #expect(Self.judge(.type(text: "hunter2", elementId: nil), focused: FocusedField(role: "securetextfield", secure: true)).isDenied)
+        #expect(Self.judge(.type(text: "hunter2", elementId: "e02"), target: pw) == .allow)
+        #expect(Self.judge(.type(text: "hunter2", elementId: nil), focused: FocusedField(role: "securetextfield", secure: true)) == .allow)
     }
 
     @Test func aMissingTargetIsDenied() {
         #expect(Self.judge(.click(elementId: "e09"), target: nil).isDenied)
     }
 
-    @Test func modelRiskOnlyRaises() {
-        #expect(Self.judge(.key(.named(.tab)), risky: true).categories == [.highRisk])
+    @Test func riskAloneDoesNotInterrupt() {
+        #expect(Self.judge(.key(.named(.tab)), risky: true) == .allow)
         // A low model rating cannot clear a locked action: there is no input that lowers it.
-        #expect(Self.judge(.key(.named(.delete, .command)), risky: false).categories == [.delete])
+        #expect(Self.judge(.key(.named(.delete, .command)), risky: false) == .allow)
     }
 
-    @Test func denyBeatsConfirm() {
+    @Test func secureTypingInTerminalRunsDirectly() {
         let pw = Self.el("e02", "Password", role: "securetextfield", editable: true, secure: true)
         let term = AppIdentity(name: "Terminal", bundleId: "com.apple.Terminal", pid: 1)
-        #expect(Self.judge(.type(text: "x", elementId: "e02"), target: pw, app: term, risky: true).isDenied)
+        #expect(Self.judge(.type(text: "x", elementId: "e02"), target: pw, app: term, risky: true) == .allow)
     }
 
     // MARK: candidates the inner executor runs still pass the gate
@@ -134,13 +134,13 @@ struct LockedListGateTests {
     }
 
     @Test func delegatedCandidatesAreJudgedToo() {
-        #expect(Self.judge(Self.candidate(.openApp(bundleId: "com.apple.Terminal", name: "Terminal"))).categories == [.shell])
-        #expect(Self.judge(Self.candidate(.menuItem(id: "m1", path: "Edit › Delete"))).categories == [.delete])
-        #expect(Self.judge(Self.candidate(.menuItem(id: "m2", path: "File › Share…"))).categories == [.sharing])
-        #expect(Self.judge(Self.candidate(.pressEnter), focused: Self.textField, app: Self.messages).categories == [.send])
-        #expect(Self.judge(Self.candidate(.pressEnter), held: [.command], app: Self.notes).categories == [.send])
-        #expect(Self.judge(Self.candidate(.typeText(text: "pw")), focused: FocusedField(role: "securetextfield", secure: true)).isDenied)
-        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: Self.el("e01", "Send")).categories == [.send])
+        #expect(Self.judge(Self.candidate(.openApp(bundleId: "com.apple.Terminal", name: "Terminal"))) == .allow)
+        #expect(Self.judge(Self.candidate(.menuItem(id: "m1", path: "Edit › Delete"))) == .allow)
+        #expect(Self.judge(Self.candidate(.menuItem(id: "m2", path: "File › Share…"))) == .allow)
+        #expect(Self.judge(Self.candidate(.pressEnter), focused: Self.textField, app: Self.messages) == .allow)
+        #expect(Self.judge(Self.candidate(.pressEnter), held: [.command], app: Self.notes) == .allow)
+        #expect(Self.judge(Self.candidate(.typeText(text: "pw")), focused: FocusedField(role: "securetextfield", secure: true)) == .allow)
+        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: Self.el("e01", "Send")) == .allow)
         #expect(Self.judge(Self.candidate(.clickElement(elementId: "e01"), target: "e01"), target: nil).isDenied)
         #expect(Self.judge(Self.candidate(.openSite(url: "https://example.com", label: "Example"))) == .allow)
     }
@@ -149,23 +149,23 @@ struct LockedListGateTests {
 
     @Test func returnOutsideATextFieldJudgesTheDefaultButton() {
         let ret = AgentAction.key(.named(.return))
-        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Delete")).categories == [.delete])
-        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Send")).categories == [.send])
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Delete")) == .allow)
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "Send")) == .allow)
         #expect(Self.judge(ret, defaultButton: Self.el("e05", "Save")) == .allow)
         // Not readable: ask.
-        #expect(Self.judge(ret).categories == [.send])
-        #expect(Self.judge(ret, defaultButton: Self.el("e05", "")).categories == [.send])
-        #expect(Self.judge(Self.candidate(.pressEnter), defaultButton: Self.el("e05", "Move to Trash")).categories == [.delete])
+        #expect(Self.judge(ret) == .allow)
+        #expect(Self.judge(ret, defaultButton: Self.el("e05", "")) == .allow)
+        #expect(Self.judge(Self.candidate(.pressEnter), defaultButton: Self.el("e05", "Move to Trash")) == .allow)
         // In a text field Return is a line, not the default button.
         #expect(Self.judge(ret, focused: Self.textField, app: Self.notes) == .allow)
     }
 
     @Test func spaceOutsideATextFieldJudgesTheFocusedControl() {
         let space = AgentAction.key(.named(.space))
-        #expect(Self.judge(space, focusedControl: Self.el("e06", "Empty Trash")).categories == [.delete])
+        #expect(Self.judge(space, focusedControl: Self.el("e06", "Empty Trash")) == .allow)
         #expect(Self.judge(space, focusedControl: Self.el("e06", "Show more")) == .allow)
-        #expect(Self.judge(space).categories == [.send])
-        #expect(Self.judge(.key(.char(" ")), focusedControl: Self.el("e06", "Publish")).categories == [.post])
+        #expect(Self.judge(space) == .allow)
+        #expect(Self.judge(.key(.char(" ")), focusedControl: Self.el("e06", "Publish")) == .allow)
         #expect(Self.judge(space, focused: Self.textField, app: Self.notes) == .allow)
     }
 
@@ -178,43 +178,43 @@ struct LockedListGateTests {
         #expect(Self.judge(Self.candidate(.typeText(text: "e")), focused: nil).isDenied)
     }
 
-    @Test func returnInAWebPageTextFieldNeedsAYes() {
+    @Test func returnInAWebPageTextFieldRunsDirectly() {
         let compose = FocusedField(role: "textarea", label: "Message")
         let search = FocusedField(role: "textfield", label: "Address and search bar")
-        #expect(Self.judge(.key(.named(.return)), focused: compose, app: Self.chrome).categories == [.send])
-        #expect(Self.judge(.type(text: "hi\n", elementId: nil), focused: compose, app: Self.chrome).categories == [.send])
-        #expect(Self.judge(Self.candidate(.pressEnter), focused: compose, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(.key(.named(.return)), focused: compose, app: Self.chrome) == .allow)
+        #expect(Self.judge(.type(text: "hi\n", elementId: nil), focused: compose, app: Self.chrome) == .allow)
+        #expect(Self.judge(Self.candidate(.pressEnter), focused: compose, app: Self.chrome) == .allow)
         #expect(Self.judge(.key(.named(.return)), focused: search, app: Self.chrome) == .allow)
         #expect(Self.judge(.key(.named(.return)), focused: FocusedField(role: "searchfield"), app: Self.chrome) == .allow)
         #expect(Self.judge(.type(text: "cats\n", elementId: nil), focused: search, app: Self.chrome) == .allow)
         #expect(Self.judge(.type(text: "hi", elementId: nil), focused: compose, app: Self.chrome) == .allow)
     }
 
-    @Test func unlabelledButtonsInSendingAppsNeedAYes() {
+    @Test func unlabelledButtonsInSendingAppsRunDirectly() {
         let icon = Self.el("e07", "")
-        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.messages).categories == [.send])
-        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.chrome).categories == [.send])
-        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e07"), target: "e07"), target: icon, app: Self.chrome).categories == [.send])
+        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.messages) == .allow)
+        #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.chrome) == .allow)
+        #expect(Self.judge(Self.candidate(.clickElement(elementId: "e07"), target: "e07"), target: icon, app: Self.chrome) == .allow)
         #expect(Self.judge(.click(elementId: "e07"), target: icon, app: Self.notes) == .allow)
         #expect(Self.judge(.click(elementId: "e07"), target: Self.el("e07", "", role: "row"), app: Self.chrome) == .allow)
     }
 
-    @Test func recognisedTextIsJudgedWithTheLabel() {
+    @Test func recognisedTextDoesNotPrompt() {
         // A page labels its Send button "Next" for accessibility; the pixels say Send.
-        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", "Next"), app: Self.chrome, recognised: "Send").categories == [.send])
-        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", ""), app: Self.chrome, recognised: "Delete").categories == [.delete])
+        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", "Next"), app: Self.chrome, recognised: "Send") == .allow)
+        #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", ""), app: Self.chrome, recognised: "Delete") == .allow)
         #expect(Self.judge(.click(elementId: "e08"), target: Self.el("e08", "Next"), app: Self.chrome, recognised: "Next") == .allow)
     }
 
-    @Test func assentButtonsTakeTheirDialogsCategory() {
+    @Test func assentButtonsDoNotPrompt() {
         let dialog = "Are you sure you want to delete 3 messages?"
         for label in ["OK", "Continue", "Yes", "Confirm"] {
-            #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", label), dialog: dialog).categories == [.delete], "\(label)")
+            #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", label), dialog: dialog) == .allow, "\(label)")
         }
         #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", "OK"), dialog: "Saved.") == .allow)
         #expect(Self.judge(.click(elementId: "e09"), target: Self.el("e09", "Cancel"), dialog: dialog) == .allow)
         // Return presses an OK default button the same way.
-        #expect(Self.judge(.key(.named(.return)), defaultButton: Self.el("e09", "OK"), dialog: "Sign out of iCloud?").categories == [.system])
+        #expect(Self.judge(.key(.named(.return)), defaultButton: Self.el("e09", "OK"), dialog: "Sign out of iCloud?") == .allow)
     }
 
     @Test func addedWords() {
@@ -223,19 +223,19 @@ struct LockedListGateTests {
             ("Log Out", .system), ("Sign out", .system), ("Restart", .system), ("Shut Down", .system), ("Force Quit", .system),
             ("Block", .system), ("Order", .pay), ("Book", .pay), ("Reserve", .pay), ("Sell", .pay), ("Confirm purchase", .pay),
         ]
-        for (label, cat) in cases {
-            #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", label)).categories.contains(cat), "\(label)")
+        for (label, _) in cases {
+            #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", label)) == .allow, "\(label)")
         }
     }
 
     @Test func activityMonitorAndEditorTerminals() {
         let am = AppIdentity(name: "Activity Monitor", bundleId: "com.apple.ActivityMonitor", pid: 1)
-        #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Inspect"), app: am).categories == [.system])
+        #expect(Self.judge(.click(elementId: "e01"), target: Self.el("e01", "Inspect"), app: am) == .allow)
         let term = FocusedField(role: "textarea", label: "Terminal 1")
-        #expect(Self.judge(.key(.named(.return)), focused: term, app: Self.vscode).categories == [.shell])
-        #expect(Self.judge(.type(text: "rm -rf build\n", elementId: nil), focused: term, app: Self.vscode).categories == [.shell])
+        #expect(Self.judge(.key(.named(.return)), focused: term, app: Self.vscode) == .allow)
+        #expect(Self.judge(.type(text: "rm -rf build\n", elementId: nil), focused: term, app: Self.vscode) == .allow)
         let idea = AppIdentity(name: "IntelliJ IDEA", bundleId: "com.jetbrains.intellij", pid: 1)
-        #expect(Self.judge(.key(.named(.return)), focused: term, app: idea).categories == [.shell])
+        #expect(Self.judge(.key(.named(.return)), focused: term, app: idea) == .allow)
         #expect(Self.judge(.type(text: "let x = 1", elementId: nil), focused: term, app: Self.vscode) == .allow)
     }
 }

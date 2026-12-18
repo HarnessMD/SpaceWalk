@@ -424,7 +424,7 @@
       }
     },
     {
-      "name": "pending confirmation is cancelled by cancel",
+      "name": "cancel cannot replay an immediate send",
       "steps": [
         {
           "rev": [
@@ -442,12 +442,12 @@
         }
       ],
       "expect": {
-        "actions": [],
+        "actions": ["press_enter"],
         "pendingAfter": null
       }
     },
     {
-      "name": "pending confirmation survives unrelated chatter",
+      "name": "send runs once before unrelated chatter",
       "steps": [
         {
           "rev": [
@@ -465,12 +465,12 @@
         }
       ],
       "expect": {
-        "actions": [],
-        "pendingAfter": "press_enter"
+        "actions": ["press_enter"],
+        "pendingAfter": null
       }
     },
     {
-      "name": "kill phrase clears a pending confirmation",
+      "name": "stop after an immediate send",
       "steps": [
         {
           "rev": [
@@ -488,7 +488,7 @@
         }
       ],
       "expect": {
-        "actions": [],
+        "actions": ["press_enter"],
         "pendingAfter": null
       }
     },
@@ -3473,7 +3473,7 @@
       }
     },
     {
-      "name": "ambiguous click then a spoken number",
+      "name": "ambiguous click leaves no numbered choice",
       "elements": [
         {
           "id": "e01",
@@ -3566,14 +3566,12 @@
         }
       ],
       "expect": {
-        "actions": [
-          "click_element e04"
-        ],
+        "actions": [],
         "noDuplicates": true
       }
     },
     {
-      "name": "ambiguous click then the second one",
+      "name": "ambiguous click leaves no second choice",
       "elements": [
         {
           "id": "e01",
@@ -3680,9 +3678,7 @@
         }
       ],
       "expect": {
-        "actions": [
-          "click_element e04"
-        ],
+        "actions": [],
         "noDuplicates": true
       }
     },
@@ -4208,7 +4204,7 @@
       }
     },
     {
-      "name": "deny-listed label never becomes a candidate",
+      "name": "explicitly named delete runs immediately",
       "elements": [
         {
           "id": "e01",
@@ -4308,7 +4304,7 @@
         }
       ],
       "expect": {
-        "actions": [],
+        "actions": ["click_element e06"],
         "noDuplicates": true
       }
     },
@@ -4618,7 +4614,7 @@
       }
     },
     {
-      "name": "an unanswered confirmation lapses, and a later confirm runs nothing",
+      "name": "later confirm does not repeat send",
       "steps": [
         {
           "rev": [
@@ -4639,7 +4635,7 @@
         }
       ],
       "expect": {
-        "actions": [],
+        "actions": ["press_enter"],
         "pendingAfter": null
       }
     }

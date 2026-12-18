@@ -28,13 +28,13 @@ struct RecordedTreeTests {
 
     @Test func walkReadsARecordedTree() {
         let r = Self.tree.walk()
-        #expect(r.elements.map(\.text) == ["Adopted", "Write to email", "PIN", "Save"], "reading order, adopted label, masked email, no disabled button")
-        #expect(r.elements.map(\.id) == ["e01", "e02", "e03", "e04"])
+        #expect(r.elements.map(\.text) == ["Adopted", "Write to email", "PIN", "Send", "Save"], "reading order, adopted label, masked email, no disabled button")
+        #expect(r.elements.map(\.id) == ["e01", "e02", "e03", "e04", "e05"])
         #expect(r.elements[2].secure)
         #expect(r.offscreen.map(\.text) == ["Below"])
-        #expect(r.refs["e04"] == 1)
-        #expect(r.withheld.map(\.id) == ["w01"] && r.refs["w01"] == nil, "named for the card, but the executor cannot resolve it")
-        #expect(r.withheld.map(\.text) == ["Send"], "denied controls are reported, never offered")
+        #expect(r.refs["e05"] == 1)
+        #expect(r.refs["e04"] == 9)
+        #expect(r.withheld.isEmpty)
         #expect(!r.truncated)
     }
 
@@ -48,7 +48,7 @@ struct RecordedTreeTests {
     @Test func anInfinitePositionIsNotAnElementAndDoesNotCrash() throws {
         var tree = Self.tree
         tree.nodes[1].node.frame?.x = .infinity
-        #expect(tree.walk().elements.map(\.text) == ["Adopted", "Write to email", "PIN"])
+        #expect(tree.walk().elements.map(\.text) == ["Adopted", "Write to email", "PIN", "Send"])
         let saved = RecordedAXTree.record(tree, root: 0, app: "", bundleId: "", display: tree.display)
         #expect(throws: Never.self) { try JSONEncoder().encode(saved) }
     }
@@ -81,10 +81,10 @@ struct RecordedTreeTests {
         #expect(ScreenMerger.merge(walk, lines: [line], display: Self.tree.display).elements.isEmpty)
     }
 
-    @Test func withheldIdsStayUniqueWhenPixelsAddMore() {
+    @Test func namedControlsRemainAvailableWhenPixelsAddMore() {
         let line = TextLine(text: "Delete", confidence: 1, frame: Frame(x: 300, y: 350, width: 50, height: 14))
         let merged = ScreenMerger.merge(Self.tree.walk(), lines: [line], display: Self.tree.display)
-        #expect(merged.withheld.map(\.id) == ["w01", "w02"])
-        #expect(merged.withheld.map(\.text) == ["Send", "Delete"])
+        #expect(merged.withheld.isEmpty)
+        #expect(merged.elements.contains { $0.text == "Delete" && $0.fromPixels == true })
     }
 }

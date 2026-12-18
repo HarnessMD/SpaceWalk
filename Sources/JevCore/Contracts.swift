@@ -107,6 +107,12 @@ public struct Observation: Codable, Sendable, Equatable {
     public var app: AppIdentity
     /// The app asked for could not be read: it has quit, or this perception only sees the app in front.
     public var unavailable: Bool
+    /// Kept out of serialized screen data. Never submit these requests to a model.
+    public var blackedOut = false
+    public var localOnly: Bool {
+        blackedOut || Config.denyApps.contains(app.bundleId) || focusedField?.secure == true
+            || elements.contains(where: \.secure) || offscreen.contains(where: \.secure)
+    }
     public var focusedField: FocusedField?
     public var elements: [Element]     // <= 100
     /// Labelled pressables outside the visible area (plan section 5, off-screen option).
@@ -360,16 +366,12 @@ public enum DecisionOutcome: Codable, Sendable, Equatable {
     case act(candidateId: String)
     case wait(reason: String, retryInMs: Int?)
     case ignore(reason: String)
-    case confirm(candidateId: String)
-    case disambiguate(candidateIds: [String])
 
     public var name: String {
         switch self {
         case .act: "act"
         case .wait: "wait"
         case .ignore: "ignore"
-        case .confirm: "confirm"
-        case .disambiguate: "disambiguate"
         }
     }
 }

@@ -107,7 +107,7 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         #expect(executor.summaries == ["click_element e01"])
     }
 
-    @Test func ambiguousClickShowsBadgesAndASpokenNumberPicks() async {
+    @Test func ambiguousClickLeavesNoPendingChoice() async {
         let clock = ManualClock()
         let els = [Element(id: "e01", role: "button", text: "Share Note", where: "top-left", editable: false, secure: false, frame: Frame(x: 0, y: 0, width: 10, height: 10)),
                    Element(id: "e02", role: "button", text: "Share Folder", where: "top-right", editable: false, secure: false, frame: Frame(x: 20, y: 0, width: 10, height: 10))]
@@ -120,15 +120,11 @@ struct Scenarios: Decodable { var scenarios: [Scenario] }
         await drain(session)
         #expect(executor.summaries.isEmpty, "ambiguous: nothing pressed yet")
         let badges = collector.all.compactMap { e -> [Element]? in if case .disambiguation(let x) = e, let x { return x } else { return nil } }
-        #expect(badges.first?.map(\.id) == ["e01", "e02"])
-        let callsBefore = jev.calls.withLock { $0.count }
+        #expect(badges.isEmpty)
+        #expect(collector.all.contains(.notice("Failed: Ambiguous target.")))
         await session.handleTranscript(TranscriptRevision(utteranceId: "u2", text: "the second one", isFinal: true, at: 1))
         await drain(session)
-        #expect(executor.summaries == ["click_element e02"])
-        #expect(jev.calls.withLock { $0.count } == callsBefore, "a spoken number resolves in code, no model call")
-        #expect(badges.count >= 1)
-        let cleared = collector.all.contains { if case .disambiguation(nil) = $0 { return true } else { return false } }
-        #expect(cleared, "badges cleared after the pick")
+        #expect(executor.summaries.isEmpty)
     }
 
     @Test func replayReproducesLoggedDecisions() async throws {

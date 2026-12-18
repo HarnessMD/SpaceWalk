@@ -201,7 +201,11 @@ public actor MacPerception: Perceiving, ElementResolving {
         }
         if isBlackedOut(app, window: window, title: title) {
             // Blacked out: say which app is in front, and nothing about what it shows.
-            let obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
+            var obs = Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: app, focusedField: nil, elements: [], truncated: false, tookMs: (Mono.now() - t0) * 1000)
+            obs.blackedOut = true
+            if app.pid > 0, app.bundleId != Config.lockScreenBundleId, let field = AX.focusedField(pid: app.pid) {
+                obs.focusedField = FocusedField(role: field.role, secure: field.secure)
+            }
             cached = obs; refs = [:]; refsPid = app.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }

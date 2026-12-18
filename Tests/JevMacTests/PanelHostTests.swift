@@ -43,24 +43,18 @@ struct PanelHostTests {
         }
     }
 
-    @Test func aTakeoverShowsPausedAndOnlyResumeBringsItBack() async {
+    @Test func aTakeoverReturnsToReadyWithoutResuming() async {
         let replanner = RecordingReplanner()
         let host = Self.host(replanner: replanner)
         host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
         #expect(host.activity == .acting(step: "Click Bold"))
         await host.runner.takeOver()
         await host.sync()
-        #expect(host.runState == .paused)
-        #expect(host.activity == .paused(step: "Click Bold", reason: ActionRunner.pausedByYou))
-        #expect(host.takenOver == ActionRunner.pausedByYou)
-        #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]) == false, "steps are refused while paused")
-
-        host.resume()
-        await host.pending?.value
+        #expect(host.notice == "Stopped")
         #expect(host.runState == .ready)
         #expect(host.activity == .ready)
         #expect(host.takenOver == nil)
-        #expect(replanner.continues == 1, "the loop plans again from a fresh observation")
+        #expect(replanner.continues == 0)
         #expect(await host.runner.enqueue([.init(.click(elementId: "e02"))]))
     }
 
@@ -76,7 +70,7 @@ struct PanelHostTests {
         let entry = LedgerEntry(dispatchId: "d1", utteranceId: "u1", revision: 0, snapshotId: "s1", candidateId: "c1",
                                 dispatchedAt: 0, status: .failed)
         host.handle(.executed(entry, failed))
-        #expect(host.notice == sentence)
+        #expect(host.notice == "Failed: " + sentence)
         #expect(host.activity == .ready)
         host.handle(.agentCursor(AgentCursorState(.acting, label: "Click Bold")))
         #expect(host.notice == nil, "a new step clears it")
@@ -88,8 +82,8 @@ struct PanelHostTests {
         let notice = "You switched to Mail, so SpaceWalk stopped working in Notes."
         await host.runner.takeOver(reason: notice)
         await host.sync()
-        #expect(host.activity == .paused(step: "", reason: notice))
-        #expect(host.takenOver == notice)
+        #expect(host.activity == .ready)
+        #expect(host.notice == "Stopped")
     }
 
     @Test func stopStopsTheRunnerAndShowsStopped() async {
@@ -141,7 +135,7 @@ struct PanelHostTests {
         await host.runner.takeOver()
         host.submit("   ")
         #expect(host.pending == nil)
-        #expect(await host.runner.state == .paused, "only Resume or a real instruction resumes")
+        #expect(await host.runner.state == .ready)
         #expect(replanner.instructions.isEmpty)
     }
 
@@ -159,13 +153,13 @@ struct PanelHostTests {
         await host.runner.takeOver()
         host.handle(Self.failed(ActionRunner.tookOverBefore))
         await host.sync()
-        #expect(host.notice == nil)
-        #expect(host.activity == .paused(step: "", reason: "You took over."))
+        #expect(host.notice == "Stopped")
+        #expect(host.activity == .ready)
 
         host.stopAll()
         await host.pending?.value
         host.handle(Self.failed(ActionRunner.stoppedBefore))
-        #expect(host.notice == nil)
+        #expect(host.notice == "Stopped")
         #expect(host.activity == .stopped(count: 0))
     }
 
@@ -174,8 +168,8 @@ struct PanelHostTests {
         await host.runner.takeOver()
         host.handle(Self.failed(ActionRunner.tookOverDuring))
         await host.sync()
-        #expect(host.activity == .paused(step: "", reason: ActionRunner.tookOverDuring))
-        #expect(host.notice == nil)
+        #expect(host.activity == .ready)
+        #expect(host.notice == "Stopped")
     }
 
     @Test func placementAndScopeAreKept() {
@@ -208,7 +202,7 @@ struct PanelHostTests {
         await host.sync()
         host.handle(.agentCursor(AgentCursorState(.showing, at: ScreenPoint(x: 1, y: 1), label: "Click Export")))
         await host.sync()
-        #expect(host.activity == .paused(step: "Click Export", reason: ActionRunner.pausedByYou))
+        #expect(host.activity == .ready)
     }
 
     /// God's item 2: the panel gets the task app's visibility. Only a task app known to be in
@@ -239,11 +233,11 @@ struct PanelHostTests {
         await host.sync()
         let out = loop.result.withLock { $0 }
         #expect(out?.result.status == .failed)
-        #expect(out?.result.detail == ActionRunner.isPaused)
+        #expect(out?.result.detail == ActionRunner.tookOverBefore)
         #expect(await sink.events.isEmpty)
-        #expect(host.runState == .paused)
-        #expect(host.takenOver == ActionRunner.pausedByYou)
-        #expect(host.notice == nil)
+        #expect(host.runState == .ready)
+        #expect(host.takenOver == nil)
+        #expect(host.notice == "Stopped")
     }
 
     /// Issue #69: while a voice command acts, a typed request is refused: nothing is resumed or
@@ -260,7 +254,7 @@ struct PanelHostTests {
         await host.pending?.value
         #expect(host.notice == ActingLock.refusal(.panel))
         #expect(replanner.instructions.isEmpty)
-        #expect(await host.runner.state == .paused, "a refused request resumes nothing")
+        #expect(await host.runner.state == .ready)
 
         lock.release(.voice)
         host.submit("make it bold")
@@ -277,7 +271,7 @@ struct PanelHostTests {
         }
         await lock.stopOthers(than: .voice, .paused)
         await host.sync()
-        #expect(host.runState == .paused)
+        #expect(host.runState == .ready)
         await host.runner.resume()
         await lock.stopOthers(than: .voice, .killPhrase)
         await host.sync()

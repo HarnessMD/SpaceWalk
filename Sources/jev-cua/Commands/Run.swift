@@ -105,6 +105,7 @@ enum Run {
     /// - Parameter permissions: the double-clicked app passes its permission check, and the window that asks.
     ///   When a permission is lost, everything stops and only that window shows until it is back.
     static func setup(_ args: Args, permissions: (gate: PermissionGate, onboarding: OnboardingWindow)? = nil) async throws {
+        UserDefaultsDecisionPreferenceStore.migrateVoiceDefaultsOnce()
         let ax = Permissions.accessibility(prompt: false) == .authorized
         if !ax { FileHandle.standardError.write(Data("warning: Accessibility not granted; focused fields and verifications will be unknown\n".utf8)) }
 
@@ -186,6 +187,17 @@ enum Run {
             Task { @MainActor in
                 if let typed = typedRef.value {
                     if !ui.hasNotch { typed.show() }   // nothing runs out of sight
+                    // The chord ends on the first release. The other key can still be down.
+                    let shortcut = startupRef.value?.shortcut ?? .defaultShortcut
+                    let deadline = Mono.now() + 2
+                    while !CGEventSource.flagsState(.hidSystemState).intersection(CGEventFlags(rawValue: UInt64(shortcut.cocoaFlagsRawValue))).isEmpty
+                            || CGEventSource.keyState(.hidSystemState, key: CGKeyCode(shortcut.keyCode)) {
+                        guard Mono.now() < deadline else {
+                            ui.apply(.notice("Failed: Talk keys still held."))
+                            return
+                        }
+                        do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                    }
                     typed.submit(words)
                 } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
@@ -906,7 +918,6 @@ final class RunUI: NSObject {
     func bindNotch(_ host: PanelHost, handsFree: HandsFree?) {
         guard let notch = renderer as? NotchWindow else { return }
         notch.onStop = { host.stopAll() }
-        notch.onResume = { host.resume() }
         notch.handsFree = handsFree
         notch.onMute = { handsFree?.setMuted(true) }
         notchListening = handsFree?.objectWillChange.sink { [weak self, weak notch, weak handsFree] in

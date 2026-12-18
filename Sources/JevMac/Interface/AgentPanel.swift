@@ -229,7 +229,7 @@ public struct AgentPanel: View {
                                 Text("or hold \(shortcut.display)").font(.callout)
                                     .accessibilityLabel("Or hold \(shortcut.spoken) to talk")
                             }
-                            if paused { Button("Resume", action: commands.resume) }
+
                         } else if case .listening = activity {
                             Text("Release to finish")
                         } else {

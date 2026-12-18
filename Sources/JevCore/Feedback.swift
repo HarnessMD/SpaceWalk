@@ -18,16 +18,15 @@ public enum Feedback {
             return ""   // the action's chip carries it
         case .ignore(let reason):
             if reason == "cancelled" { return "cancelled" }
-            if reason.hasPrefix("denied: ") { return "won't do that: " + reason.dropFirst("denied: ".count) }
+            if reason.hasPrefix("denied: ") { return "Failed: " + reason.dropFirst("denied: ".count) }
             return nil   // chatter
         case .wait(let reason, _):
             // Past the timing gates (the clause committed, or a follow-up's phrase ended) and
             // still waiting: something is missing that only the user can supply.
             let committed = reasons.contains { ($0.name == "committed" || $0.name == "payload_final") && $0.pass }
             let timing = reasons.contains { !$0.pass && timingGates.contains($0.name) }
-            return committed && !timing ? reason : nil
-        case .confirm, .disambiguate:
-            return nil   // they have their own prompts: the orange confirm line and the badges
+            guard committed && !timing else { return nil }
+            return reason.contains("?") ? "Failed: Incomplete request." : "Failed: " + reason
         }
     }
 

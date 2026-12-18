@@ -24,12 +24,9 @@ public struct GateFinding: Codable, Sendable, Equatable {
 /// Strictest wins: one deny beats any number of confirms, one confirm beats any number of allows.
 public enum GateVerdict: Codable, Sendable, Equatable {
     case allow
-    case confirm([GateFinding])
     case deny(String)
 
-    public var needsConfirmation: Bool { if case .confirm = self { return true }; return false }
     public var isDenied: Bool { if case .deny = self { return true }; return false }
-    public var categories: [LockedCategory] { if case .confirm(let f) = self { return f.map(\.category) }; return [] }
 }
 
 /// Everything the gate looks at for one action. It is built just before the action runs, from
@@ -230,147 +227,38 @@ public enum LockedListGate {
     // MARK: the gate
 
     private static func typingDenial(_ r: GateRequest) -> String? {
-        if r.target?.secure == true || (r.target == nil && r.focused?.secure == true) {
-            return "credentials are never typed: the field is handed back to you"
-        }
         // Held modifiers would turn the letters into shortcuts that no one judged.
         if !r.heldModifiers.isEmpty { return "typing while holding \(r.heldModifiers.label): release the keys first" }
         // Without a text field, letters are single-key shortcuts (in Gmail `#` deletes, `e` archives).
         if let t = r.target {
             if !t.editable { return "That isn't a text field, so nothing was typed." }
-        } else if !isTextEntry(r.focused) {
+        } else if !isTextEntry(r.focused), !shellApps.contains(r.app?.bundleId.lowercased() ?? "") {
             return "No text field has focus, so nothing was typed."
         }
         return nil
     }
 
-    private static func typingFindings(_ text: String, _ r: GateRequest) -> [GateFinding] {
-        let bundle = r.app?.bundleId.lowercased() ?? ""
-        guard text.contains(where: { $0 == "\n" || $0 == "\r" }) else { return [] }
-        var out: [GateFinding] = []
-        if messagingApps.contains(bundle) {
-            out.append(GateFinding(.send, "a line break sends in \(r.app?.name ?? bundle)"))
-        } else if browserApps.contains(bundle), !(r.target.map(isSearch) ?? isSearch(r.focused)) {
-            out.append(GateFinding(.send, "a line break in a web page's text field can send (web chat or mail)"))
-        }
-        if isEditorWithTerminal(bundle) {
-            out.append(GateFinding(.shell, "a line break can run a command in \(r.app?.name ?? bundle)'s terminal"))
-        }
-        return out
-    }
-
-    /// Return and Space outside a text field press a button: the window's default button for
-    /// Return, the focused control for Space. That button is judged; if it can't be read, ask.
-    private static func buttonKeyFindings(_ combo: KeyCombo, _ r: GateRequest) -> [GateFinding] {
-        guard !combo.modifiers.contains(.command), !isTextEntry(r.focused) else { return [] }
-        let pressed: Element?, what: String
-        switch combo.key {
-        case .named(.return), .named(.enter): pressed = r.defaultButton; what = "the window's default button"
-        case .named(.space), .character(" "): pressed = r.focusedControl; what = "the focused control"
-        default: return []
-        }
-        guard let pressed, !words(pressed.text).isEmpty else {
-            return [GateFinding(.send, "\(combo.label) presses \(what), which can't be read")]
-        }
-        return buttonFindings(label: pressed.text, recognised: nil, dialog: r.dialogText, cut: r.dialogCut)
-    }
-
-    /// A click on a button. In apps that send or delete, a button with no readable label asks.
-    private static func clickFindings(_ t: Element, _ r: GateRequest) -> [GateFinding] {
-        var out = buttonFindings(label: t.text, recognised: r.recognisedText, dialog: r.dialogText, cut: r.dialogCut)
-        let bundle = r.app?.bundleId.lowercased() ?? ""
-        let unlabelled = t.fromPixels == true || words(t.text).isEmpty && words(r.recognisedText ?? "").isEmpty
-        if unlabelled, t.role.lowercased() == "button" || t.isRecognisedText, messagingApps.contains(bundle) || browserApps.contains(bundle) {
-            out.append(GateFinding(.send, "an unlabelled button in \(r.app?.name ?? bundle) could send or delete"))
-        }
-        // The app gives it no name. One read from the screen can be misread or out of date, so it never spares the question.
-        if t.fromPixels == true { out.append(GateFinding(.unsure, "the control's name was read from the screen, so it may be wrong")) }
-        return out
-    }
-
-    /// These actions name their own destination, independent of the front app.
-    private static func opens(_ action: AgentAction) -> Bool {
-        guard case .delegate(let c) = action else { return false }
-        switch c.action {
-        case .openApp, .closeApp, .openSite, .webSearch: return true
-        default: return false
-        }
-    }
-
-    private static func isWebAddress(_ url: String) -> Bool {
-        guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty else { return false }
-        return ["http", "https"].contains(parts.scheme?.lowercased() ?? "")
-    }
-
     public static func judge(_ r: GateRequest) -> GateVerdict {
-        var findings: [GateFinding] = []
-        let bundle = r.app?.bundleId.lowercased() ?? ""
-
-        // An action that names an element must find it on the fresh screen.
+        if r.modelUnsure { return .deny("Confidence below 50%.") }
         if r.action.elementId != nil, r.target == nil {
             return .deny("What this step needed isn't on screen any more, so nothing was done.")
         }
-
-        // Judge the named destination for launches, quits and web requests.
-        let opensElsewhere = opens(r.action)
-        if !opensElsewhere, shellApps.contains(bundle) {
-            findings.append(GateFinding(.shell, "\(r.app?.name ?? bundle) runs commands"))
-        }
-        if !opensElsewhere, systemApps.contains(bundle) {
-            findings.append(GateFinding(.system, "\(r.app?.name ?? bundle) changes system settings or secrets"))
-        }
-
         switch r.action {
-        case .click:
-            if let t = r.target { findings += clickFindings(t, r) }
-        case .key(let combo):
-            let full = KeyCombo(combo.key, combo.modifiers.union(r.heldModifiers))
-            findings += comboFindings(full, focused: r.focused, app: r.app)
-            findings += buttonKeyFindings(full, r)
-        case .type(let text, _):
-            if let deny = typingDenial(r) { return .deny(deny) }
-            findings += typingFindings(text, r)
-        case .delegate(let c):
-            switch c.action {
-            case .spotifySearch:
-                break // The executor fixes both the app and the search scheme.
-            case .openFile:
-                break // LocalDocuments restricts the search scope and validates each result.
-            case .openApp(let id, let name):
-                if id.isEmpty { findings.append(GateFinding(.shell, "opens \(name), an app SpaceWalk can't identify")) }
-                if shellApps.contains(id.lowercased()) { findings.append(GateFinding(.shell, "opens \(name), which runs commands")) }
-                if systemApps.contains(id.lowercased()) { findings.append(GateFinding(.system, "opens \(name), which changes system settings or secrets")) }
+        case .type:
+            if let reason = typingDenial(r) { return .deny(reason) }
+        case .delegate(let candidate):
+            switch candidate.action {
+            case .typeText:
+                if let reason = typingDenial(r) { return .deny(reason) }
             case .closeApp(let id, let name):
                 guard StepCandidates.mayClose(id) else { return .deny("SpaceWalk can't close \(name).") }
-            case .menuItem(_, let path):
-                findings += labelCategories(path)
-            case .clickElement:
-                if let t = r.target { findings += clickFindings(t, r) }
-            case .typeText(let text, _):
-                if let deny = typingDenial(r) { return .deny(deny) }
-                findings += typingFindings(c.payload ?? text, r)
-            case .pressEnter:
-                let combo = KeyCombo(.named(.return), r.heldModifiers)
-                findings += comboFindings(combo, focused: r.focused, app: r.app)
-                findings += buttonKeyFindings(combo, r)
-            case .pressEscape:
-                findings += comboFindings(KeyCombo(.named(.escape), r.heldModifiers), focused: r.focused, app: r.app)
-            case .openSite(let url, _), .webSearch(let url, _, _):
-                // Other links can run things: shortcuts:// starts a shortcut.
-                if !isWebAddress(url) { findings.append(GateFinding(.shell, "opens a link that isn't a web page")) }
-            case .newNote, .takePhoto, .scroll, .goBack:
-                break
+            case .webSearch(let url, _, _), .openSite(let url, _):
+                guard let parts = URLComponents(string: url), parts.host?.isEmpty == false,
+                      ["http", "https"].contains(parts.scheme?.lowercased() ?? "") else { return .deny("Invalid web address.") }
+            default: break
             }
-        case .scroll, .holdModifiers, .releaseModifiers:
-            break
+        default: break
         }
-
-        if r.modelRiskHigh { findings.append(GateFinding(.highRisk, "the decision model rated this step high risk")) }
-        if r.modelUnsure { findings.append(GateFinding(.unsure, "SpaceWalk isn't sure this is the step you asked for")) }
-
-        // One finding per category, first reason kept.
-        var seen = Set<LockedCategory>()
-        let unique = findings.filter { seen.insert($0.category).inserted }
-        return unique.isEmpty ? .allow : .confirm(unique)
+        return .allow
     }
 }

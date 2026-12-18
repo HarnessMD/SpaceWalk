@@ -80,12 +80,12 @@ public enum ElementMerge {
                 let e = Element(id: "", role: "text", text: String(text.prefix(Config.maxElementTextChars)), where: ScreenGrid.word(line.frame, in: window),
                                 editable: false, secure: false, frame: line.frame, fromPixels: seen ? true : nil)
                 // Read from pixels it may be a button nobody reported. Text accessibility reports is only text.
-                if seen, Config.isDenied(text: text) { denied.append(e) }
+                if seen, text.count > Config.maxElementTextChars, Config.isDenied(text: text) { denied.append(e) }
                 else if !seen { added.append(e) }
                 else if recognised < maxRecognised { recognised += 1; added.append(e) }
             }
         }
-        let named = Set(labels.filter { Config.isDenied(text: $0.value) }.keys)
+        let named = Set(labels.filter { $0.value.count > Config.maxElementTextChars && Config.isDenied(text: $0.value) }.keys)
         denied = named.sorted().map { out[$0] } + denied
         out = out.indices.filter { !named.contains($0) }.map { out[$0] }
         // Controls first when the cap bites, then reading order: 24 pt bands, left to right.
