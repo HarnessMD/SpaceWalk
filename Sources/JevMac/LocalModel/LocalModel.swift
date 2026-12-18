@@ -117,7 +117,7 @@ public struct LocalModelTimeline: Sendable, Equatable {
 public struct LocalModelLoad: Sendable, Equatable {
     /// From starting the runtime to its first answer being possible, on the caller's clock. 0 when it was loaded already.
     public var coldMs: Double
-    /// The runtime's own split of that time: `import_ms`, `weights_ms`, `warm_ms`, `start_ms`.
+    /// The runtime's own split of that time: `import_ms`, `weights_ms`, `tokenizer_ms`, `warm_ms`, and their sum `start_ms`.
     public var stages: [String: Double]
     public var pid: Int32
 }
@@ -142,7 +142,7 @@ public enum LocalModelError: Error, CustomStringConvertible, Equatable {
 
     public var description: String {
         switch self {
-        case .missing(let what, let path): "The local model's \(what) is not at \(path)."
+        case .missing(let what, let path): "The local model's \(what) could not be found at \(path)."
         case .socketPathTooLong(let path): "The local model's socket path is too long: \(path)."
         case .runtimeFailed(let why): "The local model could not answer: \(why)"
         case .runtimeGone: "The local model's process ended."

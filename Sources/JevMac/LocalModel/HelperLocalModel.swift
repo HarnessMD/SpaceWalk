@@ -341,13 +341,13 @@ struct HelperEvent: Decodable, Sendable {
     var ms: [String: Double]?
     var promptTokens: Int?, cachedTokens: Int?, outTokens: Int?, prefixTokens: Int?
     var pid: Int32?
-    var startMs: Double?, importMs: Double?, weightsMs: Double?, warmMs: Double?
+    var startMs: Double?, importMs: Double?, weightsMs: Double?, tokenizerMs: Double?, warmMs: Double?
     var rssPeakMb: Double?, mlxActiveMb: Double?, mlxPeakMb: Double?, mlxCacheMb: Double?
 
     enum CodingKeys: String, CodingKey {
         case event, id, message, steps, text, end, confidence, repaired, ms, pid
         case promptTokens = "prompt_tokens", cachedTokens = "cached_tokens", outTokens = "out_tokens", prefixTokens = "prefix_tokens"
-        case startMs = "start_ms", importMs = "import_ms", weightsMs = "weights_ms", warmMs = "warm_ms"
+        case startMs = "start_ms", importMs = "import_ms", weightsMs = "weights_ms", tokenizerMs = "tokenizer_ms", warmMs = "warm_ms"
         case rssPeakMb = "rss_peak_mb", mlxActiveMb = "mlx_active_mb", mlxPeakMb = "mlx_peak_mb", mlxCacheMb = "mlx_cache_mb"
     }
 
@@ -356,6 +356,7 @@ struct HelperEvent: Decodable, Sendable {
         if let startMs { out["start_ms"] = startMs }
         if let importMs { out["import_ms"] = importMs }
         if let weightsMs { out["weights_ms"] = weightsMs }
+        if let tokenizerMs { out["tokenizer_ms"] = tokenizerMs }
         if let warmMs { out["warm_ms"] = warmMs }
         return out
     }

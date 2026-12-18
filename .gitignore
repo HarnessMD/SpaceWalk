@@ -11,3 +11,6 @@ runs/
 # Local workflow demonstrations
 Recordings/
 *.workflow.jsonl
+
+# Python bytecode beside the planner helper
+__pycache__/

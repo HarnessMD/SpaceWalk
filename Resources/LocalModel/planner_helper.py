@@ -11,6 +11,7 @@ Needs Python 3.10+ with mlx-lm. It makes no network call: the model is read from
 import argparse
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import resource
@@ -42,33 +43,49 @@ class Planner:
     def __init__(self, model_path, adapter_path, cache_mb=64):
         t0 = now()
         import mlx.core as mx
-        from mlx_lm import load
         from mlx_lm.models import cache as kv
+        from mlx_lm.utils import load_model
 
         self.mx, self.kv = mx, kv
         self.timing = {"import_ms": round((now() - t0) * 1000, 1)}
         t0 = now()
         # MLX keeps freed buffers for reuse, with no limit of its own: over a gigabyte after a few requests.
         mx.set_cache_limit(cache_mb * 1024 * 1024)
-        self.model, self.tok = load(model_path, adapter_path=adapter_path)
+        self.model, config = load_model(Path(model_path))
+        if adapter_path:
+            from mlx_lm.tuner.utils import load_adapters
+
+            self.model = load_adapters(self.model, adapter_path)
+        self.model.eval()
         mx.eval(self.model.parameters())
-        tok = self.tok
-        # The chat template is rendered once: rendering it for each request cost 10 to 60 ms.
-        self.fast = tok._tokenizer.backend_tokenizer
+        self.timing["weights_ms"] = round((now() - t0) * 1000, 1)
+        t0 = now()
+        # The tokenizer is read with `tokenizers` and the chat template rendered once, here. Through
+        # `transformers` the load took three times as long, and rendering for each request cost 10 to 60 ms.
         mark = "\u0000MARK\u0000"
-        shell = tok.apply_chat_template([{"role": "user", "content": mark}], add_generation_prompt=True, tokenize=False)
-        self.pre, self.post = shell.split(mark)
-        probe = "Open the file\nnamed budget"
-        if self.encode(probe, False) != list(tok.apply_chat_template([{"role": "user", "content": probe}], add_generation_prompt=True)):
-            self.pre = None  # this tokenizer's template does more than wrap the text: render it every time
-        self.eos = {tok.eos_token_id}
+        self.tok = None
+        try:
+            from tokenizers import Tokenizer
+
+            self.fast = Tokenizer.from_file(os.path.join(model_path, "tokenizer.json"))
+            self.pre, self.post = chat_shell(model_path, mark).split(mark)
+        except Exception:  # an unusual tokenizer or template: the slow, certain way
+            from mlx_lm.utils import load_tokenizer
+
+            self.tok = load_tokenizer(Path(model_path))
+            self.fast = self.tok._tokenizer.backend_tokenizer
+            shell = self.tok.apply_chat_template([{"role": "user", "content": mark}], add_generation_prompt=True, tokenize=False)
+            self.pre, self.post = shell.split(mark)
+        ends = config.get("eos_token_id", [])
+        self.eos = set(ends if isinstance(ends, list) else [ends])
         for name in ("<end_of_turn>", "<eos>", "<end_function_call>", "<|im_end|>", "<|endoftext|>"):
-            i = tok.convert_tokens_to_ids(name)
-            if isinstance(i, int) and i >= 0 and tok.convert_ids_to_tokens(i) == name:
+            i = self.fast.token_to_id(name)
+            if i is not None:
                 self.eos.add(i)
         self.newline = self.fast.encode("\n", add_special_tokens=False).ids[0]
+        self.decode = lambda ids: self.fast.decode(ids, skip_special_tokens=False)
         self.cache, self.cached = None, []  # the KV cache and the tokens it holds
-        self.timing["weights_ms"] = round((now() - t0) * 1000, 1)
+        self.timing["tokenizer_ms"] = round((now() - t0) * 1000, 1)
         t0 = now()
         self.warm_up()
         self.timing["warm_ms"] = round((now() - t0) * 1000, 1)
@@ -90,8 +107,6 @@ class Planner:
     def encode(self, prompt, raw):
         if raw:
             return self.fast.encode(prompt, add_special_tokens=False).ids
-        if self.pre is None:
-            return list(self.tok.apply_chat_template([{"role": "user", "content": prompt}], add_generation_prompt=True))
         return self.fast.encode(self.pre + prompt.strip() + self.post, add_special_tokens=False).ids
 
     def reuse(self, ids):
@@ -164,7 +179,7 @@ class Planner:
         return root
 
     def generate(self, req, cancelled, send):
-        mx, tok = self.mx, self.tok
+        mx = self.mx
         t0 = req["_received"]
         ms = lambda: round((now() - t0) * 1000, 2)
         allowed = [str(a) for a in req.get("allowed") or []]
@@ -227,7 +242,7 @@ class Planner:
             if first:
                 first = False
                 times["first_token"] = ms()
-                send({"id": req["id"], "event": "first_token", "ms": times["first_token"]})
+                send({"id": req["id"], "event": "first_token", "at_ms": times["first_token"]})
             if choice[0] in self.eos:
                 ended = "eos"
                 break
@@ -246,7 +261,7 @@ class Planner:
                 elif state == "head" and node.end is False:
                     state = "value"
                 elif state == "value":
-                    text = tok.decode(line)
+                    text = self.decode(line)
                     if "\n" in text or _complete(text):
                         state = "closed"
                 if state != "head" and not lines:
@@ -263,14 +278,14 @@ class Planner:
 
         steps, repaired = [], False
         for tokens in lines:
-            step, fixed = _parse(tok.decode(tokens), allowed)
+            step, fixed = _parse(self.decode(tokens), allowed)
             repaired = repaired or fixed
             if step:
                 steps.append(step)
         if not steps and ended != "cancelled":
             steps, repaired = [{"id": "none", "slots": {}}], True
         return {
-            "id": req["id"], "event": "done", "steps": steps, "text": tok.decode(out), "end": ended,
+            "id": req["id"], "event": "done", "steps": steps, "text": self.decode(out), "end": ended,
             "confidence": round(conf, 4), "id_confidence": [round(id_conf.get(i, 1.0), 4) for i in range(len(lines))],
             "repaired": repaired,
             "ms": times, "prompt_tokens": len(ids), "cached_tokens": kept, "out_tokens": len(out),
@@ -284,6 +299,35 @@ class Planner:
             "mlx_peak_mb": round(mx.get_peak_memory() / 1e6, 1),
             "mlx_cache_mb": round(mx.get_cache_memory() / 1e6, 1),
         }
+
+
+def chat_shell(model_path, mark):
+    """The model's chat template around one user turn that says `mark`, rendered the way `transformers` does."""
+    import jinja2
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    with open(os.path.join(model_path, "tokenizer_config.json")) as f:
+        config = json.load(f)
+    path = os.path.join(model_path, "chat_template.jinja")
+    if os.path.exists(path):
+        with open(path) as f:
+            template = f.read()
+    else:
+        template = config["chat_template"]
+    text = lambda v: v.get("content", "") if isinstance(v, dict) else (v or "")
+
+    def refuse(message):
+        raise jinja2.exceptions.TemplateError(message)
+
+    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"])
+    env.filters["tojson"] = lambda value, indent=None: json.dumps(value, ensure_ascii=False, indent=indent)
+    env.globals.update(raise_exception=refuse, strftime_now=time.strftime)
+    shell = env.from_string(template).render(
+        messages=[{"role": "user", "content": mark}], add_generation_prompt=True, tools=None,
+        bos_token=text(config.get("bos_token")), eos_token=text(config.get("eos_token")))
+    if shell.count(mark) != 1:
+        raise ValueError("the chat template does not wrap the text once")
+    return shell
 
 
 def _complete(text):
