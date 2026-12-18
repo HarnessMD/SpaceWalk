@@ -52,6 +52,7 @@ public final class LiveElements: Perceiving, SiteResolving, @unchecked Sendable 
     /// Not a look: keys still go to the app last observed.
     public func frontPid() async -> Int32 { await base.frontPid() }
     public func browser() async -> (app: AppIdentity, running: Bool)? { await base.browser() }
+    public func menuPath(titled title: String, in app: AppIdentity) async -> String? { await base.menuPath(titled: title, in: app) }
 
     /// Hands out no ids, so the last snapshot stays the one that resolves.
     public func fingerprint(app pinned: AppIdentity?) async -> Int? { await base.fingerprint(app: pinned) }

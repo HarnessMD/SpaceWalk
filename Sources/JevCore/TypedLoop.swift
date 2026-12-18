@@ -323,6 +323,28 @@ public actor TypedLoop {
         var browserShown = false
         if let workflow, workflow.followsBrowser {
             let here = await perception.observeApp(await app())
+            // Back and forward stay in the front app when it has its own (Finder's Go › Back).
+            let own: String? = switch workflow {
+            case .back, .forward: workflow.supports(here.app) ? nil : await perception.menuPath(titled: workflow == .back ? "Back" : "Forward", in: here.app)
+            default: nil
+            }
+            if let own {
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                let candidate = Candidate(id: "c01", snapshotId: here.snapshotId, action: .menuItem(id: workflow.id, path: own),
+                                          expectedPostcondition: "menu command ran: window, focus, or value changed")
+                let timeline = RequestTimeline.current
+                timeline?.decided(tier: "local_shortcut")
+                let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false, observation: here, mark: mark, trigger: trigger))
+                timeline?.stepRan()
+                guard mine == epoch, !Task.isCancelled else { return .cancelled }
+                guard outcome.result.status == .acknowledged else { return because("own_menu:" + workflow.id, .failed(outcome.result.detail)) }
+                if dryRun {
+                    shown.append((candidate.action, candidate.plainWords))
+                    return .shown(shown.map(\.words))
+                }
+                progress.count += 1
+                return .done
+            }
             if !workflow.supports(here.app) {
                 guard let target = await perception.browser(), target.running || workflow == .newTab else {
                     return because("browser_none:" + workflow.id, .failed("No browser is open."))

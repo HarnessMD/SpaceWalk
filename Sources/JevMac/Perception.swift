@@ -417,6 +417,12 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     public func frontPid() async -> Int32 { apps.frontmost().pid }
 
+    /// Reads menu titles only, through the same reader as the menu commands: no window titles or file names.
+    public func menuPath(titled title: String, in app: AppIdentity) async -> String? {
+        guard app.pid > 0 else { return nil }
+        return MenuBar.entries(pid: app.pid).first { $0.path.last?.lowercased() == title.lowercased() }?.title
+    }
+
     /// The supported browser whose window is nearest the front (windows are listed front to back), else the default
     /// browser when it is supported and not running. Only owners and layers are read, never window titles.
     public func browser() async -> (app: AppIdentity, running: Bool)? {
