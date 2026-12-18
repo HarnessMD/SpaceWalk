@@ -336,8 +336,9 @@ public enum Questions {
     /// "<value> in the <name> field" after "and" is a clause too ("… and Lovelace in the last
     /// name field"). Ordered by position.
     public static func goalClauses(_ goal: String) -> [String] {
-        let verbs: Set<String> = ["pause", "resume", "send", "delete", "sort", "show", "visit", "tap", "open", "search", "google", "create", "make", "type", "write", "click", "press", "go", "take", "scroll", "find", "look", "pull", "switch", "launch", "select", "choose", "add", "start", "close", "play", "put", "enter", "fill", "return", "navigate", "snap"]
-        let words = goal.split(whereSeparator: \.isWhitespace).map(String.init)
+        let verbs: Set<String> = ["dictate", "pause", "resume", "send", "delete", "sort", "show", "visit", "tap", "open", "search", "google", "create", "make", "type", "write", "click", "press", "go", "take", "scroll", "find", "look", "pull", "switch", "launch", "select", "choose", "add", "start", "close", "play", "put", "enter", "fill", "return", "navigate", "snap"]
+        let slices = goal.split(whereSeparator: \.isWhitespace)
+        let words = slices.map(String.init)
         var segments: [[String]] = [[]]
         var i = 0
         func restLooksLikeValueInField(_ from: Int) -> Bool {
@@ -347,6 +348,12 @@ public enum Questions {
         while i < words.count {
             let w = Transcript.normalizeToken(words[i])
             let next = i + 1 < words.count ? Transcript.normalizeToken(words[i + 1]) : ""
+            // Once dictation starts even "then close Chrome" belongs to the payload.
+            if (w == "dictate" || (w == "take" && next == "dictation")),
+               let current = segments.last, SpokenCommand.literalRequest((current + [words[i]]).joined(separator: " ")) == words[i] {
+                let prefix = segments.dropLast().map { $0.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,.")) }
+                return prefix + [String(goal[slices[i - current.count].startIndex...])]
+            }
             var cut = 0
             if w == "then" { cut = 1 }
             else if w == "and", next == "then" { cut = 2 }

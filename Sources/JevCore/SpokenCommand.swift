@@ -37,8 +37,24 @@ public enum SpokenCommand {
         }
         if verb == "pause", said.count > 1, !["pause music", "pause playback", "pause spotify"].contains(said.joined(separator: " ")) { return nil }
         let start = said.prefix(2).joined(separator: " ")
-        guard verbs.contains(verb) || pairs.contains(start), !sayings.contains(start) else { return nil }
+        guard !sayings.contains(start) else { return nil }
+        guard verbs.contains(verb) || pairs.contains(start) || BrowserEditWorkflow.matchesAdditionalCommand(start, in: raw) else { return nil }
         return rest(words[i...])
+    }
+
+    /// Drop a spoken preamble without rejoining words or trimming the end of literal text.
+    static func literalRequest(_ raw: String) -> String {
+        let words = raw.split(whereSeparator: \.isWhitespace)
+        let plain = words.map { Transcript.normalizeToken(String($0)) }
+        var i = 0
+        func skipFillers() { while i < plain.count, fillers.contains(plain[i]) { i += 1 } }
+        skipFillers()
+        if let n = name(plain[i...]) { i += n; skipFillers() }
+        let question = politeAsks.contains(Array(plain[i...].prefix(2)))
+        if question { i += 2; skipFillers() }
+        guard i < words.count else { return "" }
+        let body = raw[words[i].startIndex...]
+        return String(question && body.last == "?" ? body.dropLast() : body)
     }
 
     /// Strip courtesy words only for shortcut matching. Keep dictated text and its spans intact.
