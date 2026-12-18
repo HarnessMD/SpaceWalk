@@ -39,11 +39,12 @@ public struct TypedPanel {
             onEvent(event)
             Task { @MainActor in link.host?.handle(event) }
         }
+        let prepare: ActionRunner.PrepareFocus? = sink == nil ? live.prepareFocus : nil
         let sink = RequestSink(mode: session.mode, live: sink ?? live.sink())
         let inner = RequestExecutor(mode: session.mode, live: inner), allowPointer = allowPointer && !dryRun()
         host = PanelHost(replanner: session, lock: lock) { events in
             let runner = ActionRunner(sink: sink, perception: live, confirmer: confirmer, inner: inner, allowPointer: allowPointer,
-                                      ownPid: ProcessInfo.processInfo.processIdentifier,
+                                      ownPid: ProcessInfo.processInfo.processIdentifier, prepareFocus: prepare,
                                       onEvent: { [mode = session.mode] in
                                           if case .pendingConfirmation(.some) = $0 { mode.noteAsked() }
                                           events($0); onEvent($0)

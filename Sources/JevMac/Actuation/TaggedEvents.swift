@@ -250,7 +250,16 @@ public struct CGEventSink: EventSink {
                            AX.actions(el).contains(kAXShowMenuAction) {
                             return AXUIElementPerformAction(el, kAXShowMenuAction as CFString) == .success
                         }
-                        return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                        // Text fields often support AXFocused but no press action. Confirm
+                        // the caret moved before treating this as a successful click.
+                        guard [kAXTextFieldRole, kAXTextAreaRole].contains(AX.string(el, kAXRoleAttribute) ?? ""),
+                              !AX.actions(el).contains(kAXPressAction) else { return AX.press(el) }
+                        guard let pid = targetPid(), let window = AX.element(el, kAXWindowAttribute),
+                              InputFocus.isKey(window, pid: pid), LiveInput.isAllowed(),
+                              AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
+                        return await InputFocus.poll { _ in
+                            AX.focusedElement(pid: pid) == el && InputFocus.isKey(window, pid: pid)
+                        }
                     },
                     hitTester: AXHitTester.make(resolve: resolve))
     }

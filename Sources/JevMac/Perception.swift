@@ -40,13 +40,13 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var lastRead = -Double.infinity
     private var cached: Observation?
     private var refs: [String: AXUIElement] = [:]
-    private var refsPid: pid_t = 0
+    private var snapshotFocus: InputFocus?
     /// When the screen was last read, when somebody last asked for a look, and when one last checked for changes.
     private var lookedAt = 0.0, askedAt = 0.0, checkedAt = 0.0
     private var idleLooks: Task<Void, Never>?
     /// The last looks somebody asked for, with their references, for `isSame` and `resolve`. Background reads are left
     /// out: many can come in while a confirmation card is open.
-    private var handedOut: [(seen: Observation, refs: [String: AXUIElement], pid: pid_t)] = []
+    private var handedOut: [(seen: Observation, refs: [String: AXUIElement], focus: InputFocus?)] = []
     private let log: RunLog?
     private let walk: Bool
     private var warming: Task<Void, Never>?
@@ -99,7 +99,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     }
 
     private func discardView() {
-        cached = nil; lastWindow = nil; lastTitle = nil; refs = [:]; pictured = nil
+        cached = nil; lastWindow = nil; lastTitle = nil; refs = [:]; snapshotFocus = nil; pictured = nil
         screen?.capture.ring.removeAll(); screen?.reset()
         neededAt = -Double.infinity
     }
@@ -166,7 +166,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         shownText = newText
         wantText()
         askedAt = Mono.now()
-        if handedOut.last?.seen.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen, refs, refsPid)] }
+        if handedOut.last?.seen.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen, refs, snapshotFocus)] }
         return seen
     }
 
@@ -196,7 +196,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         // A pid can be used again by another app, so the bundle must match too.
         if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true {
             let obs = Observation.unavailable(pinned)
-            cached = obs; refs = [:]; refsPid = pinned.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
+            cached = obs; refs = [:]; snapshotFocus = nil; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let app = pinned ?? front
@@ -216,7 +216,7 @@ public actor MacPerception: Perceiving, ElementResolving {
             if app.pid > 0, app.bundleId != Config.lockScreenBundleId, let field = AX.focusedField(pid: app.pid) {
                 obs.focusedField = FocusedField(role: field.role, secure: field.secure)
             }
-            cached = obs; refs = [:]; refsPid = app.pid; lastWalk = nil; lastTextMs = nil; screen?.forget()
+            cached = obs; refs = [:]; snapshotFocus = nil; lastWalk = nil; lastTextMs = nil; screen?.forget()
             return obs
         }
         let field = app.pid > 0 ? AX.focusedField(pid: app.pid) : nil
@@ -252,7 +252,8 @@ public actor MacPerception: Perceiving, ElementResolving {
             history.remember(obs)
         }
         cached = obs
-        refs = newRefs; refsPid = app.pid
+        refs = newRefs
+        snapshotFocus = window.map { InputFocus(window: $0, keyboard: AX.focusedElement(pid: app.pid)) }
         return obs
     }
 
@@ -260,6 +261,16 @@ public actor MacPerception: Perceiving, ElementResolving {
         // Only a browser's private window needs the window list: its own title may not give it away.
         let listed = Browser.isBrowser(app.bundleId) ? ScreenCapture.titles(pid: app.pid, at: window.flatMap(AX.frame)) : []
         return blackout.covers(app: app, title: title, listed: listed, english: Browser.isBrowser(app.bundleId) && Browser.isEnglish(app.bundleId, pid: app.pid))
+    }
+
+    func focus(in snapshot: String) -> InputFocus? {
+        handedOut.last { $0.seen.snapshotId == snapshot }?.focus
+    }
+
+    /// A new tab can have the same title and frame. Even then, the next selection must
+    /// come from a new walk and must not use pixels from the previous tab.
+    func changedWindow() {
+        discardView()
     }
 
     public func invalidate() async {
@@ -556,7 +567,7 @@ public actor MacPerception: Perceiving, ElementResolving {
         guard let look = handedOut.last(where: { $0.seen.snapshotId == snapshotId }), let ref = look.refs[elementId],
               let e = (look.seen.elements + look.seen.offscreen).first(where: { $0.id == elementId })
         else { return nil }
-        return ElementRef(element: e, ref: ref, pid: look.pid)
+        return ElementRef(element: e, ref: ref, pid: look.seen.app.pid)
     }
 }
 

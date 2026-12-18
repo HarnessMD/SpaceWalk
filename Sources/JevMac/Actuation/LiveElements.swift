@@ -72,6 +72,37 @@ public final class LiveElements: Perceiving, SiteResolving, @unchecked Sendable 
         return await base.resolve(elementId: id, snapshotId: snapshot)?.ref
     }
 
+    /// Resolve the original id before the runner takes its fresh look. A window behind
+    /// another window must be raised before matching controls, even within one app.
+    func prepareFocus(_ step: ActionRunner.Step) async -> ActionRunner.FocusCheck? {
+        guard LiveInput.isAllowed(), let seen = step.decidedOn, !seen.unavailable, !seen.blackedOut,
+              seen.focusedField?.secure != true, !Config.denyApps.contains(seen.app.bundleId),
+              let prior = await (base as? MacPerception)?.focus(in: seen.snapshotId) else { return nil }
+        var target: ElementRef?
+        if let id = step.action.elementId, step.decided?.isRecognisedText != true {
+            target = await base.resolve(elementId: id, snapshotId: seen.snapshotId)
+            guard let target, !target.element.secure else { return nil }
+        }
+        guard let focus = await InputFocus.acquire(seen.app, prior: prior, target: target, enabled: { LiveInput.isAllowed() }) else { return nil }
+        let pid = seen.app.pid
+        let typing: Bool = if case .type = step.action { true } else { false }
+        if typing, target == nil, prior.keyboard != focus.keyboard { return nil }
+        return { [target] event in
+            guard LiveInput.isAllowed(), InputFocus.isKey(focus.window, pid: pid) else { return false }
+            switch event {
+            case .text where typing, .keyDown where typing:
+                // The click sent immediately before typing may still be taking effect.
+                let field = target?.ref ?? focus.keyboard
+                return await InputFocus.poll { _ in
+                    guard let field, AX.focusedElement(pid: pid) == field else { return false }
+                    return InputFocus.isKey(focus.window, pid: pid) && AX.focusedField(pid: pid)?.secure == false
+                }
+            default:
+                return AX.focusedElement(pid: pid) == focus.keyboard
+            }
+        }
+    }
+
     /// The live sink over these references: AXPress, the hit test and keys to the task's app.
     /// Refuses everything unless `LiveInput.isAllowed`.
     public func sink() -> CGEventSink {
