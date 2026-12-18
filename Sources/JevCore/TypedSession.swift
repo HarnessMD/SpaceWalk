@@ -18,6 +18,7 @@ public actor TypedSession: Replanning {
     private let apps: [Config.AppEntry]
     private let picker: (any CommandPicker)?
     private let localPlanner: (any Planner)?
+    private let hardPlanner: HardPlanner?
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
     private var requests = 0
@@ -31,15 +32,15 @@ public actor TypedSession: Replanning {
     ///     being done. The runner sends its own events.
     ///   - picker, localPlanner: the trained on-device models (`TypedLoop`). Nil keeps today's path.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
-                picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, hardPlanner: HardPlanner? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         self.log = log
-        self.picker = picker; self.localPlanner = localPlanner
+        self.picker = picker; self.localPlanner = localPlanner; self.hardPlanner = hardPlanner
         self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner) { pick in
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner, hardPlanner: hardPlanner) { pick in
             let id = Ident.make("d"), at = Mono.now(), timeline = RequestTimeline.current
             // Named the moment it is picked: the runner's own look and the cursor's travel come after.
             onEvent(.stage(pick.candidate.plainWords))
@@ -63,9 +64,16 @@ public actor TypedSession: Replanning {
                 .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             // `detail` is a sentence of ours. What was read back (`observed`) can hold the typed text, so it stays out.
-            log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate, on: pick.observation)) ?? .null, "status": .string(outcome.result.status.rawValue),
+            if pick.hard {
+                log?.log("typed_step", ["id": .string(pick.candidate.action.kind), "status": .string(outcome.result.status.rawValue),
+                                        "check": .string(outcome.verification.outcome.rawValue), "ms": .number((Mono.now() - at) * 1000)])
+            } else {
+                log?.log("typed_step", ["action": log?.text(LoggedDecider.label(pick.candidate, on: pick.observation)) ?? .null, "status": .string(outcome.result.status.rawValue),
                                     "detail": LoggedDecider.isNamedFromPixels(pick.candidate, on: pick.observation) ? .null : log?.text(outcome.result.detail) ?? .null, "check": .string(outcome.verification.outcome.rawValue),
                                     "unsure": .bool(pick.unsure), "ms": .number((Mono.now() - at) * 1000)])
+            }
+            // A hosted miss belongs to the ladder. Only its final failure reaches the panel.
+            if pick.hard, outcome.result.status == .failed { return outcome }
             onEvent(.executed(LedgerEntry(dispatchId: id, utteranceId: "typed", revision: 1, snapshotId: pick.observation.snapshotId, candidateId: pick.candidate.id,
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome

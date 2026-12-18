@@ -274,7 +274,7 @@ private struct QuickSettings: View {
                         }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
                     Divider()
-                    row("Model", settings.activeChoice == .eos ? "Decisions run on this Mac. Writing uses your saved key." :
+                    row("Model", settings.activeChoice == .eos ? "Local first. Hard requests and writing use your saved key." :
                         "Requests and screen text go to " + settings.activeChoice.provider) {
                         Menu(settings.activeChoice == .eos ? "On this Mac" : settings.activeChoice.rawValue) {
                             Button("gpt-6-luna (faster)") {

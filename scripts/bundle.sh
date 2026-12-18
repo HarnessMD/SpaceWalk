@@ -10,6 +10,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/jev-cua "$APP/Contents/MacOS/SpaceWalk"   # the name Activity Monitor and pkill show
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/HardModels.json "$APP/Contents/Resources/"
 # The on-device planner's helper: an app opened from Finder has no working folder to find it in.
 mkdir -p "$APP/Contents/Resources/LocalModel" && cp Resources/LocalModel/planner_helper.py "$APP/Contents/Resources/LocalModel/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"

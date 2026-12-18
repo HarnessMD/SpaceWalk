@@ -20,7 +20,7 @@ public enum PanelWindowVisibility: Equatable, Sendable {
 }
 
 public enum PanelModel: String {
-    case local = "Eos · On this Mac · Free"
+    case local = "Eos · Local first"
     case jev = "Jev · Your key"
     case luna = "gpt-6-luna · Your key"
     case gemini = "Gemini Decision 2 · Your key"

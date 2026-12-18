@@ -1,5 +1,7 @@
 import SwiftUI
 import class JevCore.HostedCostTracker
+import struct JevCore.HardModels
+import enum JevCore.DeciderBackendID
 
 public enum DecisionChoice: String, CaseIterable, Sendable {
     case eos = "Eos 0.8B"
@@ -43,7 +45,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
 
     var cost: String {
         switch self {
-        case .eos: "Decisions on this Mac · Free"
+        case .eos: "Local first · Hard requests use your key"
         case .jev: "Hosted · Uses your key"
         case .luna, .gemini: "Hosted · Estimated $0.027 per active hour"
         }
@@ -134,6 +136,7 @@ public struct DecisionSettings: View {
     @State private var key = ""
     @State private var dollars: String
     @State private var pendingRemoval: DecisionChoice?
+    @State private var advanced = false
     @State private var replacing = false
     private let fallback: String?
     private var reuse: Bool { keys.saved.contains(selected) && !replacing }
@@ -174,13 +177,17 @@ public struct DecisionSettings: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Decision model").font(.title.bold())
-            Label(active == .eos ? "All decisions run on this Mac" : "\(active.rawValue) · Hosted decisions",
+            HStack {
+                Text("Decision model").font(.title.bold())
+                Spacer()
+                Button("Advanced") { advanced = true }.sheet(isPresented: $advanced) { HardSettings() }
+            }
+            Label(active == .eos ? "Local first" : "\(active.rawValue) · Hosted decisions",
                   systemImage: active == .eos ? "desktopcomputer" : "cloud.fill")
                 .padding(8).background((active == .eos ? Color.green : .orange).opacity(0.2),
                                        in: RoundedRectangle(cornerRadius: 8))
             Text("Switches on the next step, no restart.").foregroundStyle(.secondary)
-            Text("Writing uses a saved Google or OpenAI key, even with local decisions. It sends your instructions, text you ask to transform and, for Mail or Messages replies, up to 2,000 characters from the message you’re answering.")
+            Text("Writing and complex or failed requests use a saved Google or OpenAI key, even with local decisions. Writing sends your instructions, text you ask to transform and, for Mail or Messages replies, up to 2,000 characters from the message you’re answering. Planning shares your request, step history and visible window text. Advanced controls screenshots.")
                 .font(.callout).foregroundStyle(.secondary)
             if let fallback, active != .eos {
                 Label(fallback, systemImage: "exclamationmark.triangle")
@@ -391,3 +398,50 @@ struct DecisionSettingsPreviews: PreviewProvider {
     }
 }
 #endif
+
+private struct HardSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var table = try? HardModels.load()
+    @State private var provider = UserDefaults.standard.string(forKey: HardModels.provider) ?? ""
+    @State private var vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Advanced").font(.title2.bold())
+            Text("For complex requests and failed steps, SpaceWalk shares your words, step history, app, window title and visible controls and text with one provider.")
+            Picker("Provider", selection: $provider) {
+                Text("Current provider or fastest available").tag("")
+                Text("OpenAI").tag(DeciderBackendID.gpt6Luna.rawValue)
+                Text("Gemini").tag(DeciderBackendID.geminiDecision2.rawValue)
+            }
+            Toggle("Vision · Include a picture of the active window", isOn: $vision)
+            if let models = Binding($table) {
+                Grid(alignment: .leading) {
+                    GridRow { Text("Provider"); Text("First attempt"); Text("Escalation") }
+                    GridRow {
+                        Text("OpenAI")
+                        TextField("Model", text: models.openAI.hard)
+                        TextField("Model", text: models.openAI.escalation)
+                    }
+                    GridRow {
+                        Text("Gemini")
+                        TextField("Model", text: models.gemini.hard)
+                        TextField("Model", text: models.gemini.escalation)
+                    }
+                }
+            } else { Text("The model list couldn’t be loaded.") }
+            HStack {
+                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    guard let table, table.valid, let data = try? JSONEncoder().encode(table) else { return }
+                    UserDefaults.standard.set(data, forKey: HardModels.overrides)
+                    UserDefaults.standard.set(provider, forKey: HardModels.provider)
+                    UserDefaults.standard.set(vision, forKey: HardModels.vision)
+                    dismiss()
+                }.disabled(table?.valid != true)
+            }
+        }.padding(22).frame(width: 580)
+    }
+}

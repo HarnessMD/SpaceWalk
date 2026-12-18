@@ -10,8 +10,7 @@ import SwiftUI
 /// - The live sink refuses all input unless `LiveInput` allows it: the VM variable, or the "Live actions"
 ///   menu switch, which the person turns on and confirms in the running app (`setLive`).
 /// - Drive mode is off.
-/// - No picture reaches a model. The perception reads text from the screen on this Mac while a request runs, and
-///   only that text goes to the decider, which can be a hosted one (the person's yes, 18 December 2026).
+/// - Screen text comes from local perception. Only the hard planner may receive a window picture, with Vision enabled.
 ///
 /// It fails closed: without Input Monitoring the runner could not see a takeover, Esc twice or
 /// the kill hotkey, while opening apps, menu commands and searches would still run. So no panel.
@@ -42,7 +41,7 @@ final class TypedPanelUI {
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted. A dry run does not need it.
-    init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
+    init?(perception: MacPerception, hardPlanner: HardPlanner, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
           startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil, handsFree: HandsFree? = nil,
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
@@ -51,7 +50,7 @@ final class TypedPanelUI {
         // The trained picker and planner, when installed: found and warmed now, off the main thread.
         let models = OnDeviceModels.installed(apps: apps, log: log)
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: apps,
-                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, models: models) { event in
+                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, hardPlanner: hardPlanner, models: models) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)

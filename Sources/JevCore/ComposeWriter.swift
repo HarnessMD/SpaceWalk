@@ -15,7 +15,7 @@ public enum WritingError: Error, Sendable {
     }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)

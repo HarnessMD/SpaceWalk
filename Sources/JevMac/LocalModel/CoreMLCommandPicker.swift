@@ -136,9 +136,13 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         for i in 0..<n where probs[i] > probs[best] { best = i }
         let order = mentions.indices.sorted { mentions[$0] > mentions[$1] }.prefix(schema.shortlistSize)
         let tagIds = Self.floats(tags).map { Int($0.rounded()) }
-        return PickerResult(bestId: schema.ids[best], confidence: Double(probs[best]), noneProbability: Double(probs[n]),
+        var result = PickerResult(bestId: schema.ids[best], confidence: Double(probs[best]), noneProbability: Double(probs[n]),
                             multi: Double(Self.floats(multi).first ?? 0), shortlist: order.compactMap { $0 < n ? schema.ids[$0] : nil },
                             slots: schema.spans(text: enc.text, offsets: enc.offsets, tagIds: tagIds), ms: (Mono.now() - start) * 1000)
+        if let route = (out.featureValue(for: "route_probs") ?? out.featureValue(for: "route"))?.multiArrayValue {
+            result.readRoute(Self.floats(route))
+        }
+        return result
     }
 
     /// A model output as floats, whatever its element type.

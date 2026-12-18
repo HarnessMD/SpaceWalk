@@ -338,6 +338,10 @@ enum Run {
         let typed = panelPerception.flatMap { panelPerception in
             TypedPanelUI(
                 perception: panelPerception,
+                hardPlanner: HardPlanner(store: credentials, costs: swappableDecider.costTracker, context: liveStore,
+                                         preferred: { await swappableDecider.activeBackend },
+                                         front: { await panelPerception.hardFront() },
+                                         capture: { await panelPerception.hardPicture($0) }),
                 decider: swappableDecider,
                 inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception,
                                    writer: ComposeWriter(store: credentials, costs: swappableDecider.costTracker)),
@@ -1375,7 +1379,7 @@ extension RunUI: NSMenuDelegate {
             modelSub.removeAllItems()
             for choice in DecisionChoice.allCases {
                 let suffix = if choice == .eos {
-                    " (On this Mac · Free)"
+                    " (Local first)"
                 } else if saved.contains(choice) {
                     " (Key saved)"
                 } else {
