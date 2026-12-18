@@ -21,6 +21,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
     var microphoneApp: String? { didSet { if oldValue != microphoneApp { update() } } }
     /// What the panel's request is doing now. Shown with Stop from its start to its end.
     var task: String? { didSet { if oldValue != task { if task != nil { heard = false }; update() } } }
+    /// The request's plan as one short line ("1/3 ✓ New tab · ▸ Visit github.com · …"), shown in place of `task`.
+    var checklist: String? { didSet { if oldValue != checklist { update() } } }
     /// The talk key came up after something was said, and the request has not started yet: the words it has
     /// so far, with the spinner. Set within a frame of the key, long before the words are final.
     var heard = false { didSet { if oldValue != heard { update() } } }
@@ -217,7 +219,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
             label = "Stop"
             action = onStop
         } else if let task {
-            text = task
+            text = checklist ?? task
             label = "Stop"
             action = onStop
         } else if heard {

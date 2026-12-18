@@ -96,7 +96,7 @@ final class EventPrinter: @unchecked Sendable {
         case .offline(let why): Swift.print(why.map { "offline: can't reach Jev (\($0))" } ?? "online: Jev answers again")
         case .help(let phrases): Swift.print("try: " + phrases.map { "\"\($0)\"" }.joined(separator: "  "))
         case .notice(let m): Swift.print("notice: \(m)")
-        case .agentCursor, .stage: break
+        case .agentCursor, .stage, .plan: break
         case .pointerBorrow(let b): if let b { Swift.print("borrowing your pointer in \(b.app) to \(b.why), about \(b.expectedMs) ms") }
         }
     }

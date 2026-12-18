@@ -89,6 +89,11 @@ public actor TypedLoop {
     private let router: Router
     private let planner: any Planner
     private let workflows: [any WorkflowRegistry]
+    private let checklist: @Sendable (PlanChecklist) -> Void
+    /// The newest look, to tell which route runs a plan's step.
+    private var lastSeen: Observation?
+    /// The end of the plan step that stopped a plan: a refusal, a stop or a dry run's list.
+    private var planStepEnd: End?
     private var pending: Task<StepDecisions, Error>?
     private var epoch = 0
     private var shown: [(action: Action, words: String)] = []
@@ -101,14 +106,15 @@ public actor TypedLoop {
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
     ///   - stage: the name of what starts now ("Looking…", "Deciding…"), for the notch. Ours, never the user's words.
     ///   - planner, workflows: pick catalog workflows from the router's shortlist, and run the ones no older route runs.
+    ///   - checklist: a plan's steps as they tick, for the notch. Its labels can hold the user's words: never logged.
     ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
                 log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in }, stage: @escaping @Sendable (String) -> Void = { _ in },
-                mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil },
+                checklist: @escaping @Sendable (PlanChecklist) -> Void = { _ in }, mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil },
                 router: Router = .shared, planner: any Planner = RulePlanner(), workflows: [any WorkflowRegistry] = WorkflowRegistries.standard, run: @escaping Run) {
         self.log = log; self.notice = notice; self.stage = stage
-        self.router = router; self.planner = planner; self.workflows = workflows
+        self.router = router; self.planner = planner; self.workflows = workflows; self.checklist = checklist
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
@@ -187,6 +193,8 @@ public actor TypedLoop {
             if redacted != clauses { progress.goal = redacted.joined(separator: " then ") }
         }
         var end = End.stuck
+        // A planner that is more than the rules may plan the whole request at once.
+        if multiple, decider is EverydayDecider, !(planner is RulePlanner), let planned = await planWhole(goal, mine, dry, mark) { return planned }
         for clause in multiple ? clauses : [goal] {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             end = await go(clause, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress)
@@ -195,7 +203,16 @@ public actor TypedLoop {
         return progress.count > 0 ? .done : end
     }
 
-    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int, _ progress: inout Progress) async -> End {
+    /// How `go` takes its words: routed as usual, or as one step of a plan.
+    private enum StepMode {
+        case route
+        /// Run this catalog workflow through the registries, with what the steps before it verified.
+        case workflow(PlanStep, PlanReferences)
+        /// The words say the step; the route that takes them runs it. `tier` names that route for the timeline.
+        case words(tier: String?)
+    }
+
+    private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int, _ progress: inout Progress, mode: StepMode = .route) async -> End {
         let spans = Spans.extract(from: raw), now = Mono.now(), id = Ident.make("u")
         let utterance = Utterance(id: id, physicalId: id, revision: 1, rawText: raw, isFinal: true, startedAt: now, updatedAt: now, intentEpoch: mine)
         var last: (action: Action, outcome: ExecutionOutcome, before: Observation, words: String)?
@@ -208,7 +225,10 @@ public actor TypedLoop {
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
-        if decider is EverydayDecider, let flow = SystemWorkflow.match(raw) {
+        // A plan's workflow step is that workflow alone: the rest of the request's words open and close nothing.
+        let workflowStep = if case .workflow = mode { true } else { false }
+
+        if decider is EverydayDecider, !workflowStep, let flow = SystemWorkflow.match(raw) {
             let timeline = RequestTimeline.current
             timeline?.mark(.walkStart)
             let seen = await perception.observeApp(await app())
@@ -241,7 +261,7 @@ public actor TypedLoop {
             return .done
         }
 
-        if decider is EverydayDecider, let match = PIMWorkflow.parse(raw) {
+        if decider is EverydayDecider, !workflowStep, let match = PIMWorkflow.parse(raw) {
             let timeline = RequestTimeline.current
             timeline?.mark(.decisionStart)
             timeline?.decided(tier: "local_shortcut")
@@ -277,18 +297,25 @@ public actor TypedLoop {
             return .done
         }
 
-        let workflow = decider is EverydayDecider ? BrowserEditWorkflow.match(raw) : nil
+        let workflow = decider is EverydayDecider && !workflowStep ? BrowserEditWorkflow.match(raw) : nil
         var opening: Action?
-        if decider is EverydayDecider {
+        if decider is EverydayDecider, !workflowStep {
             opening = StepCandidates.openRequest(raw, apps: apps)
             if let name = StepCandidates.folderName(raw), opening == nil || name == "applications",
                let places = perception as? any FinderResolving, await places.hasFolder(name) {
                 opening = .openFolder(name: name)
             }
         }
-        let closing = ["close", "quit"].contains(StepCandidates.tokens(SpokenCommand.shortcut(raw)).first ?? "")
+        let closing = !workflowStep && ["close", "quit"].contains(StepCandidates.tokens(SpokenCommand.shortcut(raw)).first ?? "")
         // The router's plan: catalog workflows run through `workflows`, one step per look.
         var routeTried = false, routerTier: String?, plan: [PlanStep] = [], routedStep = false
+        var refs = PlanReferences()
+        switch mode {
+        case .route: break
+        case .workflow(let step, let verified): routeTried = true; routerTier = "plan_workflow"; plan = [step]; refs = verified
+        case .words(let tier): routeTried = true; routerTier = tier
+        }
+        let planStep = plan.first != nil
         var since = input
         while true {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
@@ -319,6 +346,7 @@ public actor TypedLoop {
                 seen = await perception.observe(app: front)
             }
             timeline?.mark(.walkEnd)
+            lastSeen = seen
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? because("app_unavailable", .unreadable(app: seen.app.name)) : .cancelled }
@@ -401,13 +429,21 @@ public actor TypedLoop {
 
             if !routeTried, last == nil, decider is EverydayDecider {
                 routeTried = true
-                (routerTier, plan) = await routeFirst(raw, on: seen, opening: opening)
+                switch await routeFirst(raw, on: seen, opening: opening) {
+                case .none: break
+                case .older(let tier): routerTier = tier
+                case .single(let tier, let step): routerTier = tier; plan = [step]
+                case .plan(let route, let feed):
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    return await runPlan(raw, route: route, feed: feed, mine, dryRun, mark, already: progress.count)
+                }
                 guard await isCurrent(mine, mark) else { return .cancelled }
             }
             var routed: Candidate?
             if let step = plan.first {
-                guard let made = workflows.candidate(id: step.id, slots: step.slots, on: seen) else {
-                    return because("workflow_unavailable:\(step.id)", .failed("SpaceWalk couldn’t do that here."))
+                // Not here, on this look: a miss the plan may get past with one more look or a new plan.
+                guard let made = workflows.candidate(id: step.id, slots: step.slots, refs: refs, on: seen) else {
+                    return because("workflow_unavailable:\(step.id)", planStep ? .unchanged : .failed("SpaceWalk couldn’t do that here."))
                 }
                 routed = made
                 routed?.id = "c01"
@@ -612,8 +648,9 @@ public actor TypedLoop {
                         shown.append((pick.action, pick.plainWords))
                         return .shown(shown.map(\.words))
                     }
+                    // It ran and its check did not hold: a miss, for the plan to try again. A refusal ended it above.
                     guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
-                        return because(unverified, .failed(outcome.result.detail))
+                        return because(unverified, planStep ? .unchanged : .failed(outcome.result.detail))
                     }
                     plan.removeFirst()
                     if plan.isEmpty { return .done }
@@ -658,24 +695,148 @@ public actor TypedLoop {
 }
 
 extension TypedLoop {
-    /// Routes the request on its first look. Returns the timeline tier when a plan was taken, and the steps the
-    /// workflow registries run: empty when an older route runs it, or when nothing was taken and today's path decides.
-    private func routeFirst(_ raw: String, on seen: Observation, opening: Action?) async -> (String?, [PlanStep]) {
+    private enum RouteChoice {
+        /// No plan: today's path decides.
+        case none
+        /// One step that an older route runs from the words. The timeline's tier.
+        case older(String)
+        /// One registry step, run once on today's path. The timeline's tier and the step.
+        case single(String, PlanStep)
+        /// A plan for the step runner, still streaming in.
+        case plan(Route, PlanFeed)
+    }
+
+    /// Routes the request on its first look. A plan whose first step is known goes to the step runner at once; one
+    /// step an older route runs (an app, a Finder place, a site shortcut) stays with that route.
+    private func routeFirst(_ raw: String, on seen: Observation, opening: Action?) async -> RouteChoice {
         let context = ScreenContext(seen)
         let route = router.route(raw, screen: context, apps: apps)
-        var plan: [PlanStep] = []
-        do { plan = try await planner.plan(raw, shortlist: route, screen: ScreenSummary(context)) } catch { plan = [] }
-        let taken = route.accepts(plan, catalog: router.catalog)
+        let catalog = router.catalog
+        let feed = PlanFeed(planner.stream(raw, shortlist: route, screen: ScreenSummary(context)),
+                            accept: { route.accepts($0, catalog: catalog, request: raw) }, changed: {})
+        let first: PlanStep? = if case .step(let step) = await feed.next(0) { step } else { nil }
+        // A first step the registries run starts at once. Any other waits for the plan's next line: alone, it stays with
+        // today's path, which takes the user's own words.
+        let registry = first.map { workflows.candidate(id: $0.id, slots: $0.slots, on: seen) != nil } ?? false
+        var single = false
+        // The rules plan all at once, so a lone step is known at once: it runs as it did before plans, with no retry.
+        if first != nil, !registry || planner is RulePlanner { single = await feed.next(1) == .end }
         // Ids and scores are ours; slots hold the user's words and stay out of the log.
         log?.log("router", ["ms": .number((route.ms * 10).rounded() / 10), "rule": route.rule.map { .string($0.id) } ?? .null,
                             "top": .string(route.shortlist.prefix(3).map(\.id).joined(separator: ",")),
-                            "planner": .string(planner.name), "plan": .string(taken ? plan.map(\.id).joined(separator: ",") : "")])
-        guard taken else { return (nil, []) }
-        let tier = route.isRule(plan) ? "router_rule" : "router_shortlist"
-        if plan.count == 1, WorkflowRegistries.localRoutes.contains(plan[0].id) { return (tier, []) }
+                            "planner": .string(planner.name), "plan": .string(first?.id ?? "")])
+        guard let first else { await feed.finish(invalid: false); return .none }
+        let tier = route.rule.map { PlanStep(id: $0.id, slots: $0.slots) == first } == true ? "router_rule" : "router_shortlist"
+        if single {
+            await feed.finish(invalid: false)
+            if WorkflowRegistries.localRoutes.contains(first.id) { return .older(tier) }
+            guard registry, !seen.localOnly, opening == nil else { return .none }
+            return .single(tier, first)
+        }
         // A protected screen keeps today's local path, and an app the words open is opened first.
-        guard !seen.localOnly, opening == nil, workflows.candidate(id: plan[0].id, slots: plan[0].slots, on: seen) != nil else { return (nil, []) }
-        return (tier, plan)
+        guard !seen.localOnly, opening == nil || first.id == "app.open" else { await feed.finish(invalid: false); return .none }
+        RequestTimeline.current?.decided(tier: tier)
+        return .plan(route, feed)
+    }
+
+    /// The whole request planned at once, when it has more than one clause. Nil when the planner has no plan for it.
+    private func planWhole(_ goal: String, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
+        let front = await app()
+        await perception.prepareFirstLook(app: front)
+        let seen = await perception.observe(app: front)
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        guard !seen.unavailable, !seen.localOnly else { return nil }
+        lastSeen = seen
+        guard case .plan(let route, let feed) = await routeFirst(goal, on: seen, opening: nil) else { return nil }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        return await runPlan(goal, route: route, feed: feed, mine, dry, mark, already: 0)
+    }
+
+    /// Runs a plan to its end with no questions, through `StepRunner`: one more try on a miss, one new plan from a fresh
+    /// look, then one "Failed" line with the guard's token.
+    private func runPlan(_ goal: String, route: Route, feed: PlanFeed, _ mine: Int, _ dry: Bool, _ mark: Int, already: Int) async -> End {
+        planStepEnd = nil
+        let timeline = RequestTimeline.current
+        let runner = StepRunner(maxSteps: max(1, min(12, limits.steps) - already), label: { Self.planLabel($0) })
+        let end = await runner.run(feed: feed,
+            execute: { step, refs, attempt in await self.runPlanStep(goal, step, refs, attempt, mine, dry, mark) },
+            replan: { refs, missed in await self.freshPlan(goal, refs, missed, mine, mark) },
+            checklist: checklist,
+            timed: { step, attempt, result, ms in
+                timeline?.planStep(id: step.id, tier: Self.planTier(step, ran: result), attempt: attempt, result: result, ms: ms)
+            })
+        switch end {
+        case .done: return .done
+        case .stopped: return planStepEnd ?? .cancelled
+        case .tooManySteps: return because("step_limit:\(min(12, limits.steps))", .tooManySteps)
+        case .failed(let why, let step):
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            timeline?.renote(why: "plan:" + why)
+            let sentence = step.map { "SpaceWalk couldn’t \(Self.planLabel($0).lowercased()), so it stopped." } ?? "SpaceWalk couldn’t plan the rest of that, so it stopped."
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        }
+    }
+
+    /// Who runs a plan's step, for the timeline: a registry, a route that takes words, or the decider.
+    private nonisolated static func planTier(_ step: PlanStep, ran: String) -> String {
+        if step.id == PlanStep.freeId { return "free" }
+        return WorkflowRegistries.localRoutes.contains(step.id) ? "local_route" : "workflow"
+    }
+
+    /// The step's words for the checklist: the rule's words with its slots, the free text, or the catalog's example.
+    nonisolated static func planLabel(_ step: PlanStep) -> String {
+        let words = step.id == PlanStep.freeId ? step.slots["text"] : RouterRule.say(id: step.id, slots: step.slots)
+            ?? (step.slots.isEmpty ? WorkflowCatalog.shared[step.id]?.say.first : nil)
+        guard let words, let first = words.first else { return step.id }
+        return first.uppercased() + words.dropFirst()
+    }
+
+    /// One attempt at one step of a plan: a registry runs a catalog workflow; the step's words go to the route that
+    /// takes them (an app, a site shortcut) or, for a step no route runs, to the decider.
+    private func runPlanStep(_ goal: String, _ step: PlanStep, _ refs: PlanReferences, _ attempt: Int, _ mine: Int, _ dry: Bool, _ mark: Int) async -> StepOutcome {
+        guard await isCurrent(mine, mark) else { planStepEnd = .cancelled; return .stop }
+        var progress = Progress()
+        let timeline = RequestTimeline.current
+        let end: End
+        if let seen = lastSeen, step.id != PlanStep.freeId, workflows.candidate(id: step.id, slots: step.slots, refs: refs, on: seen) != nil {
+            end = await go(goal, mine, dry, Mono.now(), mark, &progress, mode: .workflow(step, refs))
+        } else {
+            let local = WorkflowRegistries.localRoutes.contains(step.id)
+            let words = step.id == PlanStep.freeId ? step.slots["text"] : RouterRule.say(id: step.id, slots: step.slots)
+                ?? (step.slots.isEmpty ? router.catalog[step.id]?.say.first : nil)
+            guard let words else { return .missed(why: "no_words") }
+            end = await go(words, mine, dry, Mono.now(), mark, &progress, mode: .words(tier: local ? "plan_local_route" : nil))
+        }
+        let why = timeline?.takeWhy()
+        switch end {
+        case .done, .alreadyOpen:
+            let after = await perception.observeApp(await app())
+            return .verified(app: after.unavailable ? nil : after.app, host: after.pageHost)
+        case .unchanged, .stuck, .repeated, .undecided, .needsVision, .missingTarget, .notForMe:
+            return .missed(why: why ?? String("\(end)".prefix { $0 != "(" }))
+        default:
+            // The step's own guard stands for the request.
+            if let why { timeline?.note(why: why) }
+            planStepEnd = end
+            return .stop
+        }
+    }
+
+    /// A new plan for what is left, from a fresh look. Nil when there is none, or the look is protected.
+    private func freshPlan(_ goal: String, _ refs: PlanReferences, _ missed: PlanStep, _ mine: Int, _ mark: Int) async -> [PlanStep]? {
+        guard await isCurrent(mine, mark) else { return nil }
+        await perception.invalidate()
+        let seen = await perception.observe(app: await app())
+        guard await isCurrent(mine, mark), !seen.unavailable, !seen.localOnly else { return nil }
+        lastSeen = seen
+        let context = ScreenContext(seen)
+        let route = router.route(goal, screen: context, apps: apps)
+        let steps = (try? await planner.replan(goal, verified: refs.verified, missed: missed, shortlist: route, screen: ScreenSummary(context))) ?? []
+        let taken = route.accepts(steps, catalog: router.catalog, request: goal)
+        log?.log("replan", ["planner": .string(planner.name), "missed": .string(missed.id), "verified": .number(Double(refs.verified.count)),
+                            "plan": .string(taken ? steps.map(\.id).joined(separator: ",") : "")])
+        return taken ? steps : nil
     }
 
     /// Match the entire command to the actual action. A verb alone cannot rule out

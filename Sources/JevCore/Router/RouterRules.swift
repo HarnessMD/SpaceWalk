@@ -225,4 +225,32 @@ struct RouterRule: Sendable {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         return RouterRule(id: id, regex: regex, groups: groups, fixed: fixed, literals: literals, example: example)
     }
+
+    /// Words that ask for this workflow with these slots, from its first rule that fits them: how a plan's step is said
+    /// to a route that takes words. Slot values are the user's own words; the rest are the template's.
+    static func say(id: String, slots: [String: String]) -> String? {
+        for template in RouterRules.templates[id] ?? [] {
+            let halves = template.components(separatedBy: "=>")
+            var fixed: [String: String] = [:]
+            if halves.count > 1 {
+                for pair in halves[1].split(separator: ",") {
+                    let kv = pair.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    if kv.count == 2 { fixed[kv[0]] = kv[1] }
+                }
+            }
+            guard fixed.allSatisfy({ slots[$0.key] == $0.value }) else { continue }
+            var words: [String] = [], ok = true, used: Set<String> = Set(fixed.keys)
+            for part in halves[0].split(separator: " ").map(String.init) {
+                if part.hasPrefix("{"), part.hasSuffix("}") {
+                    let name = String(part.dropFirst().dropLast().split(separator: ":")[0])
+                    guard let value = slots[name] else { ok = false; break }
+                    words.append(value); used.insert(name)
+                } else if !(part.hasSuffix("?") && part.count > 1) {
+                    words.append(String(part.split(separator: "|")[0]).replacingOccurrences(of: "_", with: " "))
+                }
+            }
+            if ok, used.isSuperset(of: slots.keys) { return words.joined(separator: " ") }
+        }
+        return nil
+    }
 }

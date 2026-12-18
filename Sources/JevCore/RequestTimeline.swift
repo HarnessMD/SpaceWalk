@@ -22,6 +22,8 @@ public final class RequestTimeline: Sendable {
         var tier: String?, why: String?, changeBy: String?
         var decisions = 0, steps = 0
         var taken = false
+        /// A plan's steps, one entry per attempt: `{id, tier, attempt, result, ms}`. Ids and tokens of ours.
+        var plan: [JSONValue] = []
     }
     private let state = Mutex(State())
     /// What every time is counted from: the talk key coming up, the last sound hands-free, or the panel's submit.
@@ -52,6 +54,15 @@ public final class RequestTimeline: Sendable {
     func decided(tier: String) { state.withLock { $0.decisions += 1; $0.tier = $0.tier ?? tier } }
     func stepRan() { state.withLock { $0.steps += 1 } }
 
+    /// One attempt at a plan's step: its catalog id, who ran it (`workflow`, `local_route` or `free`), the attempt, how
+    /// it went (`verified`, `missed:<why>`, `stopped`) and how long it took. Never its slots: those are the user's words.
+    func planStep(id: String, tier: String, attempt: Int, result: String, ms: Double) {
+        state.withLock {
+            $0.plan.append(.object(["id": .string(id), "tier": .string(tier), "attempt": .number(Double(attempt)),
+                                    "result": .string(result), "ms": .number(ms.rounded())]))
+        }
+    }
+
     /// The screen answered the first step: the executor verified it (`verify`), or the look after it differed (`screen`).
     func changed(by how: String, at: Double) {
         mark(.change, at: at)
@@ -61,6 +72,10 @@ public final class RequestTimeline: Sendable {
     /// The guard that is ending the request, as `name` or `name:value`. The first one is kept: it is the closest to the cause.
     public func note(why: String) { state.withLock { $0.why = $0.why ?? why } }
     public var why: String? { state.withLock { $0.why } }
+    /// The guard that ends a plan: it says more than the miss that led to it.
+    func renote(why: String) { state.withLock { $0.why = why } }
+    /// The guard a plan's step noted, cleared for the step's next attempt: a miss the plan recovers from is not why it ended.
+    func takeWhy() -> String? { state.withLock { s in defer { s.why = nil }; return s.why } }
 
     /// The fields of the `timeline` event. `end` is `request_end`'s token.
     func fields(end: String, why: String?, dryRun: Bool, at: Double = Mono.now()) -> [String: JSONValue] {
@@ -72,6 +87,7 @@ public final class RequestTimeline: Sendable {
             "change_by": s.changeBy.map(JSONValue.string) ?? .null, "decisions": .number(Double(s.decisions)), "steps": .number(Double(s.steps)), "dry_run": .bool(dryRun),
         ]
         for mark in Mark.allCases { out[mark.rawValue] = s.marks[mark].map(ms) ?? .null }
+        if !s.plan.isEmpty { out["plan"] = .array(s.plan) }
         if source == .hold, let ack = Self.ack.withLock({ $0 }), abs(ack.keyUp - origin) < 1 { out["heard_ms"] = .number(ack.ms.rounded()) }
         return out
     }

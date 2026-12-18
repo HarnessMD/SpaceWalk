@@ -129,6 +129,8 @@ public enum SessionEvent: Sendable, Equatable {
     /// The name of what a request starts now ("Looking…", "Deciding…", then the step's own words), for the notch.
     /// Sent as it starts, never when it ends. Never logged or spoken.
     case stage(String)
+    /// A plan's steps as they tick, for the notch's checklist. Its labels can hold the user's words: never logged or spoken.
+    case plan(PlanChecklist)
     /// Where the agent cursor is going and in what phase (acting, clicked, paused, ...). The
     /// overlay draws it; it is never the user's pointer.
     case agentCursor(AgentCursorState)

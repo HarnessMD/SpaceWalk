@@ -958,7 +958,7 @@ final class RunUI: NSObject {
     /// Re-armed after every change. Only `activity` and `stage` are read inside the tracking, as in `CardWindow.watch`.
     private func followTask(_ host: PanelHost, _ notch: NotchWindow) {
         guard !closed else { return }
-        let (activity, stage) = withObservationTracking { (host.activity, host.stage) } onChange: { [weak self, weak host, weak notch] in
+        let (activity, stage, plan) = withObservationTracking { (host.activity, host.stage, host.plan) } onChange: { [weak self, weak host, weak notch] in
             Task { @MainActor in if let self, let host, let notch { self.followTask(host, notch) } }
         }
         let was = notch.task
@@ -967,6 +967,7 @@ final class RunUI: NSObject {
         case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
         default: nil
         }
+        notch.checklist = notch.task == nil ? nil : plan?.line
         if was != nil, activity == .ready { notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
@@ -1045,7 +1046,7 @@ final class RunUI: NSObject {
         case .offline(let why): model.offline = why
         case .help(let phrases): show(help: phrases)
         case .notice(let m): show(notice: m)
-        case .agentCursor, .stage: break   // a stage is on the notch already (`followTask`)
+        case .agentCursor, .stage, .plan: break   // a stage and a plan are on the notch already (`followTask`)
         case .pointerBorrow(let b): if let b { show(notice: "Using your pointer in \(b.app): \(b.why)") }
         }
         render()
