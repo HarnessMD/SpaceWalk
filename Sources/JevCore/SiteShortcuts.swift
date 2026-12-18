@@ -67,7 +67,8 @@ enum SiteShortcuts {
             guard let match = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
                 .firstMatch(in: phrase, range: NSRange(phrase.startIndex..., in: phrase)),
                   let range = Range(match.range(at: 1), in: phrase) else { return nil }
-            return String(phrase[range])
+            let value = String(phrase[range])
+            return SlotResolver.hasContent(value, query: true) ? value : nil
         }
         if command != "google chrome", let query = capture(#"^(?:search google for|google(?: search(?: for)?)?) (.+)$"#),
            rest.isEmpty || (rest.count == 1 && google.contains(rest[0])) {

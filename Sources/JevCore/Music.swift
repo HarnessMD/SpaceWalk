@@ -23,6 +23,8 @@ extension StepCandidates {
             command.removeLast()
             if command.last == "on" { command.removeLast() }
         }
+        if explicit, words.first == "play", ["on", "in"].contains(words.dropLast().last ?? ""),
+           !SlotResolver.hasContent(words.dropFirst().dropLast(2).joined(separator: " ")) { return nil }
         let control: SpotifyControl? = switch command.joined(separator: " ") {
         case "play", "resume", "resume playback", "resume music": .play
         case "pause", "pause playback", "pause music": .pause
@@ -56,6 +58,7 @@ extension StepCandidates {
         let named = words.count > 3 && words.dropLast().last == "on"
         guard named ? explicit : spotify else { return nil }
         let query = request.split(whereSeparator: \.isWhitespace).dropFirst().dropLast(named ? 2 : 0).joined(separator: " ")
+        guard SlotResolver.hasContent(query) else { return nil }
         let wanted = Set(tokens(query)).subtracting(["by", "the", "feat"])
         guard !wanted.isEmpty else { return [] }
         // An app-open step lets the action runner move its observation pin to Spotify.

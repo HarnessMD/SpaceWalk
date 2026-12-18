@@ -1,6 +1,15 @@
 import Foundation
 
 extension BrowserEditWorkflow {
+    // A destination belongs to a specific workflow, never to typing in the focused field.
+    static func namesTarget(_ text: String) -> Bool {
+        let words = StepCandidates.tokens(text).joined(separator: " ")
+        let destination = #"\b(?:in|into|on|to)\s+(?:the |my )?(?:mail|notes?|(?:google )?sheets?|cell|[a-z]{1,3}[1-9]\d*)\b"#
+        let field = #"\b(?:(?:in|into) (?:\w+ )*(?:field|box|cell)|as (?:the )?postal code)\b"#
+        let message = #"(?:^(?:(?:a|the|my) )?(?:reply|note)\b|\b(?:in|into|to|of) (?:\w+ )*(?:reply|note)\b)"#
+        return [destination, field, message].contains { words.range(of: $0, options: .regularExpression) != nil }
+    }
+
     static func tab(_ word: String) -> Tab? {
         let key = word.lowercased()
         if key == "last" { return .last }
@@ -68,6 +77,7 @@ extension BrowserEditWorkflow {
         }
         if let p = parts(#"(?:dictate|take dictation)\s+(.+)"#, in: original) { return .dictate(p[0]) }
         if let p = parts(#"(?:type|enter|write)\s+(.+?) (?:in|into) (?:the )?(.+?) (?:field|box)[.?!]?"#, in: original) {
+            guard SlotResolver.hasContent(p[0]) else { return nil }
             return .fill(label: p[1], text: p[0])
         }
         if key.hasPrefix("fill the screen ") { return nil }
@@ -78,7 +88,10 @@ extension BrowserEditWorkflow {
         // Leave requests to compose a draft, capture a note or enter a call to their own routes.
         if key.hasPrefix("write "), key.range(of: #"^write (?:down |back |.*\b(?:email|draft|message|reply|announcement|sheet|note)\b)"#, options: .regularExpression) != nil { return nil }
         if key.hasPrefix("enter "), key == "enter full screen" || key.hasSuffix(" call") { return nil }
-        if let p = parts(#"(?:type|write|enter)\s+(.+)"#, in: original) { return .type(p[0]) }
+        if let p = parts(#"(?:type|write|enter)\s+(.+)"#, in: original) {
+            guard SlotResolver.hasContent(p[0]), !namesTarget(p[0]) else { return nil }
+            return .type(p[0])
+        }
         if let p = parts(#"(?:go to|visit|open|navigate to) (.+)"#), let url = address(p[0]) { return .visit(url) }
         if let p = parts(#"(?:(?:go to|show|switch to|bring up) )?(?:the |my )?tab (?:number )?(\S+)"#), let n = tab(p[0]) { return .number(n) }
         if let p = parts(#"(?:(?:go to|show|switch to|bring up) )?(?:the |my )?(.+) tab"#) {

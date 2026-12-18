@@ -15,8 +15,19 @@ public struct SlotResolver: Sendable {
         self.now = now; self.calendar = calendar; self.apps = apps
     }
 
+    // Optional words can backtrack into a capture ("google search for" → "for").
+    // Inspect the words without stripping anything from a real value.
+    static func hasContent(_ value: String, query: Bool = false) -> Bool {
+        StepCandidates.tokens(value).contains { word in
+            !["uh", "um", "er", "erm", "please", "for", "the", "a", "an", "to", "on", "in"].contains(word)
+                && !(query && word == "search")
+        }
+    }
+
     /// `said` is the original words, `norm` their normalized tokens.
     public func resolve(type: String, name: String, said: String, norm: [String]) -> String? {
+        if ["query", "text", "track"].contains(name),
+           !Self.hasContent(said, query: name == "query") { return nil }
         switch type {
         case "ordinal", "ordinal-or-last": return Self.ordinal(norm).map { $0 < 0 ? "last" : String($0) }
         case "number": return Self.number(norm).map(Self.format)
