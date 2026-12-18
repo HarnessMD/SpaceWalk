@@ -15,7 +15,7 @@ public final class RequestTimeline: Sendable {
         case action = "first_action_ms", change = "first_change_ms"
     }
     /// How the request came in: a released talk key, a phrase heard hands-free, or the panel.
-    public enum Source: String, Sendable { case hold, handsFree = "hands_free", typed }
+    public enum Source: String, Sendable { case hold, handsFree = "hands_free", typed, early }
 
     private struct State {
         var marks: [Mark: Double] = [:]
@@ -26,6 +26,10 @@ public final class RequestTimeline: Sendable {
         var plan: [JSONValue] = []
         /// The on-device models' own time: `picker`, `local_planner`.
         var models: [String: Double] = [:]
+        /// Each live source's age when the decision started, in ms (`fresh_<source>_ms`).
+        var fresh: [String: JSONValue]?
+        /// A leading clause that ran before the words were final: its catalog id, and when it was decided and acted.
+        var early: (id: String, decidedAt: Double, actionAt: Double?)?
     }
     private let state = Mutex(State())
     /// What every time is counted from: the talk key coming up, the last sound hands-free, or the panel's submit.
@@ -33,6 +37,29 @@ public final class RequestTimeline: Sendable {
     public let source: Source
 
     public init(origin: Double, source: Source) { self.origin = origin; self.source = source }
+
+    private let live = Mutex<ContextStore?>(nil)
+    /// The live context the request reads from, when live mode feeds one. The decision samples how fresh each source is.
+    public var context: ContextStore? {
+        get { live.withLock { $0 } }
+        set { live.withLock { $0 = newValue } }
+    }
+
+    /// When a mark was set, on the `Mono` clock.
+    public func time(_ mark: Mark) -> Double? { state.withLock { $0.marks[mark] } }
+
+    /// How old each live source was when the decision started. The first sample is kept.
+    public func sampleContext(at now: Double = Mono.now()) {
+        guard let snap = context?.snapshot() else { return }
+        var fresh: [String: JSONValue] = [:]
+        for source in LiveSource.allCases { fresh["fresh_\(source.rawValue)_ms"] = snap.ageMs(source, now: now).map { .number($0.rounded()) } ?? .null }
+        state.withLock { if $0.fresh == nil { $0.fresh = fresh } }
+    }
+
+    /// A leading clause of these words ran early, before they were final.
+    public func noteEarly(id: String, decidedAt: Double, actionAt: Double?) {
+        state.withLock { if $0.early == nil { $0.early = (id, decidedAt, actionAt) } }
+    }
 
     /// One timeline is one request. False when a request has it already: a task started inside it inherited it.
     func take() -> Bool {
@@ -44,6 +71,7 @@ public final class RequestTimeline: Sendable {
     }
 
     public func mark(_ mark: Mark, at: Double = Mono.now()) {
+        if mark == .decisionStart { sampleContext(at: at) }
         state.withLock { s in
             guard s.marks[mark] == nil else { return }
             // Only the decision's own call counts: a locator's call is no first byte of a decision.
@@ -93,6 +121,17 @@ public final class RequestTimeline: Sendable {
         for mark in Mark.allCases { out[mark.rawValue] = s.marks[mark].map(ms) ?? .null }
         if !s.plan.isEmpty { out["plan"] = .array(s.plan) }
         for (name, ms) in s.models { out[name + "_ms"] = .number((ms * 10).rounded() / 10) }
+        // Live mode: how fresh the context was, how long the decision took, and the time from release to the first action.
+        for (key, value) in s.fresh ?? [:] { out[key] = value }
+        if let a = s.marks[.decisionStart], let b = s.marks[.decisionEnd], b >= a { out["decision_ms"] = .number(((b - a) * 10000).rounded() / 10) }
+        out["early_start"] = .bool(s.early != nil)
+        if let early = s.early {
+            out["early_id"] = .string(early.id)
+            out["early_decided_ms"] = ms(early.decidedAt)
+            out["early_action_ms"] = early.actionAt.map(ms) ?? .null
+        }
+        let firstAction = [s.early?.actionAt, s.marks[.action]].compactMap { $0 }.min()
+        out["release_to_first_action_ms"] = source == .hold || source == .handsFree ? firstAction.map(ms) ?? .null : .null
         if source == .hold, let ack = Self.ack.withLock({ $0 }), abs(ack.keyUp - origin) < 1 { out["heard_ms"] = .number(ack.ms.rounded()) }
         return out
     }

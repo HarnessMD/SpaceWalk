@@ -29,6 +29,9 @@ final class TypedPanelUI {
     let lock: ActingLock
     let cards: CardConfirmer
     private let closeNote: PanelCloseNote
+    /// The trained picker, when installed: live mode's decision loop reads partial words with the same one.
+    let picker: (any CommandPicker)?
+    let apps: [Config.AppEntry]
 
     static let needsInputMonitoring = "The panel did not open because SpaceWalk can't watch for you taking over. "
         + "Turn on SpaceWalk (or Terminal, if you started it there) in System Settings > Privacy & Security > Input Monitoring, then open it again.\n"
@@ -46,8 +49,9 @@ final class TypedPanelUI {
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
         let apps = InstalledApps.entries()
         // The trained picker and planner, when installed: found and warmed now, off the main thread.
+        let models = OnDeviceModels.installed(apps: apps, log: log)
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: apps,
-                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, models: OnDeviceModels.installed(apps: apps, log: log)) { event in
+                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, models: models) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
@@ -114,6 +118,7 @@ final class TypedPanelUI {
         let closeNote = PanelCloseNote(ui: ui, cards: cards)
         window.delegate = closeNote
         self.closeNote = closeNote
+        self.picker = models.picker; self.apps = apps
         self.cards = cards
         self.panel = panel; self.window = window; self.cursor = cursor; self.monitor = monitor; self.lock = lock
         watchQuestion()

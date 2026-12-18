@@ -52,6 +52,17 @@ enum Run {
         }
     }
     @MainActor static var live: Live?
+    /// Live mode's feed and decision loop, kept for the app's life.
+    @MainActor static var liveMode: (feed: LiveFeed, loop: LiveDecisionLoop, follow: AnyCancellable?)?
+
+    /// The decision loop, once the panel exists. Final words go through it when it does.
+    private final class LiveLoopRef: Sendable {
+        private let value = OSAllocatedUnfairLock<LiveDecisionLoop?>(initialState: nil)
+        var loop: LiveDecisionLoop? {
+            get { value.withLock { $0 } }
+            set { value.withLock { $0 = newValue } }
+        }
+    }
 
     private struct UnconfiguredJevDecider: JevDeciding {
         func systemOne(state: JSONValue, questions: [String: Question], model: String?) async throws -> JevResponse {
@@ -202,11 +213,20 @@ enum Run {
                 } else { ui.apply(.notice(TypedPanelUI.notOpen)) }
             }
         }
+        // Live mode (architecture 2026-12-19, sections 4-5): one context store every source writes into, and a decision
+        // loop that wakes on words, screen changes and steps. Words go in as they are heard; the screen from key-down.
+        let liveStore = ContextStore()
+        let liveRef = LiveLoopRef()
+        let toLive: @Sendable (String) -> Void = { words in
+            if let live = liveRef.loop { live.final(words) } else { toPanel(words) }
+        }
         let loop = VoiceLoop(
             provider: provider,
             audio: audio,
             session: session,
             onStatus: { st in
+                // Only words for SpaceWalk: hands-free, `text` is empty for everything else it hears.
+                liveStore.write(words: st.holdToTalk || st.forMe ? st.text : "", isFinal: false)
                 Task { @MainActor in
                     ui.apply(st)
                     startupRef.value?.updateVoiceHold(
@@ -217,7 +237,7 @@ enum Run {
                 }
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
-            onRequest: args.flag("panel") ? toPanel : nil,
+            onRequest: args.flag("panel") ? toLive : nil,
             onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
             needsName: {
                 guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
@@ -345,6 +365,46 @@ enum Run {
         else if args.flag("panel") { ui.apply(.notice(TypedPanelUI.needsInputMonitoring)) }
 
         let stopper = Stopper(loop: loop, session: session, speaker: speaker, log: log, typed: typed, startupHost: startupHost)
+        if let typed, let panelPerception, !args.flag("no-live") {
+            let feed = LiveFeed(store: liveStore, perception: panelPerception, log: log)
+            let talkHeld = OSAllocatedUnfairLock(initialState: false)
+            let live = LiveDecisionLoop(store: liveStore, picker: typed.picker, apps: typed.apps, log: log,
+                keysHeld: { talkHeld.withLock { $0 } },
+                mayStart: {
+                    // After a takeover or a stop, hands-free words must name SpaceWalk first: nothing starts early then.
+                    guard !hold, let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return true }
+                    let state = await runner.state
+                    return state != .paused && state != .stopped
+                },
+                dispatch: { request in
+                    guard request.early else { return toPanel(request.words) }
+                    // The leading clause opens or switches an app, or opens a tab with no key held: it needs no key-up.
+                    let task = await MainActor.run { () -> Task<Void, Never>? in
+                        guard let typed = typedRef.value else { return nil }
+                        if !ui.hasNotch { typed.show() }
+                        typed.submit(request.words)
+                        return typed.panel.host.pending
+                    }
+                    await task?.value
+                })
+            await live.start()
+            liveRef.loop = live
+            stopper.onHoldBegan = {
+                talkHeld.withLock { $0 = true }
+                Task { await live.begin() }
+                Task { @MainActor in feed.holdBegan() }
+            }
+            stopper.onHoldEnded = {
+                talkHeld.withLock { $0 = false }
+                Task { @MainActor in feed.holdEnded() }
+            }
+            // Always on: the feed runs all the time, on changes.
+            let follow = handsFree?.objectWillChange.sink { [weak handsFree] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { feed.setContinuous(handsFree?.mode == .always) } }
+            }
+            feed.setContinuous(handsFree?.mode == .always)
+            Run.liveMode = (feed, live, follow)
+        }
         stopper.handsFree = handsFree
         stopper.onInactive = { ui.turnOffLive() }
         stopper.onHeard = { ui.heard(keyUp: $0) }
@@ -464,6 +524,9 @@ final class Stopper: @unchecked Sendable {
     @MainActor var onInactive: (() -> Void)?
     /// The talk key came up after something was said, with when: the notch answers before the words are final.
     @MainActor var onHeard: ((TimeInterval) -> Void)?
+    /// Live mode: the talk key went down (a hold starts) or came up. Screen reading starts at the first.
+    var onHoldBegan: (@Sendable () -> Void)?
+    var onHoldEnded: (@Sendable () -> Void)?
     /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
     @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
@@ -665,6 +728,7 @@ final class Stopper: @unchecked Sendable {
             hold.withLock { $0.pollUsable = false }
         }
         log.log("hotkey", ["source": .string(source), "hold": .string("down")])
+        onHoldBegan?()
         speaker.chime(.listening)
         // The key can still come up between the check above and here. Its `holdEnded` found nothing to end.
         let held: @Sendable () -> Bool = { [hold] in hold.withLock { $0.activeHold } }
@@ -704,6 +768,7 @@ final class Stopper: @unchecked Sendable {
         }
         guard ended else { return }
         let up = Mono.now()
+        onHoldEnded?()
         // Before anything that waits: the recognizer takes up to 600 ms more to finish the words.
         if loop.heardSpeech { Task { @MainActor in self.onHeard?(up) } }
         log.log("hotkey", ["source": .string(source), "hold": .string("up")])
