@@ -7,6 +7,12 @@ struct EverydayDecider: Decider {
     var capabilities: DeciderCapabilities { inner.capabilities }
 
     func decide(_ batch: DecisionBatch) async throws -> StepDecisions {
+        if let answer = Self.localDecision(batch) { return answer }
+        return try await inner.decide(batch)
+    }
+
+    /// No fallback to the wrapped decider, even when no shortcut matches.
+    static func localDecision(_ batch: DecisionBatch) -> StepDecisions? {
         let action: StepAction
         if let playback = StepCandidates.music(batch.utterance.rawText, on: batch.observation) {
             let previous = batch.lastVerification?.expected
@@ -40,7 +46,7 @@ struct EverydayDecider: Decider {
                 action = .done
             }
         } else {
-            return try await inner.decide(batch)
+            return nil
         }
         return Self.local(action, batch)
     }
