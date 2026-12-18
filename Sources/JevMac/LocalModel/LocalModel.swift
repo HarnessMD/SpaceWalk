@@ -187,7 +187,7 @@ public struct LocalModelConfig: Sendable, Equatable {
     }
 
     /// The paths for this Mac. Each can be set in the environment: `SPACEWALK_PLANNER_MODEL`,
-    /// `SPACEWALK_PLANNER_ADAPTER`, `SPACEWALK_PLANNER_PYTHON`, `SPACEWALK_PLANNER_HELPER`.
+    /// `SPACEWALK_PLANNER_ADAPTER`, `SPACEWALK_PLANNER_PYTHON` (or the file `trained/planner-python`), `SPACEWALK_PLANNER_HELPER`.
     public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment,
                                workingDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) -> LocalModelConfig {
         func path(_ name: String) -> URL? {
@@ -211,8 +211,16 @@ public struct LocalModelConfig: Sendable, Equatable {
         return LocalModelConfig(
             modelDirectory: path("SPACEWALK_PLANNER_MODEL") ?? (useTrained ? trained : models.appendingPathComponent(modelName, isDirectory: true)),
             adapterDirectory: adapter,
-            python: path("SPACEWALK_PLANNER_PYTHON") ?? runtimeRoot().appendingPathComponent("bin/python3"),
+            python: path("SPACEWALK_PLANNER_PYTHON") ?? pythonFile(in: run.directory) ?? runtimeRoot().appendingPathComponent("bin/python3"),
             helperScript: helper)
+    }
+
+    /// An app opened from Finder gets no environment, so the Python path can also be one line in
+    /// `trained/planner-python`. Nil when that file is absent or empty.
+    static func pythonFile(in run: URL) -> URL? {
+        guard let text = try? String(contentsOf: run.appendingPathComponent("planner-python"), encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces), !line.isEmpty else { return nil }
+        return URL(fileURLWithPath: (line as NSString).expandingTildeInPath).standardizedFileURL
     }
 
     /// The first file that is missing, or nil when the runtime can start.

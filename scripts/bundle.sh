@@ -10,6 +10,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/jev-cua "$APP/Contents/MacOS/SpaceWalk"   # the name Activity Monitor and pkill show
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# The on-device planner's helper: an app opened from Finder has no working folder to find it in.
+mkdir -p "$APP/Contents/Resources/LocalModel" && cp Resources/LocalModel/planner_helper.py "$APP/Contents/Resources/LocalModel/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Sign with a stable identity so TCC grants survive rebuilds (an ad-hoc signature changes with
 # every build and resets Microphone, Speech, and Accessibility). Preference: the Developer ID
