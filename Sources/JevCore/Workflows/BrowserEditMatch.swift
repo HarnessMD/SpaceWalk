@@ -89,7 +89,7 @@ extension BrowserEditWorkflow {
         if let p = parts(#"(?:find|look for|search for) (.+?) (?:on (?:this|the) page|here|in (?:this|the) page)"#)
             ?? parts(#"(?:search (?:this|the) page for|find in page) (.+)"#) { return .find(p[0]) }
         // An ordinal belongs to the site's result list, not a control named "first".
-        if key.range(of: #"^(?:open|click|follow|tap) (?:the )?(?:first|second|third|last|next|previous|this .+|selected .+) link$"#, options: .regularExpression) != nil { return nil }
+        if key.range(of: #"^(?:open|click|follow|tap) (?:on )?(?:the )?(?:first|second|third|last|next|previous|this .+|selected .+) link$"#, options: .regularExpression) != nil { return nil }
         if let p = parts(#"(?:click|open|follow|tap) (?:on )?(?:the )?(.+) link"#)
             ?? parts(#"(?:click|open|follow|tap) (?:the )?link (?:called|named) (.+)"#) { return .link(p[0]) }
         if let p = parts(#"(?:press|click|tap) (?:on )?(?:the )?(.+?) button"#) { return .button(p[0]) }
