@@ -108,6 +108,19 @@ public enum SystemWorkflow: Codable, Equatable, Sendable {
     public var slots: [String: String] { descriptor.slots }
     var label: String { descriptor.label }
 
+    package static func settingsPane(named name: String) -> (key: String, value: String)? {
+        let panes = [
+            "Wi-Fi": "wifi", "Displays": "Displays-Settings", "Sound": "Sound-Settings", "Bluetooth": "BluetoothSettings",
+            "General": "systempreferences.GeneralSettings", "Keyboard": "Keyboard-Settings", "Focus": "Focus-Settings",
+            "Appearance": "Appearance-Settings", "Network": "Network-Settings", "Battery": "Battery-Settings",
+            "Accessibility": "Accessibility-Settings", "Notifications": "Notifications-Settings", "Privacy & Security": "settings.PrivacySecurity",
+            "Trackpad": "Trackpad-Settings", "Mouse": "Mouse-Settings", "Desktop & Dock": "Desktop-Settings"
+        ]
+        func norm(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "‑", with: "") }
+        let target = norm(name)
+        return panes.first { norm($0.key) == target }
+    }
+
     public init?(id: String, slots: [String: String]) {
         guard slots.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             $0.count <= 512 && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else { return nil }
@@ -214,7 +227,7 @@ public enum SystemWorkflow: Codable, Equatable, Sendable {
             guard let query = slots["query"] else { return nil }
             self = .search(query)
         case "settings.pane":
-            guard let pane = slots["pane"] else { return nil }
+            guard let pane = slots["pane"], Self.settingsPane(named: pane) != nil else { return nil }
             self = .pane(pane)
         case "settings.privacy":
             guard let permission = slots["permission"] else { return nil }

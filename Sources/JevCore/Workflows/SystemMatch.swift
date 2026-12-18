@@ -91,7 +91,9 @@ extension SystemWorkflow {
         if let p = parts("(?:open|show) (?:my )?slack (?:chat|conversation|dm) with (.+)|go to (.+)['’]s direct messages in slack") { return .dm(p[0]) }
         if let p = parts("(?:go|switch) to (?:the )?#?(.+?)(?: channel)? in slack|open slack (?:channel )?#?([a-z0-9_.-]+)") { return .channel(p[0]) }
         if let p = parts("(?:show|open) (?:the )?(.+) permissions(?: list)?") { return .privacy(p[0]) }
-        if let p = parts("show me (.+) in system settings|(?:open|show|go to) (.+) settings"), p[0].lowercased() != "system" { return .pane(p[0]) }
+        if let p = parts("show me (.+) in system settings|(?:open|show|go to) (.+) settings") {
+            return Self(id: "settings.pane", slots: ["pane": p[0]])
+        }
         return nil
     }
 
