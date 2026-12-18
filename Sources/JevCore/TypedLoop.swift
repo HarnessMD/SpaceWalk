@@ -86,6 +86,9 @@ public actor TypedLoop {
     private let log: RunLog?
     private let notice: @Sendable (String) -> Void
     private let stage: @Sendable (String) -> Void
+    private let router: Router
+    private let planner: any Planner
+    private let workflows: [any WorkflowRegistry]
     private var pending: Task<StepDecisions, Error>?
     private var epoch = 0
     private var shown: [(action: Action, words: String)] = []
@@ -97,12 +100,15 @@ public actor TypedLoop {
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
     ///   - stage: the name of what starts now ("Looking…", "Deciding…"), for the notch. Ours, never the user's words.
+    ///   - planner, workflows: pick catalog workflows from the router's shortlist, and run the ones no older route runs.
     ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
                 log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in }, stage: @escaping @Sendable (String) -> Void = { _ in },
-                mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
+                mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil },
+                router: Router = .shared, planner: any Planner = RulePlanner(), workflows: [any WorkflowRegistry] = WorkflowRegistries.standard, run: @escaping Run) {
         self.log = log; self.notice = notice; self.stage = stage
+        self.router = router; self.planner = planner; self.workflows = workflows
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
@@ -171,7 +177,8 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
-        let clauses = Questions.goalClauses(goal)
+        // Dictated words stay whole: "type milk and eggs" is one request.
+        let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal)
         let multiple = clauses.count > 1
         // A later hosted clause must never receive an earlier literal through wholeGoal.
         var progress = Progress(goal: multiple ? goal : nil)
@@ -211,6 +218,8 @@ public actor TypedLoop {
             }
         }
         let closing = ["close", "quit"].contains(StepCandidates.tokens(SpokenCommand.shortcut(raw)).first ?? "")
+        // The router's plan: catalog workflows run through `workflows`, one step per look.
+        var routeTried = false, routerTier: String?, plan: [PlanStep] = [], routedStep = false
         var since = input
         while true {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
@@ -321,7 +330,21 @@ public actor TypedLoop {
                 continue
             }
 
-            if appOnly == nil, steps == 0, waits == 0, decider is EverydayDecider {
+            if !routeTried, last == nil, decider is EverydayDecider {
+                routeTried = true
+                (routerTier, plan) = await routeFirst(raw, on: seen, opening: opening)
+                guard await isCurrent(mine, mark) else { return .cancelled }
+            }
+            var routed: Candidate?
+            if let step = plan.first {
+                guard let made = workflows.candidate(id: step.id, slots: step.slots, on: seen) else {
+                    return because("workflow_unavailable:\(step.id)", .failed("SpaceWalk couldn’t do that here."))
+                }
+                routed = made
+                routed?.id = "c01"
+                routed?.snapshotId = seen.snapshotId
+            }
+            if routed == nil, appOnly == nil, steps == 0, waits == 0, decider is EverydayDecider {
                 shortcut = SiteShortcuts.plan(raw, host: seen.pageHost)
                 if progress.sortedVideos, case .target(.video)? = shortcut?.first {
                     shortcut = [.target(.video(sorted: true))]
@@ -340,6 +363,8 @@ public actor TypedLoop {
             } else if let opening, case .openApp(let bundle, _) = opening {
                 candidates = [Candidate(id: "c01", snapshotId: seen.snapshotId, action: opening,
                                         expectedPostcondition: "frontmost app is \(bundle)")]
+            } else if let routed {
+                candidates = [routed]
             } else if let next = shortcut?.first {
                 candidates = await next.candidate(on: seen, using: perception).map { [$0] } ?? []
             } else {
@@ -350,14 +375,14 @@ public actor TypedLoop {
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
             batch.wholeGoal = progress.goal
             if progress.goal != nil { batch.recentResults = Array(progress.results.suffix(3)) }
-            if localOnly, last == nil, opening == nil, shortcut == nil,
+            if localOnly, last == nil, opening == nil, shortcut == nil, routed == nil,
                let pick = StepCandidates.localInput(raw, on: seen, spans: spans, candidates: batch.candidates) {
                 let span = pick.payload.flatMap { spans.payload(text: $0)?.range }
                 if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: pick)) { return .cancelled }
                 guard await isCurrent(mine, mark) else { return .cancelled }
                 guard progress.count < min(12, limits.steps) else { return because("step_limit:\(min(12, limits.steps))", .tooManySteps) }
                 timeline?.mark(.decisionStart); timeline?.mark(.decisionEnd)
-                timeline?.decided(tier: "local_shortcut")
+                timeline?.decided(tier: routerTier ?? "local_shortcut")
                 let outcome = await run(Pick(candidate: pick, span: span, riskHigh: false, unsure: false, observation: seen,
                                              mark: mark, trigger: trigger, lastStepEnded: ended))
                 timeline?.stepRan()
@@ -395,8 +420,9 @@ public actor TypedLoop {
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             defer { attempt?.record(in: log) }
             timeline?.mark(.decisionStart)
-            var tier = "local_shortcut"
-            if opening != nil || shortcut != nil {
+            var tier = routerTier ?? "local_shortcut"
+            routedStep = routed != nil
+            if opening != nil || shortcut != nil || routed != nil {
                 answer = EverydayDecider.local(candidates.first.map { .candidate(id: $0.id) } ?? .wait, batch)
             } else if let local = StepCandidates.localClose(batch) {
                 answer = local
@@ -475,7 +501,7 @@ public actor TypedLoop {
             case .candidate(let id):
                 guard answer.actionP >= Self.confidenceFloor else { return because(String(format: "low_confidence:%.2f", answer.actionP), .undecided) }
                 guard var pick = batch.candidates.first(where: { $0.id == id }) else { return because("no_candidate", .stuck) }
-                if shortcut == nil, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return because("click_not_in_words", .stuck) }
+                if shortcut == nil, !routedStep, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return because("click_not_in_words", .stuck) }
                 if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return because("enter_not_in_words", .stuck) }
                 let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
                 if case .typeText(_, let placement) = pick.action {
@@ -512,6 +538,17 @@ public actor TypedLoop {
                 progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
                 if !dryRun, progress.goal != nil,
                    outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return because(unverified, .unchanged) }
+                if routedStep {
+                    if dryRun {
+                        shown.append((pick.action, pick.plainWords))
+                        return .shown(shown.map(\.words))
+                    }
+                    guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
+                        return because(unverified, .failed(outcome.result.detail))
+                    }
+                    plan.removeFirst()
+                    if plan.isEmpty { return .done }
+                }
                 if shortcut != nil {
                     if dryRun {
                         shown.append((pick.action, pick.plainWords))
@@ -552,6 +589,26 @@ public actor TypedLoop {
 }
 
 extension TypedLoop {
+    /// Routes the request on its first look. Returns the timeline tier when a plan was taken, and the steps the
+    /// workflow registries run: empty when an older route runs it, or when nothing was taken and today's path decides.
+    private func routeFirst(_ raw: String, on seen: Observation, opening: Action?) async -> (String?, [PlanStep]) {
+        let context = ScreenContext(seen)
+        let route = router.route(raw, screen: context, apps: apps)
+        var plan: [PlanStep] = []
+        do { plan = try await planner.plan(raw, shortlist: route, screen: ScreenSummary(context)) } catch { plan = [] }
+        let taken = route.accepts(plan, catalog: router.catalog)
+        // Ids and scores are ours; slots hold the user's words and stay out of the log.
+        log?.log("router", ["ms": .number((route.ms * 10).rounded() / 10), "rule": route.rule.map { .string($0.id) } ?? .null,
+                            "top": .string(route.shortlist.prefix(3).map(\.id).joined(separator: ",")),
+                            "planner": .string(planner.name), "plan": .string(taken ? plan.map(\.id).joined(separator: ",") : "")])
+        guard taken else { return (nil, []) }
+        let tier = route.isRule(plan) ? "router_rule" : "router_shortlist"
+        if plan.count == 1, WorkflowRegistries.localRoutes.contains(plan[0].id) { return (tier, []) }
+        // A protected screen keeps today's local path, and an app the words open is opened first.
+        guard !seen.localOnly, opening == nil, workflows.candidate(id: plan[0].id, slots: plan[0].slots, on: seen) != nil else { return (nil, []) }
+        return (tier, plan)
+    }
+
     /// Match the entire command to the actual action. A verb alone cannot rule out
     /// more work. Leave free-form text, searches and compound requests to the decider.
     static func coversRequest(_ raw: String, action: Action, on screen: Observation) -> Bool {
