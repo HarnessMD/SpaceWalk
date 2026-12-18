@@ -177,6 +177,7 @@ public final class Router: Sendable {
                 slots[name] = value
             }
             guard ok else { continue }
+            if rule.id == "edit.type", let text = slots["text"], BrowserEditWorkflow.namesTarget(text) { continue }
             let specificity = rule.literals * 2 + typed + bonus(entry)
             let candidate = RouteCandidate(id: rule.id, score: 1, slots: slots, source: .rule,
                                            complete: Set(slots.keys).isSuperset(of: entry.slotNames))
