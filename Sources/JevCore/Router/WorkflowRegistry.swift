@@ -10,6 +10,15 @@ import Foundation
 public protocol WorkflowRegistry: Sendable {
     /// The step for this workflow on this screen, or nil when this registry does not run it here.
     func candidate(id: String, slots: [String: String], on screen: Observation) -> Candidate?
+    /// The same, inside a plan: `refs` holds what the steps before verified (the app and tab they left in front).
+    /// Default: the step without them.
+    func candidate(id: String, slots: [String: String], refs: PlanReferences, on screen: Observation) -> Candidate?
+}
+
+extension WorkflowRegistry {
+    public func candidate(id: String, slots: [String: String], refs: PlanReferences, on screen: Observation) -> Candidate? {
+        candidate(id: id, slots: slots, on: screen)
+    }
 }
 
 public enum WorkflowRegistries {
@@ -27,8 +36,8 @@ public enum WorkflowRegistries {
 }
 
 extension Array where Element == any WorkflowRegistry {
-    func candidate(id: String, slots: [String: String], on screen: Observation) -> Candidate? {
-        for registry in self { if let c = registry.candidate(id: id, slots: slots, on: screen) { return c } }
+    func candidate(id: String, slots: [String: String], refs: PlanReferences = PlanReferences(), on screen: Observation) -> Candidate? {
+        for registry in self { if let c = registry.candidate(id: id, slots: slots, refs: refs, on: screen) { return c } }
         return nil
     }
 }
