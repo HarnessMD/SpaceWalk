@@ -292,7 +292,9 @@ public actor TypedLoop {
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
         if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
         let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
-        if let first, let head = first.routeHead {
+        // An exact local rule that takes the whole request goes before it: "lock my screen" never reaches a hosted model.
+        let whole = first?.routeHead != nil && wholeLocal(goal)
+        if !whole, let first, let head = first.routeHead {
             switch head {
             case .hard: return escalate("hard")
             case .none:
@@ -323,6 +325,10 @@ public actor TypedLoop {
             return await mail(route, goal, mine, dry, mark)
         }
         if decider is EverydayDecider, let flow = SystemWorkflow.match(goal), flow == .previousApp || flow == .lock {
+            var progress = Progress()
+            return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+        }
+        if whole {
             var progress = Progress()
             return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
         }
@@ -1014,6 +1020,35 @@ extension TypedLoop {
     private static func exactLocal(_ goal: String) -> Bool {
         ComposeRequest.match(goal) != nil || SystemWorkflow.match(goal) != nil || PIMWorkflow.parse(goal) != nil
             || BrowserEditWorkflow.match(goal) != nil || SiteShortcuts.video(goal) != nil
+    }
+
+    /// Whether one exact local rule takes every word of the request. A second command after it ("… and email Sam the notes"),
+    /// or a rule that only guesses at free text (typing, clicking, writing), leaves the request to the route head.
+    private func wholeLocal(_ goal: String) -> Bool {
+        if router.keepsWhole(goal) { return true }
+        let verbs = "open|launch|start|close|quit|switch|go|show|find|search|google|look|play|pause|resume|stop|skip|click|press|tap|select|choose|pick"
+            + "|check|type|enter|write|draft|compose|send|text|tell|message|email|mail|slack|reply|forward|call|ask|remind|add|create|make|set|turn"
+            + "|put|take|record|capture|lock|sleep|mute|unmute|dim|raise|lower|move|copy|paste|cut|save|delete|remove|rename|download|book|schedule"
+            + "|summari[sz]e|read|translate|fill|scroll|hide|minimi[sz]e|restart|print|share|attach|upload"
+        let second = #"(?i)(?:\b(?:and|then|also|plus|before|after|while)\b|[,;.!?])\s+(?:(?:and|then|also|that|please|now|just|can you|could you)\s+)*(?:"# + verbs + #")\b"#
+        guard SpokenCommand.shortcut(goal).range(of: second, options: .regularExpression) == nil else { return false }
+        if let flow = SystemWorkflow.match(goal) {
+            if case .pane(let name) = flow { return SystemWorkflow.settingsPane(named: name) != nil }
+            return true
+        }
+        if let flow = PIMWorkflow.parse(goal) {
+            // "add these to my shopping list" names what is on the screen, not the words to save.
+            return !flow.slots.values.contains {
+                $0.range(of: #"(?i)\b(?:this|that|these|those|here|screen|page|selected|highlighted|clipboard)\b"#, options: .regularExpression) != nil
+            }
+        }
+        if let edit = BrowserEditWorkflow.match(goal) {
+            switch edit {
+            case .type, .button, .link, .fill: return false
+            default: return true
+            }
+        }
+        return StepCandidates.openRequest(goal, apps: apps) != nil
     }
 
     private func unsure(_ goal: String, _ result: PickerResult) -> End? {
