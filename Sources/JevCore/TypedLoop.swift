@@ -171,10 +171,16 @@ public actor TypedLoop {
         return await start(words, input: input)
     }
 
-    /// `raw` is the user's own words, never screen text. Replaces a request that is still running.
-    public func start(_ raw: String, input: Double = Mono.now()) async -> End {
+    /// `transcript` is the user's own words, never screen text. Replaces a request that is still running.
+    public func start(_ transcript: String, input: Double = Mono.now()) async -> End {
         pending?.cancel()
         epoch += 1
+        let raw: String
+        switch RequestGuard.inspect(transcript) {
+        case .cancel: words = nil; return .cancelled
+        case .replace(let correction): raw = correction
+        default: raw = transcript
+        }
         words = raw
         shown = []
         history = []; miss = nil; protected = false; dispatched = []
@@ -276,6 +282,12 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        if RequestGuard.inspect(goal) == .hard {
+            if hardPlanner != nil { return escalate("hard") }
+            let reason = "Add a model key to check that condition."
+            notice("Failed: " + reason)
+            return .failed(reason)
+        }
         // Exact mail, previous-app and lock requests are local: decide them before the picker can call them unsure.
         if decider is EverydayDecider, let route = MailRoute.match(goal) {
             return await mail(route, goal, mine, dry, mark)
