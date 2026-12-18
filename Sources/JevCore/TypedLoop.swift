@@ -742,7 +742,10 @@ public actor TypedLoop {
                 if shortcut != nil {
                     if dryRun {
                         shown.append((pick.action, pick.plainWords))
-                        // The next target belongs to a page we did not load.
+                        // The targets after it belong to pages a dry run does not load: listed in words.
+                        for case .target(let target) in (shortcut ?? []).dropFirst() {
+                            shown.append((.clickElement(elementId: "dry-run"), target.step))
+                        }
                         return .shown(shown.map(\.words))
                     }
                     guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
