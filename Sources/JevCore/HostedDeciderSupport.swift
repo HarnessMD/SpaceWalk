@@ -226,6 +226,33 @@ public actor HostedCostTracker {
         return cost
     }
 
+    struct HardReservation: Sendable {
+        let backend: DeciderBackendID
+        let day: String
+        let estimated: Double
+        let vision: Bool
+    }
+
+    // Use the configured provider rates. Reserve before dispatch and retain the estimate on transport failure.
+    func reserveHard(bytes: Int, backend: DeciderBackendID, vision: Bool) -> HardReservation? {
+        rolloverIfNeeded()
+        let estimate = (Double(bytes) * backend.pricePerMillionInputTokensUSD + 1024 * backend.pricePerMillionOutputTokensUSD) / 1_000_000
+        guard dailySpendUSD + estimate <= Double(dailyCapCents) / 100, !vision || visionSpendUSD + estimate <= 1 else { return nil }
+        dailySpendUSD += estimate
+        if vision { visionSpendUSD += estimate }
+        callCount += 1
+        return HardReservation(backend: backend, day: currentDayUTC, estimated: estimate, vision: vision)
+    }
+
+    func settleHard(_ reservation: HardReservation, input: Int, output: Int) {
+        rolloverIfNeeded()
+        guard reservation.day == currentDayUTC, input >= 0, output >= 0 else { return }
+        let actual = (Double(input) * reservation.backend.pricePerMillionInputTokensUSD
+                      + Double(output) * reservation.backend.pricePerMillionOutputTokensUSD) / 1_000_000
+        dailySpendUSD += actual - reservation.estimated
+        if reservation.vision { visionSpendUSD += actual - reservation.estimated }
+    }
+
     // 12 KB of UTF-8 plus instructions and 512 output tokens. Retain on cancellation.
     private static let writingReserve = 0.002
     func reserveWriting() -> String? {

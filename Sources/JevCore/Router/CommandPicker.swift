@@ -9,6 +9,16 @@ public struct PickerResult: Sendable, Equatable {
     public var noneProbability: Double
     /// The probability that the request asks for several steps.
     public var multi: Double
+    public enum RouteHead: Sendable, Equatable { case easy, plan, hard, none }
+    public var routeHead: RouteHead?
+
+    public mutating func readRoute(_ probabilities: [Float]) {
+        guard probabilities.count == 4, probabilities.allSatisfy({ (0...1).contains($0) }) else { return }
+        if probabilities[2] >= 0.5 { routeHead = .hard }
+        else if probabilities[1] > 0.5 { routeHead = .plan }
+        else if probabilities[3] >= 0.5 || confidence < 0.5 || noneProbability > confidence { routeHead = .some(.none) }
+        else { routeHead = .easy }
+    }
     /// The workflows most likely asked for anywhere in it, best first: a planner's candidates.
     public var shortlist: [String]
     /// Slot name → the words as said (an enum slot's canonical value when its tag carries one).
@@ -154,7 +164,7 @@ public enum PickerPolicy {
     public static func decide(_ r: PickerResult, schema: PickerSchema, catalog: WorkflowCatalog, resolver: SlotResolver,
                               route: Route? = nil, threshold: Double? = nil, text: String? = nil) -> PickerDecision {
         let threshold = threshold ?? schema.threshold
-        if r.multi > multiThreshold {
+        if r.routeHead == .plan || (r.routeHead == nil && r.multi > multiThreshold) {
             let ids = r.shortlist.filter { catalog[$0] != nil }
             return ids.isEmpty ? .unsure("multi_no_ids") : .multi(Array(ids.prefix(schema.shortlistSize)))
         }

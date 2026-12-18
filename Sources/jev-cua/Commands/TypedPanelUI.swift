@@ -42,7 +42,7 @@ final class TypedPanelUI {
 
     /// Nil, with one sentence on stderr, when Input Monitoring is not granted: no window opens and
     /// nothing can be submitted. A dry run does not need it.
-    init?(perception: MacPerception, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
+    init?(perception: MacPerception, hardPlanner: HardPlanner, decider: any Decider, inner: any Executing, lock: ActingLock, ui: RunUI,
           startup: LocalModelStartupHost? = nil, settings: DecisionSettingsHost? = nil, handsFree: HandsFree? = nil,
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
@@ -51,7 +51,7 @@ final class TypedPanelUI {
         // The trained picker and planner, when installed: found and warmed now, off the main thread.
         let models = OnDeviceModels.installed(apps: apps, log: log)
         let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: apps,
-                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, models: models) { event in
+                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, hardPlanner: hardPlanner, models: models) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)

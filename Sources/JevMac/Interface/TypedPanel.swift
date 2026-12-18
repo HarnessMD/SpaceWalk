@@ -30,12 +30,12 @@ public struct TypedPanel {
     public init(perception base: any Perceiving & ElementResolving, decider: any Decider, inner: (any Executing)?,
                 confirmer: any Confirmer = DenyingConfirmer(), allowPointer: Bool = false, lock: ActingLock? = nil,
                 sink: (any EventSink)? = nil, apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
-                models: (picker: (any CommandPicker)?, planner: (any Planner)?) = (nil, nil), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                hardPlanner: HardPlanner? = nil, models: (picker: (any CommandPicker)?, planner: (any Planner)?) = (nil, nil), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         let live = LiveElements(base)
         // The session is made before the host, and calls in off the main actor.
         let link = HostLink()
         let session = TypedSession(perception: live, decider: decider, apps: apps, dryRun: dryRun(), log: log,
-                                   picker: models.picker, localPlanner: models.planner) { event in
+                                   picker: models.picker, localPlanner: models.planner, hardPlanner: hardPlanner) { event in
             onEvent(event)
             Task { @MainActor in link.host?.handle(event) }
         }

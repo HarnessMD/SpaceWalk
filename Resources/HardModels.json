@@ -1,0 +1,4 @@
+{
+  "openAI": { "hard": "gpt-6.1-terra", "escalation": "gpt-6.2-sol" },
+  "gemini": { "hard": "gemini-helium", "escalation": "gemini-4-neon" }
+}

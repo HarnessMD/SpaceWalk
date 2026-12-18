@@ -123,6 +123,8 @@ public struct StepRunner: Sendable {
     /// One step's attempt: its id, the attempt (1, 2, or 3 and up after a new plan), how it went and how long it took.
     public typealias Timed = @Sendable (_ step: PlanStep, _ attempt: Int, _ result: String, _ ms: Double) -> Void
 
+    /// A hosted recovery takes over on the first failed check. Never run local retries in that case.
+    var failFast = false
     public var maxSteps: Int
     public var label: @Sendable (PlanStep) -> String
     public init(maxSteps: Int = 12, label: @escaping @Sendable (PlanStep) -> String = { $0.id }) { self.maxSteps = maxSteps; self.label = label }
@@ -151,7 +153,7 @@ public struct StepRunner: Sendable {
 
         /// One new plan from a fresh look, for what is left. False when there is none or it was used.
         func newPlan(after missed: PlanStep) async -> Bool {
-            guard !replanned, Self.repeatable(missed.id), let steps = await replan(refs, missed), !steps.isEmpty else { return false }
+            guard !failFast, !replanned, Self.repeatable(missed.id), let steps = await replan(refs, missed), !steps.isEmpty else { return false }
             replanned = true
             await feed.finish(invalid: false)
             feed = PlanFeed(AsyncThrowingStream { c in for step in steps { c.yield(step) }; c.finish() }, accept: { _ in true }, changed: {})
@@ -200,7 +202,7 @@ public struct StepRunner: Sendable {
                     state.failed()
                     return .stopped
                 case .missed(let why):
-                    if attempt == 1 || attempt == 3, Self.repeatable(step.id) { attempt += 1; continue }
+                    if !failFast, attempt == 1 || attempt == 3, Self.repeatable(step.id) { attempt += 1; continue }
                     state.failed()
                     if await newPlan(after: step) { break }
                     return .failed(why: Self.repeatable(step.id) ? "step_unverified:\(step.id):\(why)" : "no_retry:\(step.id):\(why)", step: step)

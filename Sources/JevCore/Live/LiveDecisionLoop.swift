@@ -36,6 +36,7 @@ public enum EarlyStart {
     /// - Parameter keysHeld: the talk keys are down. A new tab is a keystroke, which held modifiers would change.
     public static func judge(_ clause: String, picker: any CommandPicker, apps: [Config.AppEntry], keysHeld: Bool) -> Verdict {
         guard let r = try? picker.pick(clause) else { return .wait("picker_unavailable") }
+        guard r.routeHead == nil || r.routeHead == .easy else { return .wait("route") }
         guard r.multi <= PickerPolicy.multiThreshold else { return .wait("multi") }
         guard r.confidence >= confidence, r.confidence > r.noneProbability else { return .wait("low_confidence") }
         guard workflows.contains(r.bestId) else { return .wait("not_early") }

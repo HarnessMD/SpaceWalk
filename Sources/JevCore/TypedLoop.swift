@@ -20,6 +20,7 @@ public actor TypedLoop {
         public var trigger = Trigger(kind: .request, at: Mono.now())
         /// When the step before this one ended. nil for the first.
         public var lastStepEnded: Double?
+        var hard = false
     }
     public struct Trigger: Sendable {
         /// The request itself, a change on the screen, or another look at a screen that had not changed.
@@ -81,7 +82,28 @@ public actor TypedLoop {
     private let customInstructions: String
     private let mark: @Sendable () async -> Int
     private let app: @Sendable () async -> AppIdentity?
-    private let run: Run
+    private let execute: Run
+    private var history: [HardContext.Step] = []
+    private var miss: HardContext.Step?
+    private var protected = false
+    private var dispatched: Set<String> = []
+
+    private func run(_ pick: Pick) async -> ExecutionOutcome {
+        let mine = epoch
+        let outcome = await execute(pick)
+        guard mine == epoch, hardPlanner != nil else { return outcome }
+        let seen = pick.observation
+        protected = protected || seen.localOnly || ContextStore.blocked(seen.app.bundleId)
+        let failed = outcome.verification.outcome == .failed
+        let result = failed ? "verification_failed:" + outcome.verification.evidence.rawValue
+            : outcome.result.status == .failed ? "step_failed" : outcome.verification.outcome.rawValue
+        let step = HardContext.Step(id: pick.candidate.action.kind, target: pick.candidate.targetElementId, result: result)
+        dispatched.insert(Self.replayKey(pick.candidate, on: seen))
+        if Self.irreversible(pick.candidate, on: seen) { dispatched.insert("irreversible") }
+        history.append(step)
+        if failed { miss = step }
+        return outcome
+    }
     private let dryRun: @Sendable () -> Bool
     private let log: RunLog?
     private let notice: @Sendable (String) -> Void
@@ -92,6 +114,7 @@ public actor TypedLoop {
     private let picker: (any CommandPicker)?
     /// The trained on-device planner, for requests the picker flags as several steps.
     private let localPlanner: (any Planner)?
+    private let hardPlanner: HardPlanner?
     private let workflows: [any WorkflowRegistry]
     private let checklist: @Sendable (PlanChecklist) -> Void
     /// The newest look, to tell which route runs a plan's step.
@@ -117,11 +140,11 @@ public actor TypedLoop {
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
                 log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in }, stage: @escaping @Sendable (String) -> Void = { _ in },
                 checklist: @escaping @Sendable (PlanChecklist) -> Void = { _ in }, mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil },
-                router: Router = .shared, planner: any Planner = RulePlanner(), picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil,
+                router: Router = .shared, planner: any Planner = RulePlanner(), picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, hardPlanner: HardPlanner? = nil,
                 workflows: [any WorkflowRegistry] = WorkflowRegistries.standard, run: @escaping Run) {
         self.log = log; self.notice = notice; self.stage = stage
-        self.router = router; self.planner = planner; self.picker = picker; self.localPlanner = localPlanner; self.workflows = workflows; self.checklist = checklist
-        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
+        self.router = router; self.planner = planner; self.picker = picker; self.localPlanner = localPlanner; self.hardPlanner = hardPlanner; self.workflows = workflows; self.checklist = checklist
+        self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.execute = run; self.dryRun = dryRun
     }
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
@@ -154,12 +177,19 @@ public actor TypedLoop {
         epoch += 1
         words = raw
         shown = []
+        history = []; miss = nil; protected = false; dispatched = []
         let mine = epoch, dry = dryRun()
         running += 1
         let request = Task {
             let requestMark = await mark()
             await perception.readText(true)
-            return await self.queue(raw, mine, dry, input, requestMark)
+            let end = await self.queue(raw, mine, dry, input, requestMark)
+            guard mine == self.epoch, let hardPlanner = self.hardPlanner, !Task.isCancelled else { return end }
+            if !dry, self.miss == nil, end == .unchanged, let last = self.history.last {
+                self.miss = .init(id: last.id, target: last.target, result: "unchanged")
+            }
+            guard self.miss != nil else { return end }
+            return await self.hard(raw, hardPlanner, mine, dry, requestMark)
         }
         let timer = Task {
             try await Task.sleep(for: .seconds(30))
@@ -208,6 +238,25 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        // A route head decides on the entire transcript, before local composition or clause splitting.
+        if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
+        if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
+        let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
+        if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold, first.noneProbability > first.confidence {
+            return noMatch()
+        }
+        if let first, let head = first.routeHead {
+            switch head {
+            case .hard: return escalate("hard")
+            case .none: return noMatch()
+            case .plan:
+                guard let localPlanner else { return escalate("planner_missing") }
+                return await planPicked(goal, ids: first.shortlist, planner: localPlanner, mine, dry, mark) ?? escalate("plan_empty")
+            case .easy: break
+            }
+        }
+        if let first, first.routeHead == nil, first.multi <= PickerPolicy.multiThreshold,
+           let picker, first.confidence < picker.schema.threshold, let decision = unsure(goal, first) { return decision }
         if decider is EverydayDecider, let request = ComposeRequest.match(goal) {
             return await compose(request, mine, dry, mark)
         }
@@ -217,9 +266,10 @@ public actor TypedLoop {
         // The trained picker reads the request first, when it is installed. Several clauses go to the on-device
         // planner whatever the picker's multi score: one pick would drop all but one step.
         if let picker, decider is EverydayDecider {
-            if multiple {
+            if multiple && first?.routeHead == nil {
                 if let localPlanner, let planned = await planClauses(goal, clauses, picker, localPlanner, mine, dry, mark) { return planned }
-            } else if let picked = await pickFirst(goal, picker, mine, dry, input, mark) {
+                if hardPlanner != nil, first != nil { return escalate("plan_empty") }
+            } else if let first, let picked = await pickFirst(goal, picker, first, mine, dry, input, mark) {
                 return picked
             }
         }
@@ -388,6 +438,7 @@ public actor TypedLoop {
                 timeline?.decided(tier: "local_shortcut")
                 let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false, observation: here, mark: mark, trigger: trigger))
                 timeline?.stepRan()
+                if !dryRun, miss != nil { return .unchanged }
                 guard mine == epoch, !Task.isCancelled else { return .cancelled }
                 guard outcome.result.status == .acknowledged else { return because("own_menu:" + workflow.id, .failed(outcome.result.detail)) }
                 if dryRun {
@@ -410,6 +461,7 @@ public actor TypedLoop {
                     timeline?.decided(tier: "local_shortcut")
                     let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false, observation: here, mark: mark, trigger: trigger))
                     timeline?.stepRan()
+                    if !dryRun, miss != nil { return .unchanged }
                     guard mine == epoch, !Task.isCancelled else { return .cancelled }
                     guard outcome.result.status == .acknowledged else { return because("browser_open:" + workflow.id, .failed(outcome.result.detail)) }
                     if dryRun {
@@ -483,6 +535,7 @@ public actor TypedLoop {
                 let outcome = await run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false,
                                              observation: seen, mark: mark, trigger: trigger))
                 timeline?.stepRan()
+                if !dryRun, miss != nil { return .unchanged }
                 guard mine == epoch, !Task.isCancelled else { return .cancelled }
                 guard outcome.result.status == .acknowledged else {
                     return because("workflow_failed:" + workflow.id, .failed(outcome.result.detail))
@@ -605,6 +658,7 @@ public actor TypedLoop {
                 let outcome = await run(Pick(candidate: pick, span: span, riskHigh: false, unsure: false, observation: seen,
                                              mark: mark, trigger: trigger, lastStepEnded: ended))
                 timeline?.stepRan()
+                if !dryRun, miss != nil { return .unchanged }
                 if outcome.verification.outcome == .verified { timeline?.changed(by: "verify", at: Mono.now()) }
                 if outcome.result.status == .failed { return because("step_failed", .failed(outcome.result.detail)) }
                 guard mine == epoch else { return .cancelled }
@@ -757,6 +811,7 @@ public actor TypedLoop {
                 steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 ended = Mono.now()
                 timeline?.stepRan()
+                if !dryRun, miss != nil { return .unchanged }
                 if !dryRun, outcome.verification.outcome == .verified, let ended { timeline?.changed(by: "verify", at: ended) }
                 guard mine == epoch else { return .cancelled }
                 let unverified = outcome.verification.outcome == .failed ? "verification_failed:\(outcome.verification.evidence.rawValue)" : "step_\(outcome.result.status.rawValue)"
@@ -867,16 +922,215 @@ extension TypedLoop {
         return .plan(route, feed)
     }
 
+    private func noMatch() -> End {
+        if RequestTimeline.current?.source == .handsFree { return because("picker_none", .cancelled) }
+        let sentence = "SpaceWalk didn’t find anything it can do for that."
+        notice("Failed: " + sentence)
+        return because("picker_none", .failed(sentence))
+    }
+
+    private func unsure(_ goal: String, _ result: PickerResult) -> End? {
+        guard hardPlanner != nil, result.routeHead == nil else { return nil }
+        let words = PickerPolicy.withoutFillers(goal)
+        let conditional = words.lowercased().hasPrefix("if ") && words.split(separator: " ").dropFirst().indices.contains {
+            SpokenCommand.request(in: words.split(separator: " ")[$0...].joined(separator: " ")) != nil
+        }
+        guard SpokenCommand.request(in: words) != nil || conditional else { return noMatch() }
+        return escalate("picker_unsure")
+    }
+
+    private func escalate(_ reason: String) -> End {
+        miss = .init(id: "plan", target: nil, result: reason)
+        return .unchanged
+    }
+
+    /// One deadline (start's timer), attempt count and replay guard across local and hosted work.
+    private func hard(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
+        let timeline = RequestTimeline.current
+        let store = timeline?.context ?? planner.context
+        var second = false
+        let cap = min(12, limits.steps)
+        func failure(_ reason: String, _ sentence: String) -> End {
+            timeline?.renote(why: reason)
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        }
+        stage(history.isEmpty ? "Thinking…" : "Trying a better plan")
+        timeline?.decided(tier: "hard")
+        timeline?.mark(.decisionEnd)
+        if miss?.result == "hard" || miss?.result == "picker_unsure" { miss = nil }
+        do {
+            guard RequestTimeline.current?.source != .early else { return .cancelled }
+            guard !protected else { throw HardFailure.privateScreen }
+            let provider = try await planner.provider()
+            while await isCurrent(mine, mark) {
+                guard history.count < cap || (history.count == cap && history.last?.result == "verified" && miss == nil) else { return .tooManySteps }
+                let before = history.count
+                do {
+                    guard let front = await planner.front(), ContextStore.withheld(front) == nil else { throw HardFailure.privateScreen }
+                    store.write(front: front)
+                    await perception.invalidate()
+                    let seen = await perception.observe(app: await app())
+                    guard !seen.localOnly, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
+                    store.write(tree: seen)
+                    let snapshot = store.snapshot()
+                    guard snapshot.tree?.snapshotId == seen.snapshotId, snapshot.front == front else { throw HardFailure.invalid }
+                    let context = try HardContext(goal: goal, history: history, failed: miss, snapshot: snapshot)
+                    let image = UserDefaults.standard.bool(forKey: HardModels.vision) && !seen.truncated && !seen.withheld.contains(where: \.secure)
+                        ? await planner.capture(front) : nil
+                    guard await planner.front() == front, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
+                    let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    if reply.done {
+                        guard history.last?.result == "verified", miss == nil else { throw HardFailure.invalid }
+                        return .done
+                    }
+                    guard history.count < cap else { return .tooManySteps }
+                    let steps = reply.actions.map { PlanStep(id: $0.action.rawValue, slots: ["value": $0.value]) }
+                    let stream = AsyncThrowingStream<PlanStep, Error> { c in steps.forEach { c.yield($0) }; c.finish() }
+                    var runner = StepRunner(maxSteps: cap - before, label: { $0.id.replacingOccurrences(of: "_", with: " ").capitalized })
+                    runner.failFast = true
+                    let checklist = checklist, tier = second ? "hard_2" : "hard"
+                    let end = await runner.run(stream, accept: { _ in true }, execute: { step, _, _ in
+                        await self.hardStep(step, goal, seen, front, planner, mine, dry, mark)
+                    }, replan: { _, _ in nil }, checklist: { list in checklist(list); store.write(plan: list) },
+                    timed: { step, attempt, result, ms in
+                        timeline?.planStep(id: step.id, tier: tier, attempt: attempt, result: result, ms: ms)
+                    })
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    switch end {
+                    case .done:
+                        if dry { return .shown(shown.map(\.words)) }
+                        miss = nil
+                    case .tooManySteps: return .tooManySteps
+                    case .stopped: return .cancelled
+                    case .failed(let why, let step):
+                        miss = .init(id: step?.id ?? "plan", target: step?.id == "click" ? step?.slots["value"] : nil, result: why)
+                        throw HardFailure.invalid
+                    }
+                } catch HardFailure.privateScreen { throw HardFailure.privateScreen }
+                catch HardFailure.missingKey { throw HardFailure.missingKey }
+                catch HardFailure.budget { throw HardFailure.budget }
+                catch {
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    if second { return failure("hard_failed", "SpaceWalk couldn’t finish that request.") }
+                    if history.count == before && miss == nil { miss = .init(id: "plan", target: nil, result: "invalid_reply") }
+                    second = true
+                    stage("Trying a better plan")
+                }
+            }
+            return .cancelled
+        } catch {
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            switch error {
+            case HardFailure.missingKey: return failure("hard_no_key", "Save an OpenAI or Gemini key in Settings for this request.")
+            case HardFailure.budget: return failure("hard_budget", "This request would exceed the daily limit.")
+            default: return failure("hard_private", "SpaceWalk can’t share this screen.")
+            }
+        }
+    }
+
+    private func hardStep(_ step: PlanStep, _ goal: String, _ original: Observation, _ front: LiveFront,
+                          _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> StepOutcome {
+        guard await isCurrent(mine, mark), let value = step.slots["value"] else { return .stop }
+        await perception.invalidate()
+        let seen = await perception.observe(app: await app())
+        guard !seen.localOnly, !seen.unavailable, await planner.front() == front, seen.app.isSame(as: original.app),
+              seen.pageHost == original.pageHost else { return .missed(why: "screen_changed") }
+        var span: Range<Int>?
+        let action: Action
+        var target: String?
+        switch step.id {
+        case "click":
+            guard let e = original.elements.first(where: { $0.id == value }), !e.secure,
+                  let now = seen.elements.first(where: { $0.id == value }), e == now else { return .missed(why: "target_changed") }
+            target = value
+            action = .clickElement(elementId: value)
+        case "type":
+            let words = Transcript.tokens(goal), text = Transcript.tokens(value)
+            guard !text.isEmpty, text.count <= words.count, !value.contains(where: \.isNewline),
+                  let i = (0...(words.count - text.count)).first(where: { words[$0...].starts(with: text) }),
+                  goal.contains(value), seen.focusedField != nil else { return .missed(why: "invalid_text") }
+            span = i..<(i + text.count)
+            action = .typeText(text: value)
+        case "key":
+            switch value.lowercased() {
+            case "enter", "return": action = .pressEnter
+            case "escape", "esc": action = .pressEscape
+            default: return .missed(why: "invalid_key")
+            }
+        case "open_app":
+            let matches = StepCandidates.namedApps(StepCandidates.tokens(value), in: Config.apps + apps)
+            guard let app = matches.first, matches.allSatisfy({ $0.bundleId == app.bundleId }),
+                  !ContextStore.blocked(app.bundleId) else { return .missed(why: "invalid_app") }
+            action = .openApp(bundleId: app.bundleId, name: app.name)
+        case "open_url":
+            guard let url = URL(string: value), url.scheme == "https", let host = url.host,
+                  url.user == nil, url.password == nil, url.port == nil,
+                  Spans.extract(from: goal).urls.contains(where: { Spans.toHttpURL($0.text) == value }) ||
+                  Config.sites.contains(where: { $0.home == value && StepCandidates.tokens(goal).contains($0.option) })
+            else { return .missed(why: "invalid_url") }
+            action = .openSite(url: value, label: host)
+        case "compose":
+            guard let plan = ComposeRequest.match(goal, hint: value), plan.id == value else { return .missed(why: "invalid_compose") }
+            action = .pim(.compose(plan))
+        default: return .missed(why: "invalid_step")
+        }
+        let candidate = Candidate(id: "hard", snapshotId: seen.snapshotId, action: action, targetElementId: target,
+                                  payload: span == nil ? nil : value, expectedPostcondition: "verified screen change")
+        if case .typeText = action, seen.focusedField?.secure != false { return .missed(why: "field_changed") }
+        guard !replays(candidate, on: seen) else { return .missed(why: "already_ran") }
+        if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .stop }
+        guard await isCurrent(mine, mark) else { return .stop }
+        let outcome = await run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false,
+                                     observation: seen, mark: mark, hard: true))
+        RequestTimeline.current?.stepRan()
+        guard await isCurrent(mine, mark) else { return .stop }
+        guard outcome.result.status == .acknowledged else { return .missed(why: "step_failed") }
+        if dry {
+            shown.append((action, candidate.plainWords))
+            return .verified(app: nil, host: nil)
+        }
+        if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
+        if outcome.verification.outcome == .unknown {
+            _ = await settle(from: nil, mine)
+            await perception.invalidate()
+            let after = await perception.observe(app: await app())
+            guard await isCurrent(mine, mark), !after.unavailable, !after.localOnly, !seen.sameScreen(as: after) else {
+                return .missed(why: "unchanged")
+            }
+            history[history.count - 1] = .init(id: action.kind, target: target, result: "verified")
+        }
+        return .verified(app: seen.app, host: seen.pageHost)
+    }
+
+    private func replays(_ candidate: Candidate, on seen: Observation) -> Bool {
+        if case .pressEscape = candidate.action { return false }
+        return dispatched.contains(Self.replayKey(candidate, on: seen))
+            || (dispatched.contains("irreversible") && Self.irreversible(candidate, on: seen))
+    }
+
+    private static func replayKey(_ c: Candidate, on seen: Observation) -> String {
+        if case .typeText(let text, _) = c.action { return "type|" + text }
+        return key(c, on: seen) ?? c.action.kind
+    }
+
+    private static func irreversible(_ c: Candidate, on seen: Observation) -> Bool {
+        switch c.action {
+        case .pressEnter: return true
+        case .pim(.compose(let request)): return request.send
+        case .clickElement(let id):
+            guard let text = seen.element(id: id)?.text, !text.isEmpty else { return true }
+            return !StepRunner.repeatable(text.lowercased()) || Config.isDenied(text: text)
+        default: return !StepRunner.repeatable(c.action.kind)
+        }
+    }
+
     /// The trained picker on the whole request, before the rules. Nil: today's path decides, as it does without the model.
-    private func pickFirst(_ goal: String, _ picker: any CommandPicker, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
+    private func pickFirst(_ goal: String, _ picker: any CommandPicker, _ result: PickerResult, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
         let timeline = RequestTimeline.current
         // The decision starts here: the timeline samples how fresh the live context is.
         timeline?.mark(.decisionStart)
-        let result: PickerResult
-        do { result = try picker.pick(PickerPolicy.withoutFillers(goal)) } catch {
-            log?.log("picker", ["error": .string("model_failed")])
-            return nil
-        }
         timeline?.model("picker", ms: result.ms)
         let resolver = SlotResolver(apps: apps)
         let said = PickerPolicy.withoutFillers(goal)
@@ -892,16 +1146,15 @@ extension TypedLoop {
             note(decision)
             timeline?.mark(.decisionEnd)
             timeline?.decided(tier: "picker")
-            let sentence = "SpaceWalk didn’t find anything it can do for that."
-            notice("Failed: " + sentence)
-            return because("picker_none", .failed(sentence))
+            return noMatch()
         case .multi(let ids):
             note(decision)
-            guard let localPlanner else { return nil }
-            return await planPicked(goal, ids: ids, planner: localPlanner, mine, dry, mark)
+            guard let localPlanner else { return hardPlanner == nil ? nil : escalate("planner_missing") }
+            if let end = await planPicked(goal, ids: ids, planner: localPlanner, mine, dry, mark) { return end }
+            return hardPlanner == nil ? nil : escalate("plan_empty")
         case .unsure(let why) where !why.hasPrefix("slot:"):
             note(decision)
-            return nil
+            return unsure(goal, result)
         default: break
         }
         // One workflow: look once, so the step is one this screen can run.
@@ -915,7 +1168,7 @@ extension TypedLoop {
             let route = router.route(goal, screen: ScreenContext(seen), apps: apps)
             decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, route: route, text: said)
         }
-        guard case .workflow(let step) = decision else { note(decision); return nil }
+        guard case .workflow(let step) = decision else { note(decision); return unsure(goal, result) }
         timeline?.mark(.decisionEnd)
         if WritingCatalog.targets[step.id] != nil, let request = ComposeRequest.match(goal, hint: step.id) {
             note(decision)
@@ -1012,7 +1265,8 @@ extension TypedLoop {
     private func runPlan(_ goal: String, route: Route, feed: PlanFeed, _ mine: Int, _ dry: Bool, _ mark: Int, already: Int) async -> End {
         planStepEnd = nil
         let timeline = RequestTimeline.current
-        let runner = StepRunner(maxSteps: max(1, min(12, limits.steps) - already), label: { Self.planLabel($0) })
+        var runner = StepRunner(maxSteps: max(1, min(12, limits.steps) - already), label: { Self.planLabel($0) })
+        runner.failFast = hardPlanner != nil
         let checklist = checklist, store = timeline?.context
         let end = await runner.run(feed: feed,
             execute: { step, refs, attempt in await self.runPlanStep(goal, step, refs, attempt, mine, dry, mark) },
@@ -1028,6 +1282,10 @@ extension TypedLoop {
         case .tooManySteps: return because("step_limit:\(min(12, limits.steps))", .tooManySteps)
         case .failed(let why, let step):
             guard await isCurrent(mine, mark) else { return .cancelled }
+            if hardPlanner != nil {
+                if miss == nil { miss = .init(id: step?.id ?? "plan", target: nil, result: why) }
+                return .unchanged
+            }
             timeline?.renote(why: "plan:" + why)
             let sentence = step.map { "SpaceWalk couldn’t \(Self.planLabel($0).lowercased()), so it stopped." } ?? "SpaceWalk couldn’t plan the rest of that, so it stopped."
             notice("Failed: " + sentence)

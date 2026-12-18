@@ -24,6 +24,7 @@ public enum AXWalker {
         public var shields: [Frame] = []
         /// The walk ran out of nodes or time, so there may be fields it never saw.
         public var cutShort = false
+        public var hasSecureField = false
         /// Controls without a name that `elements` left out as lookalikes. Only text read from the screen can tell
         /// them apart. Their references are in `refs`.
         public var unnamed: [Element] = []
@@ -90,6 +91,7 @@ public enum AXWalker {
             if parentRole == kAXTabGroupRole, node.role == kAXRadioButtonRole { continue }
             let onScreen = node.frame.map(isRowVisible) ?? true
             let tooSmall = node.frame.map { $0.width < 4 || $0.height < 4 } ?? false
+            if node.subrole == "AXSecureTextField" { result.hasSecureField = true }
             let editable = textRoles.contains(node.role) || node.subrole == "AXSearchField" || node.subrole == "AXSecureTextField"
             // Suppress recognised text and nested labels that would recreate disabled targets.
             if editable || !node.enabled, onScreen, let frame = node.frame { result.shields.append(frame) }
