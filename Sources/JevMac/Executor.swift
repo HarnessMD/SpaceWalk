@@ -72,6 +72,16 @@ public actor MacExecutor: Executing {
         default: break
         }
         switch candidate.action {
+        case .workflow(let flow):
+            do {
+                let task = try BrowserEditTask(flow, on: observation, enabled: { self.mode == .live })
+                let evidence = try await task.perform(flow)
+                return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch {
+                let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
+                RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
+                return outcome(candidate, t0, .failed, reason.detail, .failed, .none, "", "")
+            }
         case .spotifySearch(let query):
             if let control = candidate.spotifyControl {
                 if control == .nowPlayingPlay || control == .nowPlayingPause {

@@ -173,7 +173,12 @@ public actor TypedLoop {
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
         let clauses = Questions.goalClauses(goal)
         let multiple = clauses.count > 1
+        // A later hosted clause must never receive an earlier literal through wholeGoal.
         var progress = Progress(goal: multiple ? goal : nil)
+        if multiple, decider is EverydayDecider {
+            let redacted = clauses.map { BrowserEditWorkflow.match($0) == nil ? $0 : "[local action]" }
+            if redacted != clauses { progress.goal = redacted.joined(separator: " then ") }
+        }
         var end = End.stuck
         for clause in multiple ? clauses : [goal] {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
@@ -196,6 +201,7 @@ public actor TypedLoop {
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
+        let workflow = decider is EverydayDecider ? BrowserEditWorkflow.match(raw) : nil
         var opening: Action?
         if decider is EverydayDecider {
             opening = StepCandidates.openRequest(raw, apps: apps)
@@ -215,7 +221,11 @@ public actor TypedLoop {
             stage(last == nil ? "Looking…" : "Checking…")
             let seen: Observation
             var appOnly: Observation?
-            if last == nil, opening != nil || closing {
+            if let workflow, last == nil {
+                let identity = await perception.observeApp(front)
+                if workflow.supports(identity.app) { appOnly = identity }
+            }
+            if appOnly == nil, last == nil, opening != nil || closing {
                 let identity = await perception.observeApp(front)
                 if opening != nil || StepCandidates.closeTarget(raw, apps: apps, screen: identity) != nil {
                     appOnly = identity
@@ -233,6 +243,27 @@ public actor TypedLoop {
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? because("app_unavailable", .unreadable(app: seen.app.name)) : .cancelled }
             guard seen.app.bundleId != Config.lockScreenBundleId else { return because("protected:lock_screen", .unreadable(app: seen.app.name)) }
+            if let workflow, last == nil, workflow.supports(seen.app) {
+                let candidate = workflow.candidate(on: seen)
+                if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                guard progress.count < min(12, limits.steps) else { return because("step_limit", .tooManySteps) }
+                timeline?.mark(.decisionStart); timeline?.mark(.decisionEnd)
+                timeline?.decided(tier: "local_shortcut")
+                let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
+                                             observation: seen, mark: mark, trigger: trigger))
+                timeline?.stepRan()
+                guard mine == epoch, !Task.isCancelled else { return .cancelled }
+                guard outcome.result.status == .acknowledged else {
+                    return because("workflow_failed:" + workflow.id, .failed(outcome.result.detail))
+                }
+                if dryRun { return .shown([candidate.plainWords]) }
+                guard outcome.verification.outcome == .verified else { return because("workflow_unverified:" + workflow.id, .unchanged) }
+                timeline?.changed(by: "verify", at: Mono.now())
+                progress.count += 1
+                progress.results.append(workflow.id + " verified")
+                return .done
+            }
             if seen.localOnly {
                 localOnly = true
                 progress.goal = progress.goal?.replacingOccurrences(of: raw, with: "[local action]")
