@@ -179,6 +179,7 @@ public actor TypedLoop {
         // Repeated snapshots within this clause cannot replay an action or overlapping text.
         var acted: Set<String> = []
         var typed: [Range<Int>] = []
+        var localOnly = false, directInput = false
         let shownStart = shown.count
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
@@ -208,14 +209,18 @@ public actor TypedLoop {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             // An empty look is never put to the decider.
             if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
+            guard seen.app.bundleId != Config.lockScreenBundleId else { return .unreadable(app: seen.app.name) }
+            if seen.localOnly {
+                localOnly = true
+                progress.goal = progress.goal?.replacingOccurrences(of: raw, with: "[local action]")
+            }
             if let noticed { trigger = Trigger(kind: .screen, at: noticed) }
             else if let previous { trigger = Trigger(kind: previous.sameScreen(as: seen) ? .look : .screen, at: seen.takenAt) }
             previous = seen; noticed = nil
             if let last {
                 changed = last.outcome.result.status == .acknowledged && last.outcome.verification.outcome != .failed &&
                     (!last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified)
-                // Never send a local-only clause to the model after it changes focus.
-                if last.before.localOnly { return changed ? .done : .unchanged }
+                if directInput { return changed ? .done : .unchanged }
                 if shortcut != nil {
                     if !changed {
                         guard waits < limits.waits else { return .unchanged }
@@ -268,9 +273,8 @@ public actor TypedLoop {
                                       lastResult: last?.outcome.result, lastStep: last?.words, lastVerification: last?.outcome.verification)
             batch.wholeGoal = progress.goal
             if progress.goal != nil { batch.recentResults = Array(progress.results.suffix(3)) }
-            if seen.localOnly {
-                guard last == nil else { return changed ? .done : .unchanged }
-                guard let pick = StepCandidates.localInput(raw, on: seen, spans: spans, candidates: batch.candidates) else { return .stuck }
+            if localOnly, last == nil, opening == nil, shortcut == nil,
+               let pick = StepCandidates.localInput(raw, on: seen, spans: spans, candidates: batch.candidates) {
                 let span = pick.payload.flatMap { spans.payload(text: $0)?.range }
                 if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: pick)) { return .cancelled }
                 guard await isCurrent(mine, mark) else { return .cancelled }
@@ -282,9 +286,8 @@ public actor TypedLoop {
                 progress.count += 1
                 if dryRun { return .shown([pick.plainWords]) }
                 guard progress.goal != nil else { return .done }
-                // Later clauses can leave the protected app. Keep this payload local.
-                progress.goal = progress.goal?.replacingOccurrences(of: raw, with: "[local action]")
                 progress.results.append("\(pick.action.kind): \(outcome.result.status.rawValue)")
+                directInput = true
                 last = (pick.action, outcome, seen, pick.action.kind)
                 noticed = await settle(from: nil, mine)
                 continue
@@ -298,7 +301,7 @@ public actor TypedLoop {
                     let candidate = StepCandidates.quitCandidate(app, on: seen)
                     let request = GateRequest(action: .delegate(candidate), app: seen.app)
                     if case .deny(let reason) = LockedListGate.judge(request) { return .closeUnavailable(reason) }
-                    return .stuck
+                    return .closeUnavailable("SpaceWalk can’t close that app.")
                 }
             }
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
@@ -312,6 +315,13 @@ public actor TypedLoop {
             if opening != nil || shortcut != nil {
                 answer = EverydayDecider.local(candidates.first.map { .candidate(id: $0.id) } ?? .wait, batch)
             } else if let local = StepCandidates.localClose(batch) {
+                answer = local
+            } else if localOnly {
+                // A local shortcut may change focus. Keep the entire clause off the hosted path.
+                guard decider is EverydayDecider, let local = EverydayDecider.localDecision(batch) else {
+                    log?.log("local_no_match", ["blackout": .bool(seen.blackedOut), "restricted_app": .bool(seen.unreadable)])
+                    return .unreadable(app: seen.app.name)
+                }
                 answer = local
             } else {
                 if trigger.kind == .request {
@@ -396,7 +406,7 @@ public actor TypedLoop {
                 guard mine == epoch else { return .cancelled }
                 // A No from the user, a refusal and a failure all end the request: none is retried.
                 if outcome.result.status == .failed { return .failed(outcome.result.detail) }
-                let description = DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen))
+                let description = localOnly ? pick.action.kind : DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen))
                 progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
                 if !dryRun, progress.goal != nil,
                    outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return .unchanged }
