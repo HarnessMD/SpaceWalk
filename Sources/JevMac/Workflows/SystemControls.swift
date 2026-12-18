@@ -1,0 +1,141 @@
+import AppKit
+import IOKit.ps
+import JevCore
+
+extension SystemTask {
+    func system(_ flow: SystemWorkflow) async throws -> String {
+        let failure = SystemFailure("readback", "The system setting couldn’t be verified.")
+        switch flow {
+        case .volume, .adjust, .mute, .dark:
+            let script: String
+            switch flow {
+            case .mute(let state):
+                script = """
+                set volume \(state == .off ? "with" : "without") output muted
+                return (output muted of (get volume settings)) is \(state == .off)
+                """
+            case .dark(let state):
+                let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
+                guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
+                    throw SystemFailure("automation", "System Events automation is unavailable.")
+                }
+                script = """
+                tell application "System Events" to tell appearance preferences
+                    set dark mode to \(state == .on)
+                    return (dark mode) is \(state == .on)
+                end tell
+                """
+            default:
+                let level: String
+                if case .volume(let percent) = flow { level = String(percent) }
+                else { level = "(output volume of (get volume settings)) " + (flow == .adjust(.up) ? "+ 6" : "- 6") }
+                script = """
+                set levelWanted to \(level)
+                if levelWanted > 100 then set levelWanted to 100
+                if levelWanted < 0 then set levelWanted to 0
+                set volume output volume levelWanted
+                return (output volume of (get volume settings)) is levelWanted
+                """
+            }
+            // Only validated numbers and boolean literals enter Standard Additions.
+            guard try await run("/usr/bin/osascript", ["-e", "with timeout of 2 seconds\n\(script)\nend timeout"]) == "true" else { throw failure }
+        case .battery:
+            guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+                  let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { throw failure }
+            for item in list {
+                guard let d = IOPSGetPowerSourceDescription(info, item)?.takeUnretainedValue() as? [String: Any],
+                      d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                      let capacity = d[kIOPSCurrentCapacityKey] as? Int, let max = d[kIOPSMaxCapacityKey] as? Int,
+                      max > 0, (0...max).contains(capacity) else { continue }
+                return "Battery at \(100 * capacity / max)%."
+            }
+            throw SystemFailure("battery", "No internal battery was available.")
+        case .lock:
+            func locked() -> Bool {
+                (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+            }
+            if !locked() { try key(.character("q"), [.control, .command]) }
+            try await wait("lock", "I couldn’t verify screen lock.", until: locked)
+        case .sleep:
+            // No further input after the power manager accepts the sleep request.
+            _ = try await run("/usr/bin/pmset", ["sleepnow"])
+        case .timed(let name, let seconds):
+            // An installed, noninteractive Shortcuts action must return the active name and actual expiry.
+            let expiry = Int(Date().timeIntervalSince1970) + seconds
+            let input = try JSONEncoder().encode(["focus": name, "until": String(expiry)])
+            let output = try await run("/usr/bin/shortcuts", ["run", "SpaceWalk Set Timed Focus", "--input-path", "-", "--output-path", "-", "--output-type", "public.plain-text"],
+                                       input: String(decoding: input, as: UTF8.self))
+            guard let result = try? JSONDecoder().decode([String: String].self, from: Data(output.utf8)),
+                  result["focus"]?.caseInsensitiveCompare(name) == .orderedSame, result["until"] == String(expiry) else { throw failure }
+        case .wifi, .bluetooth, .brightness, .focus, .audio:
+            try await controlCenter(flow)
+        default: throw failure
+        }
+        return "Done."
+    }
+
+    private func controlCenter(_ flow: SystemWorkflow) async throws {
+        let failure = SystemFailure("control_center", "I couldn’t verify that control in Control Center.")
+        guard let running = Apps.running(bundleId: "com.apple.controlcenter") else { throw failure }
+        let pid = running.processIdentifier
+        guard let bar = AX.element(AX.app(pid), "AXExtrasMenuBar"),
+              let toggle = AX.children(bar).first(where: { label($0).hasPrefix("Control Center") }) else { throw failure }
+        func find(_ match: (AXUIElement, String) -> Bool) -> AXUIElement? {
+            for window in windows(pid) {
+                if let element = AX.find(in: window, where: match) { return element }
+            }
+            return nil
+        }
+        func norm(_ value: String) -> String {
+            value.lowercased().replacingOccurrences(of: "‑", with: "-").replacingOccurrences(of: " focus", with: "")
+        }
+        func control(_ name: String) -> AXUIElement? {
+            find { element, role in
+                guard [kAXCheckBoxRole, kAXButtonRole, kAXRadioButtonRole, "AXSwitch", kAXSliderRole].contains(role) else { return false }
+                let text = norm(label(element))
+                return text == norm(name) || text.hasPrefix(norm(name) + ",")
+            }
+        }
+        try press(toggle, pid: app.pid)
+        defer { if enabled(), !Task.isCancelled, !windows(pid).isEmpty { AX.press(toggle) } }
+        try await wait("panel", failure.detail) { !windows(pid).isEmpty }
+        if case .brightness(let percent) = flow {
+            guard let slider = find({ el, role in
+                role == kAXSliderRole && ["display", "brightness"].contains(where: { norm(label(el)).contains($0) })
+            }),
+                  let minimum = AX.attr(slider, kAXMinValueAttribute) as? Double,
+                  let maximum = AX.attr(slider, kAXMaxValueAttribute) as? Double, maximum > minimum else { throw failure }
+            let target = minimum + (maximum - minimum) * Double(percent) / 100
+            try check()
+            guard AXUIElementSetAttributeValue(slider, kAXValueAttribute as CFString, NSNumber(value: target)) == .success else { throw failure }
+            try await wait("brightness", failure.detail) {
+                guard let value = AX.attr(slider, kAXValueAttribute) as? Double else { return false }
+                return abs(value - target) <= (maximum - minimum) * 0.01
+            }
+            return
+        }
+        let name: String, desired: Bool
+        switch flow {
+        case .wifi(let state): name = "Wi-Fi"; desired = state == .on
+        case .bluetooth(let state): name = "Bluetooth"; desired = state == .on
+        case .focus(let focus, let state): name = focus; desired = state == .on
+        case .audio(let device): name = device; desired = true
+        default: throw failure
+        }
+        if control(name) == nil || flow.id == "sys.audio" {
+            let module = flow.id == "sys.audio" ? "Sound" : flow.id == "sys.focus" ? "Focus" : name
+            guard let button = control(module) else { throw failure }
+            try check()
+            if let action = AX.actions(button).first(where: { $0.contains("ShowDetail") || $0 == kAXShowMenuAction }) {
+                guard AXUIElementPerformAction(button, action as CFString) == .success else { throw failure }
+            } else if AX.string(button, kAXRoleAttribute) == kAXButtonRole { try press(button) }
+            else { throw failure }
+            try await wait("module", failure.detail) { control(name) != nil }
+        }
+        guard let item = control(name) else { throw failure }
+        func state() -> Bool? { AX.bool(item, kAXValueAttribute) ?? AX.bool(item, kAXSelectedAttribute) }
+        guard let before = state() else { throw failure }
+        if before != desired { try press(item) }
+        try await wait("switch", failure.detail) { state() == desired }
+    }
+}

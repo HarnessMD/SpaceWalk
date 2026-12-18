@@ -252,7 +252,9 @@ public enum LockedListGate {
                 return .deny("Another shortcut is still active.")
             case .workflow where !r.heldModifiers.isEmpty:
                 return .deny("Another shortcut is still active.")
-            case .workflow(.type), .workflow(.dictate), .workflow(.paste), .workflow(.undo), .workflow(.selectAll), .typeText:
+            case .systemWorkflow where !r.heldModifiers.isEmpty:
+                return .deny("Another shortcut is still active.")
+            case .systemWorkflow(.cut), .systemWorkflow(.plain), .workflow(.type), .workflow(.dictate), .workflow(.paste), .workflow(.undo), .workflow(.selectAll), .typeText:
                 if let reason = typingDenial(r) { return .deny(reason) }
             case .closeApp(let id, let name):
                 guard StepCandidates.mayClose(id) else { return .deny("SpaceWalk can't close \(name).") }

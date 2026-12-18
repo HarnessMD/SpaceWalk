@@ -63,7 +63,7 @@ public enum ConfirmationActionKind: String, Sendable, Equatable, CaseIterable {
         case .menuItem: self = .chooseMenuItem
         case .closeApp: self = .other
         case .openApp: self = .openApp
-        case .workflow, .pim, .openFolder, .openFile, .spotifySearch, .newNote, .takePhoto, .pressEscape, .scroll, .goBack: self = .other
+        case .workflow, .pim, .systemWorkflow, .openFolder, .openFile, .spotifySearch, .newNote, .takePhoto, .pressEscape, .scroll, .goBack: self = .other
         }
     }
 }
