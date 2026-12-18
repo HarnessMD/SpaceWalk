@@ -172,7 +172,7 @@ public actor HardPlanner {
         return try Self.decode(json, google: google, image: picture, elements: request.untrustedScreen.elements)
     }
 
-    // A constrained computer-use function works with or without pixels. Never execute native coordinate clicks.
+    // Text mode exposes one ID-based function. Native Vision clicks must resolve to that same set of IDs.
     private static func request(_ context: HardContext, _ image: HardPicture?, _ model: String, _ google: Bool, _ key: String) throws -> URLRequest {
         let text = String(decoding: try JSONEncoder().encode(context), as: UTF8.self)
         let instruction = """
@@ -213,7 +213,7 @@ public actor HardPlanner {
         }
         if image != nil {
             // The native tools need a screenshot. Text-only requests always use the ID-based function above.
-            let prompt = instruction + """
+            let prompt = instruction.replacingOccurrences(of: "Use computer_use for", with: "Choose") + """
 
             A window screenshot is attached. Use the native computer tool for a single visible click or keystroke.
             For other operations or completion, return a JSON object {"done":boolean,"actions":[{"action":string,"value":string}]}.

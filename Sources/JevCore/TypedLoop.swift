@@ -932,8 +932,9 @@ extension TypedLoop {
     private func unsure(_ goal: String, _ result: PickerResult) -> End? {
         guard hardPlanner != nil, result.routeHead == nil else { return nil }
         let words = PickerPolicy.withoutFillers(goal)
-        let conditional = words.lowercased().hasPrefix("if ") && words.split(separator: " ").dropFirst().indices.contains {
-            SpokenCommand.request(in: words.split(separator: " ")[$0...].joined(separator: " ")) != nil
+        let tokens = words.split(separator: " ")
+        let conditional = words.lowercased().hasPrefix("if ") && tokens.dropFirst().indices.contains {
+            SpokenCommand.request(in: tokens[$0...].joined(separator: " ")) != nil
         }
         guard SpokenCommand.request(in: words) != nil || conditional else { return noMatch() }
         return escalate("picker_unsure")
@@ -955,7 +956,8 @@ extension TypedLoop {
             notice("Failed: " + sentence)
             return .failed(sentence)
         }
-        stage(history.isEmpty ? "Thinking…" : "Trying a better plan")
+        if !history.isEmpty { stage("Trying a better plan") }
+        else if timeline?.source == .handsFree { stage("Thinking…") }
         timeline?.decided(tier: "hard")
         timeline?.mark(.decisionEnd)
         if miss?.result == "hard" || miss?.result == "picker_unsure" { miss = nil }
@@ -991,8 +993,8 @@ extension TypedLoop {
                     var runner = StepRunner(maxSteps: cap - before, label: { $0.id.replacingOccurrences(of: "_", with: " ").capitalized })
                     runner.failFast = true
                     let checklist = checklist, tier = second ? "hard_2" : "hard"
-                    let end = await runner.run(stream, accept: { _ in true }, execute: { step, _, _ in
-                        await self.hardStep(step, goal, seen, front, planner, mine, dry, mark)
+                    let end = await runner.run(stream, accept: { _ in true }, execute: { step, refs, _ in
+                        await self.hardStep(step, goal, seen, front, planner, mine, dry, mark, first: refs.verified.isEmpty)
                     }, replan: { _, _ in nil }, checklist: { list in checklist(list); store.write(plan: list) },
                     timed: { step, attempt, result, ms in
                         timeline?.planStep(id: step.id, tier: tier, attempt: attempt, result: result, ms: ms)
@@ -1031,12 +1033,14 @@ extension TypedLoop {
     }
 
     private func hardStep(_ step: PlanStep, _ goal: String, _ original: Observation, _ front: LiveFront,
-                          _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> StepOutcome {
+                          _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int, first: Bool) async -> StepOutcome {
         guard await isCurrent(mine, mark), let value = step.slots["value"] else { return .stop }
         await perception.invalidate()
         let seen = await perception.observe(app: await app())
-        guard !seen.localOnly, !seen.unavailable, await planner.front() == front, seen.app.isSame(as: original.app),
-              seen.pageHost == original.pageHost else { return .missed(why: "screen_changed") }
+        guard !seen.localOnly, !seen.unavailable, let current = await planner.front(),
+              current.app.isSame(as: front.app), current.windowTitle == front.windowTitle,
+              ContextStore.withheld(current) == nil, seen.app.isSame(as: original.app), seen.pageHost == original.pageHost,
+              !first || seen.focusedField == original.focusedField else { return .missed(why: "screen_changed") }
         var span: Range<Int>?
         let action: Action
         var target: String?
@@ -1077,8 +1081,8 @@ extension TypedLoop {
         default: return .missed(why: "invalid_step")
         }
         let candidate = Candidate(id: "hard", snapshotId: seen.snapshotId, action: action, targetElementId: target,
-                                  payload: span == nil ? nil : value, expectedPostcondition: "verified screen change")
-        if case .typeText = action, seen.focusedField?.secure != false { return .missed(why: "field_changed") }
+                                  payload: span == nil ? nil : value, expectedPostcondition: "verified screen change",
+                                  label: target.flatMap { seen.element(id: $0)?.text })
         guard !replays(candidate, on: seen) else { return .missed(why: "already_ran") }
         if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .stop }
         guard await isCurrent(mine, mark) else { return .stop }
@@ -1099,6 +1103,8 @@ extension TypedLoop {
             guard await isCurrent(mine, mark), !after.unavailable, !after.localOnly, !seen.sameScreen(as: after) else {
                 return .missed(why: "unchanged")
             }
+            if case .typeText(let text, _) = action, let preview = after.focusedField?.valuePreview,
+               !preview.contains(text) { return .missed(why: "text_not_found") }
             history[history.count - 1] = .init(id: action.kind, target: target, result: "verified")
         }
         return .verified(app: seen.app, host: seen.pageHost)
@@ -1184,7 +1190,10 @@ extension TypedLoop {
             RequestTimeline.current?.decided(tier: "picker")
             return await go(words, mine, dry, input, mark, &progress, mode: .words(tier: "picker"))
         }
-        guard workflows.candidate(id: step.id, slots: step.slots, on: seen) != nil else { note(.unsure("workflow_unavailable")); return nil }
+        guard workflows.candidate(id: step.id, slots: step.slots, on: seen) != nil else {
+            note(.unsure("workflow_unavailable"))
+            return unsure(goal, result)
+        }
         note(decision)
         lastSeen = seen
         RequestTimeline.current?.decided(tier: "picker")
@@ -1236,7 +1245,16 @@ extension TypedLoop {
             await early?.1.finish(invalid: false)
             (route, feed) = plan(ScreenContext(seen))
         }
-        let first: PlanStep? = if case .step(let step) = await feed.next(0) { step } else { nil }
+        // Do not leave a stalled local planner holding the request until the overall deadline.
+        let timeout = hardPlanner == nil ? nil : Task {
+            try await Task.sleep(for: .seconds(max(0, 1 - (Mono.now() - start))))
+            await feed.finish(invalid: true)
+        }
+        let next = await withTaskCancellationHandler { await feed.next(0) } onCancel: {
+            Task { await feed.finish(invalid: true) }
+        }
+        timeout?.cancel()
+        let first: PlanStep? = if case .step(let step) = next { step } else { nil }
         RequestTimeline.current?.mark(.decisionEnd)
         let ms = (Mono.now() - start) * 1000
         RequestTimeline.current?.model("local_planner", ms: ms)
@@ -1260,8 +1278,7 @@ extension TypedLoop {
         return await runPlan(goal, route: route, feed: feed, mine, dry, mark, already: 0)
     }
 
-    /// Runs a plan to its end with no questions, through `StepRunner`: one more try on a miss, one new plan from a fresh
-    /// look, then one "Failed" line with the guard's token.
+    /// Hosted recovery takes the first missed check. Without it, StepRunner retains its local retry and replan.
     private func runPlan(_ goal: String, route: Route, feed: PlanFeed, _ mine: Int, _ dry: Bool, _ mark: Int, already: Int) async -> End {
         planStepEnd = nil
         let timeline = RequestTimeline.current
