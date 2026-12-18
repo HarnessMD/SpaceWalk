@@ -69,7 +69,12 @@ enum SiteShortcuts {
         if ["first", "1st", "top", "first youtube", "first search", "very first"].contains(title) {
             return .video(sorted: false)
         }
-        guard words.contains(" video"), !["next", "last", "previous", "second", "third", "most popular"].contains(title) else { return nil }
+        // "play the video", "play this video" and "play the fourth video" name no title. Never match those words against links.
+        let untitled: Set<String> = ["the", "this", "that", "a", "an", "my", "it", "same", "current", "other", "another", "next", "last",
+                                     "previous", "latest", "newest", "new", "popular", "most", "full", "whole", "random", "any", "some",
+                                     "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+                                     "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th", "youtube", "search", "one", "two", "three"]
+        guard words.contains(" video"), !title.split(separator: " ").allSatisfy({ untitled.contains(String($0)) }) else { return nil }
         return .titledVideo(title)
     }
 
