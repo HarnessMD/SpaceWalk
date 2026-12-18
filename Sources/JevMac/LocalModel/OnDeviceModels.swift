@@ -5,7 +5,7 @@ import Synchronization
 /// The trained on-device models the panel uses, found and warmed at launch.
 ///
 /// Without the picker's files nothing here exists and the app behaves as it did before. With them, the picker loads
-/// in the background; until it is ready, requests take today's path.
+/// in the background; requests can wait briefly without blocking launch.
 public enum OnDeviceModels {
     /// The picker and, when its runtime is installed too, the planner. Nil picker: no model on this Mac.
     public static func installed(apps: [Config.AppEntry] = [], log: RunLog? = nil) -> (picker: (any CommandPicker)?, planner: (any Planner)?) {
@@ -26,17 +26,22 @@ public final class WarmingPicker: CommandPicker, Sendable {
     private let loaded = Mutex<Result<CoreMLCommandPicker, Error>?>(nil)
 
     public struct NotReady: Error {}
+    public var isLoading: Bool { loaded.withLock { $0 == nil } }
 
     public init(config: PickerConfig, log: RunLog? = nil) {
         Task.detached(priority: .userInitiated) { [self] in
             let start = Mono.now()
-            let result = Result { try CoreMLCommandPicker(config: config) }
+            // CPU avoids Neural Engine preparation on launch. Screen encoders are optional.
+            let result: Result<CoreMLCommandPicker, Error>
+            do { result = .success(try await CoreMLCommandPicker.forLaunch(config)) }
+            catch { result = .failure(error) }
             if case .success(let picker) = result { picker.prewarm() }
             self.loaded.withLock { $0 = result }
             switch result {
             case .success(let picker):
                 log?.log("picker_load", ["ms": .number(((Mono.now() - start) * 1000).rounded()), "model_ms": .number(picker.loadMs.rounded()),
                                          "ids": .number(Double(picker.schema.ids.count))])
+                Task.detached(priority: .utility) { picker.loadClicks(config) }
             case .failure(let error):
                 log?.log("picker_load", ["error": .string(String(describing: error).prefix(200).description)])
             }

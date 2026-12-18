@@ -291,7 +291,23 @@ public actor TypedLoop {
         // A route head decides on the entire transcript, before local composition or clause splitting.
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
         if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
-        let first = decider is EverydayDecider ? try? picker?.pick(PickerPolicy.withoutFillers(goal)) : nil
+        let first: PickerResult?
+        if decider is EverydayDecider, let picker {
+            // Never turn a cold start into permission to hand a request to the hosted planner.
+            let deadline = Mono.now() + 1.5
+            while picker.isLoading && Mono.now() < deadline {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return .cancelled }
+                guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            }
+            let loading = picker.isLoading
+            first = loading ? nil : try? picker.pick(PickerPolicy.withoutFillers(goal))
+            if first == nil {
+                if RequestTimeline.current?.source == .handsFree { return .cancelled }
+                let reason = loading ? "SpaceWalk is still starting. Try again in a moment." : "The local command model is unavailable."
+                notice("Failed: " + reason)
+                return .failed(reason)
+            }
+        } else { first = nil }
         // An exact local rule that takes the whole request goes before it: "lock my screen" never reaches a hosted model.
         let whole = first?.routeHead != nil && wholeLocal(goal)
         if !whole, let first, let head = first.routeHead {

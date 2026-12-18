@@ -66,7 +66,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
     public let name = "picker"
     public let schema: PickerSchema
     private let model: MLModel
-    private let clicks: ClickPicker?
+    private let clicks = Mutex<ClickPicker?>(nil)
     public let tokenizer: PickerTokenizer
     private let lock = NSLock()
     /// The milliseconds of loading, for the log.
@@ -78,8 +78,28 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         return try CoreMLCommandPicker(config: config)
     }
 
-    public init(config: PickerConfig, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) throws {
+    public convenience init(config: PickerConfig, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) throws {
         let start = Mono.now()
+        let options = MLModelConfiguration()
+        options.computeUnits = computeUnits
+        let model = try MLModel(contentsOf: Self.compiledModel(config), configuration: options)
+        try self.init(config: config, model: model, tokenizer: PickerTokenizer(contentsOf: config.tokenizer),
+                      start: start, clickOptions: options)
+    }
+
+    /// Load the vocabulary alongside Core ML preparation. Only the CLI waits for click encoders.
+    static func forLaunch(_ config: PickerConfig) async throws -> CoreMLCommandPicker {
+        let start = Mono.now()
+        async let tokenizer = PickerTokenizer(contentsOf: config.tokenizer)
+        let options = MLModelConfiguration()
+        options.computeUnits = .cpuOnly
+        let model = try MLModel(contentsOf: compiledModel(config), configuration: options)
+        return try await CoreMLCommandPicker(config: config, model: model, tokenizer: tokenizer,
+                                             start: start, clickOptions: nil)
+    }
+
+    private init(config: PickerConfig, model: MLModel, tokenizer: PickerTokenizer, start: Double,
+                 clickOptions: MLModelConfiguration?) throws {
         let schemaData = FileManager.default.fileExists(atPath: config.schema.path) ? try Data(contentsOf: config.schema) : nil
         var schema = try PickerSchema(labels: try Data(contentsOf: config.labels), schema: schemaData)
         schema.shortlistSize = config.contractValues.shortlist
@@ -94,12 +114,22 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
             }
         }
         self.schema = schema
-        tokenizer = try PickerTokenizer(contentsOf: config.tokenizer)
-        let options = MLModelConfiguration()
-        options.computeUnits = computeUnits
-        model = try MLModel(contentsOf: try Self.compiledModel(config), configuration: options)
-        clicks = schema.takesScreen ? try? ClickPicker(folder: config.directory.appendingPathComponent("click"), options: options) : nil
+        self.tokenizer = tokenizer
+        self.model = model
+        let initial = schema.takesScreen ? clickOptions.flatMap {
+            try? ClickPicker(folder: config.directory.appendingPathComponent("click"), options: $0)
+        } : nil
         loadMs = (Mono.now() - start) * 1000
+        clicks.withLock { $0 = initial }
+    }
+
+    // Publish both encoders together. Never hold the lock during load or inference.
+    func loadClicks(_ config: PickerConfig) {
+        guard schema.takesScreen else { return }
+        let options = MLModelConfiguration()
+        options.computeUnits = .cpuOnly
+        let ready = try? ClickPicker(folder: config.directory.appendingPathComponent("click"), options: options)
+        clicks.withLock { $0 = ready }
     }
 
     /// The compiled model, kept in the user's caches after the first compile so later launches skip it.
@@ -129,8 +159,8 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         try pick(text, screen: schema.takesScreen ? ModelScreen.line(RequestTimeline.current?.context?.snapshot()) : nil)
     }
 
-    public func prepareClicks(_ elements: [Element]) { clicks?.prepare(elements) }
-    public func click(_ request: String, elements: [Element]) -> String? { try? clicks?.best(request, elements) }
+    public func prepareClicks(_ elements: [Element]) { clicks.withLock { $0 }?.prepare(elements) }
+    public func click(_ request: String, elements: [Element]) -> String? { try? clicks.withLock { $0 }?.best(request, elements) }
 
     public func pick(_ text: String, screen: String?) throws -> PickerResult {
         let start = Mono.now()
