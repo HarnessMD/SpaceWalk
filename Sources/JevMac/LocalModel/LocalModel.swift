@@ -169,6 +169,9 @@ public struct LocalModelConfig: Sendable, Equatable {
 
     public static let modelName = "functiongemma-270m-it-4bit"
     public static let adapterName = "functiongemma-270m-planner-lora"
+    /// The cloud-trained planner (FunctionGemma 270M fine-tuned on the catalog, 4-bit). Used before the base model
+    /// when installed; it needs no adapter.
+    public static let trainedName = "planner-fg270m-4bit"
 
     public init(modelDirectory: URL, adapterDirectory: URL? = nil, python: URL, helperScript: URL,
                 socketDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true), cacheMB: Int = 64) {
@@ -192,16 +195,21 @@ public struct LocalModelConfig: Sendable, Equatable {
             return URL(fileURLWithPath: (value as NSString).expandingTildeInPath, relativeTo: workingDirectory).standardizedFileURL
         }
         let models = modelsRoot()
-        let adapter = path("SPACEWALK_PLANNER_ADAPTER") ?? {
+        // The trained planner: in the trained models' folder (`PickerConfig`), named by its contract.
+        let run = PickerConfig.resolve(environment: environment)
+        let trained = run.directory.appendingPathComponent(run.contractValues.planner, isDirectory: true)
+        let useTrained = path("SPACEWALK_PLANNER_MODEL") == nil
+            && FileManager.default.fileExists(atPath: trained.appendingPathComponent("model.safetensors").path)
+        let adapter = path("SPACEWALK_PLANNER_ADAPTER") ?? (useTrained ? nil : {
             let installed = models.appendingPathComponent(adapterName, isDirectory: true)
             return FileManager.default.fileExists(atPath: installed.appendingPathComponent("adapters.safetensors").path) ? installed : nil
-        }()
+        }())
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("LocalModel/planner_helper.py")
         let helper = path("SPACEWALK_PLANNER_HELPER")
             ?? bundled.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
             ?? workingDirectory.appendingPathComponent("Resources/LocalModel/planner_helper.py")
         return LocalModelConfig(
-            modelDirectory: path("SPACEWALK_PLANNER_MODEL") ?? models.appendingPathComponent(modelName, isDirectory: true),
+            modelDirectory: path("SPACEWALK_PLANNER_MODEL") ?? (useTrained ? trained : models.appendingPathComponent(modelName, isDirectory: true)),
             adapterDirectory: adapter,
             python: path("SPACEWALK_PLANNER_PYTHON") ?? runtimeRoot().appendingPathComponent("bin/python3"),
             helperScript: helper)

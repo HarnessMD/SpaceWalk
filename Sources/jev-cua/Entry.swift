@@ -59,6 +59,7 @@ enum Entry {
                 case "ax": try await AXCommand.run(args)
                 case "perceive": try await PerceiveCommand.run(args)
                 case "local-model": try await LocalModelCommand.run(args)
+                case "picker-score": try await PickerScore.run(args)
                 default:
                     print(Usage.text)
                     throw UsageError("unknown command: \(args.command ?? "")")

@@ -24,6 +24,8 @@ public final class RequestTimeline: Sendable {
         var taken = false
         /// A plan's steps, one entry per attempt: `{id, tier, attempt, result, ms}`. Ids and tokens of ours.
         var plan: [JSONValue] = []
+        /// The on-device models' own time: `picker`, `local_planner`.
+        var models: [String: Double] = [:]
     }
     private let state = Mutex(State())
     /// What every time is counted from: the talk key coming up, the last sound hands-free, or the panel's submit.
@@ -53,6 +55,8 @@ public final class RequestTimeline: Sendable {
     /// Who answered. The first decision's tier is the request's: `local_shortcut`, `local_decider:<name>` or `hosted:<model id>`.
     func decided(tier: String) { state.withLock { $0.decisions += 1; $0.tier = $0.tier ?? tier } }
     func stepRan() { state.withLock { $0.steps += 1 } }
+    /// An on-device model's time for this request, as `<name>_ms`. The first is kept.
+    func model(_ name: String, ms: Double) { state.withLock { if $0.models[name] == nil { $0.models[name] = ms } } }
 
     /// One attempt at a plan's step: its catalog id, who ran it (`workflow`, `local_route` or `free`), the attempt, how
     /// it went (`verified`, `missed:<why>`, `stopped`) and how long it took. Never its slots: those are the user's words.
@@ -88,6 +92,7 @@ public final class RequestTimeline: Sendable {
         ]
         for mark in Mark.allCases { out[mark.rawValue] = s.marks[mark].map(ms) ?? .null }
         if !s.plan.isEmpty { out["plan"] = .array(s.plan) }
+        for (name, ms) in s.models { out[name + "_ms"] = .number((ms * 10).rounded() / 10) }
         if source == .hold, let ack = Self.ack.withLock({ $0 }), abs(ack.keyUp - origin) < 1 { out["heard_ms"] = .number(ack.ms.rounded()) }
         return out
     }

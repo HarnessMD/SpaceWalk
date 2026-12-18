@@ -2,7 +2,7 @@
 
 Code: `Sources/JevMac/LocalModel/` (`LocalModel.swift` is the protocol, `HelperLocalModel.swift` the runtime), `Resources/LocalModel/planner_helper.py` (the helper process), `Sources/jev-cua/Commands/LocalModelCommand.swift` (the timing command).
 
-This is groundwork. Nothing in the app calls it yet: `TypedLoop` and the planner protocol are untouched.
+The agent panel uses it through `LocalModelPlanner` for requests the trained command picker flags as several steps (see "Trained models" below).
 
 ## What it does
 
@@ -140,3 +140,54 @@ Where the rest of the time goes, and what would cut it (none of it done here):
 - Each token of an id is one pass through the model, roughly 20 ms here. Scoring every allowed id in one batched pass would make the id cost one pass.
 - Merge the adapter into the weights (`mlx_lm fuse`), so no layer runs twice.
 - Measure again on a quiet GPU, and with the finished adapter, before deciding anything on these numbers.
+
+## Trained models: the command picker and the planner
+
+Cloud-trained on Modal by ml-train (`hive/projects/ml-train`, its `INTEGRATION.md` is the contract). Code: `Sources/JevCore/Router/CommandPicker.swift` (decision, slots, planner prompt), `PickerTokenizer.swift` (the XLM-R tokenizer in Swift), `Sources/JevMac/LocalModel/CoreMLCommandPicker.swift`, `LocalModelPlanner.swift`, `OnDeviceModels.swift`; the loop's side is `TypedLoop.pickFirst` and `planPicked`.
+
+### Where the files go
+
+One training run's folder, as ml-train exports it (`artifacts/current`), copied whole:
+
+```
+~/Library/Application Support/SpaceWalk/Models/trained/     or SPACEWALK_TRAINED_MODELS
+  contract.json                 shortlist size, planner folder name
+  schema.json                   slot types, enum spoken forms, descriptions (the planner's prompt)
+  picker/Picker.mlpackage       Core ML, float16; labels.json; tokenizer/tokenizer.json
+  planner-fg270m-4bit/          FunctionGemma 270M fine-tuned, MLX 4-bit; used before the base model when present
+```
+
+The compiled picker is cached in `~/Library/Caches/SpaceWalk/`. Weights are never in the repository or the bundle. **Without `trained/picker` the app behaves exactly as before**: no picker, no planner, nothing loaded.
+
+### What the panel does with a request
+
+1. At launch `OnDeviceModels.installed` finds the folder, loads and runs the picker once in the background, and starts the planner's helper. Until the picker is ready a request takes today's path.
+2. The picker reads the whole final transcript before the rules (about 3 ms).
+3. `multi_prob > 0.5`: the planner gets the request and the picker's top ids by `mention_probs` (`contract.json` `shortlist_size`: 12 for pass 1, 16 from pass 2) and its steps go to `StepRunner`. No planner, or no plan: today's path (the hosted model).
+4. `none` is the most likely class: one "Failed:" line, nothing runs.
+5. The best id at `none_threshold` (0.5, from `labels.json`) or above, with every slot read: one look, and the registry runs it (`TypedLoop.StepMode.picked`). Apps, Finder places, the site shortcuts and music go to the route that already runs them, with the user's words. A slot the tags missed is taken from the router's parser for the same id.
+6. Below the threshold, a slot that cannot be read, or a workflow no registry runs on this screen: today's path, unchanged.
+
+Slot words become the registries' values through `SlotResolver`, plus ml-train's rules: an enum's spoken form through `schema.json`, "menu dot pdf" as `menu.pdf`, a misheard app name matched to the training apps at 0.72. The planner's copied words are moved back onto the request's own words first (`PlannerSlots.snap`), as in training.
+
+The timeline's `tier` is `picker` or `local_planner`, with `picker_ms` and `local_planner_ms` (time to the planner's first step). The log gets `picker` (id, probabilities, decision token; never the slots), `local_planner` and `picker_load`.
+
+### Measuring
+
+```sh
+SPACEWALK_TRAINED_MODELS=<run folder> .build/debug/jev-cua picker-score --check          # tokens and answers vs ml-train's examples.json / reference.json
+SPACEWALK_TRAINED_MODELS=<run folder> .build/debug/jev-cua picker-score <testset.jsonl> [--planner] [--json] [--wrong F]
+```
+
+A dry run: no look at the screen, no click, no hosted call. Requests the picker leaves to today's path are scored by the router's whole-command rules; what the rules cannot answer would go to the hosted model and is counted, not scored. `--planner` runs multi-step requests through the planner (needs `SPACEWALK_PLANNER_PYTHON` with `mlx-lm`, outside a sandbox that hides Metal). Core ML also needs a writable temporary folder.
+
+Pass 1 files, M1 8 GB, load 3 to 4, 2026-12-19:
+
+| Set | Decided on the Mac | Right (id) | Right (id and slots) | Wrong on the Mac | To the hosted model |
+|---|---|---|---|---|---|
+| testset-v1, 330 lines | 94.5% | 91.5% of all | 87.6% of all | 3.0% | 5.5% |
+| ml-train chain test, 200 multi-step lines | 92.5% | 71.5% of all (step ids in order) | not scored | 21.0% | 7.5% |
+
+- `--check`: token ids and offsets equal to `examples.json` on 4 of 4; the same id as PyTorch on 100 of 100 `reference.json` requests, confidence within 0.005.
+- Decide time (tokenize, model, decision): 2.5 ms median, 3.5 ms 95th percentile. The planner's whole answer: 218 ms median, 350 ms 95th percentile.
+- On testset-v1 the picker's `none` gave the "Failed:" line for 22 of the 30 requests with no right answer. What still goes to the hosted model: 13 below the threshold, 5 with a slot no parser read.

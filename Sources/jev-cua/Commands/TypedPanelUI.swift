@@ -44,8 +44,10 @@ final class TypedPanelUI {
           onOpenDecisionSettings: (() -> Void)? = nil, dryRun: Bool, log: RunLog) {
         let cursor = AgentCursorOverlay()
         let cards = CardConfirmer(timeoutMs: ActionRunner.Timing().confirmTimeoutMs)
-        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: InstalledApps.entries(),
-                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log) { event in
+        let apps = InstalledApps.entries()
+        // The trained picker and planner, when installed: found and warmed now, off the main thread.
+        let panel = TypedPanel(perception: perception, decider: decider, inner: inner, lock: lock, apps: apps,
+                               dryRun: dryRun && !LiveInput.isSwitchedOn, log: log, models: OnDeviceModels.installed(apps: apps, log: log)) { event in
             Task { @MainActor in
                 ui.apply(event)
                 cursor.handle(event)
