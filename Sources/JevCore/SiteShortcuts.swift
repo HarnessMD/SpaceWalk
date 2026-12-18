@@ -17,6 +17,17 @@ public enum SiteTarget: Sendable {
         case .video: "the video"
         }
     }
+
+    /// The step in words, for a dry run's list.
+    var step: String {
+        switch self {
+        case .organic: "Open the first result"
+        case .channel(let name): "Open \(name)’s channel"
+        case .videos: "Open Videos"
+        case .popular: "Sort by Popular"
+        case .video: "Play the first video"
+        }
+    }
 }
 
 enum SiteShortcuts {
