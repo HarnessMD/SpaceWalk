@@ -66,6 +66,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
     public let name = "picker"
     public let schema: PickerSchema
     private let model: MLModel
+    private let clicks: ClickPicker?
     public let tokenizer: PickerTokenizer
     private let lock = NSLock()
     /// The milliseconds of loading, for the log.
@@ -82,11 +83,22 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         let schemaData = FileManager.default.fileExists(atPath: config.schema.path) ? try Data(contentsOf: config.schema) : nil
         var schema = try PickerSchema(labels: try Data(contentsOf: config.labels), schema: schemaData)
         schema.shortlistSize = config.contractValues.shortlist
+        if let data = try? Data(contentsOf: config.contract),
+           let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let picker = config["picker"] as? [String: Any] {
+            schema.takesScreen = picker["takes_screen_context"] as? Bool == true
+            schema.requestLength = picker["req_len"] as? Int
+            schema.hardThreshold = (picker["hard_threshold"] as? NSNumber)?.floatValue ?? 0.5
+            if let routes = picker["routes"] as? [String], routes != ["easy", "plan", "hard", "none"] {
+                throw LocalModelError.runtimeFailed("unsupported picker route order")
+            }
+        }
         self.schema = schema
         tokenizer = try PickerTokenizer(contentsOf: config.tokenizer)
         let options = MLModelConfiguration()
         options.computeUnits = computeUnits
         model = try MLModel(contentsOf: try Self.compiledModel(config), configuration: options)
+        clicks = schema.takesScreen ? try? ClickPicker(folder: config.directory.appendingPathComponent("click"), options: options) : nil
         loadMs = (Mono.now() - start) * 1000
     }
 
@@ -114,9 +126,16 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
     public func prewarm() { _ = try? pick("open notes") }
 
     public func pick(_ text: String) throws -> PickerResult {
+        try pick(text, screen: schema.takesScreen ? ModelScreen.line(RequestTimeline.current?.context?.snapshot()) : nil)
+    }
+
+    public func prepareClicks(_ elements: [Element]) { clicks?.prepare(elements) }
+    public func click(_ request: String, elements: [Element]) -> String? { try? clicks?.best(request, elements) }
+
+    public func pick(_ text: String, screen: String?) throws -> PickerResult {
         let start = Mono.now()
         let length = schema.maxLength
-        let enc = tokenizer.encode(text, length: length)
+        let enc = tokenizer.encode(text, length: length, requestLength: schema.requestLength, screen: screen)
         let ids = try MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32)
         let mask = try MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32)
         for i in 0..<length { ids[i] = NSNumber(value: enc.ids[i]); mask[i] = NSNumber(value: enc.mask[i]) }
@@ -140,7 +159,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
                             multi: Double(Self.floats(multi).first ?? 0), shortlist: order.compactMap { $0 < n ? schema.ids[$0] : nil },
                             slots: schema.spans(text: enc.text, offsets: enc.offsets, tagIds: tagIds), ms: (Mono.now() - start) * 1000)
         if let route = (out.featureValue(for: "route_probs") ?? out.featureValue(for: "route"))?.multiArrayValue {
-            result.readRoute(Self.floats(route))
+            result.readRoute(Self.floats(route), hard: schema.hardThreshold, threshold: schema.threshold)
         }
         return result
     }

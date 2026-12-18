@@ -142,12 +142,19 @@ public struct PickerTokenizer: Sendable {
     }
 
     /// `<s>` + pieces + `</s>`, cut to `length` and padded.
-    public func encode(_ text: String, length: Int) -> Encoding {
+    public func encode(_ text: String, length: Int, requestLength: Int? = nil, screen: String? = nil) -> Encoding {
         let (raw, places, norm) = pieces(text)
-        let keep = max(0, min(raw.count, length - 2))
+        let keep = max(0, min(raw.count, min(requestLength ?? length, length) - 2))
         var ids: [Int32] = [bosId], offsets: [Range<Int>] = [0..<0]
         ids += raw.prefix(keep); offsets += places.prefix(keep)
         ids.append(eosId); offsets.append(0..<0)
+        if let screen, length >= ids.count + 2 {
+            ids.append(eosId)
+            ids += pieces(screen).0.prefix(length - ids.count - 1)
+            ids.append(eosId)
+            // Context tokens must never become slot values.
+            offsets += Array(repeating: 0..<0, count: ids.count - offsets.count)
+        }
         let used = ids.count
         while ids.count < length { ids.append(padId); offsets.append(0..<0) }
         let mask = (0..<length).map { Int32($0 < used ? 1 : 0) }

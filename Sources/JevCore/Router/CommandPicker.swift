@@ -12,11 +12,11 @@ public struct PickerResult: Sendable, Equatable {
     public enum RouteHead: Sendable, Equatable { case easy, plan, hard, none }
     public var routeHead: RouteHead?
 
-    public mutating func readRoute(_ probabilities: [Float]) {
+    public mutating func readRoute(_ probabilities: [Float], hard: Float = 0.5, threshold: Double = 0.5) {
         guard probabilities.count == 4, probabilities.allSatisfy({ (0...1).contains($0) }) else { return }
-        if probabilities[2] >= 0.5 { routeHead = .hard }
+        if probabilities[2] >= hard { routeHead = .hard }
         else if probabilities[1] > 0.5 { routeHead = .plan }
-        else if probabilities[3] >= 0.5 || confidence < 0.5 || noneProbability > confidence { routeHead = .some(.none) }
+        else if confidence < threshold || noneProbability > confidence { routeHead = .some(.none) }
         else { routeHead = .easy }
     }
     /// The workflows most likely asked for anywhere in it, best first: a planner's candidates.
@@ -40,6 +40,13 @@ public protocol CommandPicker: Sendable {
     func pick(_ text: String) throws -> PickerResult
     /// Loads and runs the model once, so the first request does not pay for it.
     func prewarm()
+    func prepareClicks(_ elements: [Element])
+    func click(_ request: String, elements: [Element]) -> String?
+}
+
+public extension CommandPicker {
+    func prepareClicks(_ elements: [Element]) {}
+    func click(_ request: String, elements: [Element]) -> String? { nil }
 }
 
 /// What travels with the picker: its labels (`labels.json`) and the training catalog's slot types, enum spoken forms
@@ -49,6 +56,9 @@ public struct PickerSchema: Sendable {
     public var ids: [String]
     /// The tag head's classes: `O`, `B-<slot>`, `I-<slot>`, `B-<slot>=<value>` for an enum value.
     public var tags: [String]
+    public var takesScreen = false
+    public var requestLength: Int?
+    public var hardThreshold: Float = 0.5
     public var maxLength: Int
     public var threshold: Double
     /// How many workflows the planner is shown: the run's `contract.json`, 12 for pass 1 and 16 from pass 2.
@@ -296,7 +306,8 @@ public enum PlannerPrompt {
 
     public static func text(_ request: String, candidates: [String], schema: PickerSchema, catalog: WorkflowCatalog) -> String {
         let lines = candidates.map { "\(signature($0, schema: schema, catalog: catalog)) - \(schema.descriptions[$0] ?? "")" }
-        return instruction + "\nWorkflows:\n" + lines.joined(separator: "\n") + "\nRequest: " + request
+        let context = schema.takesScreen ? ModelScreen.prompt(request, snapshot: RequestTimeline.current?.context?.snapshot()) : []
+        return instruction + "\nWorkflows:\n" + (lines + context).joined(separator: "\n") + "\nRequest: " + request
     }
 
     /// Slot names for each candidate, for the model's id-and-slot-name constraint.

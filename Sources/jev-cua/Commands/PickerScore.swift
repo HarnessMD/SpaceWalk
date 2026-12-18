@@ -107,11 +107,12 @@ enum PickerScore {
            let examples = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
             for e in examples {
                 guard let request = e["request"] as? String, let ids = e["input_ids"] as? [Int] else { continue }
-                let got = picker.tokenizer.encode(request, length: picker.schema.maxLength)
+                let line = e["context_line"] as? String
+                let got = picker.tokenizer.encode(request, length: picker.schema.maxLength, requestLength: picker.schema.requestLength, screen: line)
                 let real = got.ids.prefix(Int(got.mask.reduce(0, +))).map(Int.init)
                 let offsets = (e["offsets"] as? [[Int]]) ?? []
-                let gotOffsets = got.offsets.prefix(real.count).map { [$0.lowerBound, $0.upperBound] }
-                let r = try picker.pick(request)
+                let gotOffsets = got.offsets.prefix(offsets.count).map { [$0.lowerBound, $0.upperBound] }
+                let r = try picker.pick(request, screen: line)
                 let ok = real == ids && (offsets.isEmpty || offsets == gotOffsets) && r.bestId == (e["best_id"] as? String)
                 if !ok { failures += 1 }
                 print("\(ok ? "ok  " : "FAIL") tokens \(real == ids ? "same" : "differ") offsets \(offsets == gotOffsets ? "same" : "differ") id \(r.bestId) p \(String(format: "%.3f", r.confidence)) slots \(r.slots.keys.sorted())")
@@ -123,7 +124,9 @@ enum PickerScore {
             var same = 0, worst = 0.0
             for r in refs {
                 guard let u = r["u"] as? String, let id = r["id"] as? String else { continue }
-                let got = try picker.pick(u)
+                let ctx = r["ctx"] as? [String: Any]
+                let line = ModelScreen.line(app: ctx?["app"] as? String, title: ctx?["title"] as? String, focus: ctx?["focus"] as? String)
+                let got = try picker.pick(u, screen: line)
                 let answer = got.noneProbability > got.confidence || got.confidence < picker.schema.threshold ? "none" : got.bestId
                 if answer == id { same += 1 } else { print("reference differs: want \(id) got \(answer) (p \(String(format: "%.3f", got.confidence)))") }
                 if let p = (r["confidence"] as? NSNumber)?.doubleValue, answer == id { worst = max(worst, abs(p - got.confidence)) }
