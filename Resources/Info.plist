@@ -28,6 +28,8 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>SpaceWalk controls Spotify playback when you ask by voice.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>SpaceWalk listens for your requests and turns them into text on this Mac. Audio never leaves it, and you can mute it at any time.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

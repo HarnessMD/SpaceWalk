@@ -1,0 +1,88 @@
+import Foundation
+
+/// Only the transcript selects a step. The browser can supply a target id from this snapshot.
+public protocol SiteResolving: Sendable {
+    func siteTarget(_ target: SiteTarget, on screen: Observation) async -> String?
+}
+
+public enum SiteTarget: Sendable {
+    case organic, channel(String), videos, popular, video(sorted: Bool)
+}
+
+enum SiteShortcuts {
+    static let images: Set<String> = ["photo", "picture", "image"]
+    static let files = images.union(["file", "folder", "document", "spreadsheet"])
+    static let namedItems = files.union(["video", "song", "channel", "album", "playlist", "track", "movie"])
+
+    enum Step {
+        case search(String, String, String)
+        case target(SiteTarget)
+
+        func candidate(on screen: Observation, using perception: any Perceiving) async -> Candidate? {
+            switch self {
+            case let .search(site, query, filter):
+                guard let template = Config.site(option: site)?.search,
+                      let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+                let url = template.replacingOccurrences(of: "%s", with: encoded) + filter
+                return Candidate(id: "c01", snapshotId: screen.snapshotId,
+                                 action: .webSearch(url: url, query: query, site: site),
+                                 expectedPostcondition: "Search results loaded")
+            case .target(let target):
+                guard !screen.unreadable, let resolver = perception as? any SiteResolving,
+                      let id = await resolver.siteTarget(target, on: screen),
+                      let element = screen.element(id: id) else { return nil }
+                return Candidate(id: "c01", snapshotId: screen.snapshotId, action: .clickElement(elementId: id),
+                                 targetElementId: id, expectedPostcondition: "Page changed", label: element.text)
+            }
+        }
+    }
+
+    static func plan(_ raw: String, host: String?) -> [Step]? {
+        let request = SpokenCommand.request(in: raw) ?? raw
+        let clauses = Questions.goalClauses(request)
+        guard let first = clauses.first else { return nil }
+        let phrase = first.trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
+        let rest = clauses.dropFirst().map { StepCandidates.tokens($0).joined(separator: " ") }
+        let google = ["open the first result", "open first result", "open the first link", "open first link"]
+        let popular = ["find the most popular video", "sort by popular", "show the most popular video"]
+        let play = ["open it", "play it", "open the first video", "play the first video"]
+        let command = StepCandidates.tokens(phrase).joined(separator: " ")
+        if host == "google.com", google.contains(command), rest.isEmpty { return [.target(.organic)] }
+        if host == "youtube.com" {
+            if play.contains(command), rest.isEmpty { return [.target(.video(sorted: false))] }
+            if popular.contains(command), rest.isEmpty || (rest.count == 1 && play.contains(rest[0])) {
+                return [.target(.videos), .target(.popular)] + (rest.isEmpty ? [] : [.target(.video(sorted: true))])
+            }
+        }
+        func capture(_ pattern: String) -> String? {
+            guard let match = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+                .firstMatch(in: phrase, range: NSRange(phrase.startIndex..., in: phrase)),
+                  let range = Range(match.range(at: 1), in: phrase) else { return nil }
+            return String(phrase[range])
+        }
+        if command != "google chrome", let query = capture(#"^(?:search google for|google(?: search(?: for)?)?) (.+)$"#),
+           rest.isEmpty || (rest.count == 1 && google.contains(rest[0])) {
+            return [.search("google", query, "")] + (rest.isEmpty ? [] : [.target(.organic)])
+        }
+        if let creator = capture(#"^(?:go to|open|find) (.+?)(?:['’]s)? (?:youtube )?channel(?: on youtube)?$"#),
+           phrase.lowercased().contains("youtube") || host == "youtube.com" || rest.first.map(popular.contains) == true {
+            var steps: [Step] = [.search("youtube", creator, Config.channelsFilter), .target(.channel(creator))]
+            var tail = rest[...]
+            let sorted = tail.first.map(popular.contains) == true
+            if sorted {
+                steps += [.target(.videos), .target(.popular)]
+                tail.removeFirst()
+            }
+            if let next = tail.first, play.contains(next) { steps.append(.target(.video(sorted: sorted))); tail.removeFirst() }
+            return tail.isEmpty ? steps : nil
+        }
+        guard rest.isEmpty else { return nil }
+        if let creator = capture(#"^(?:(?:play|open|find) )?(?:the )?most popular (.+?) video on youtube$"#) {
+            return [.search("youtube", creator, Config.viewsFilter), .target(.video(sorted: false))]
+        }
+        if let query = capture(#"^play (.+) on youtube$"#) {
+            return [.search("youtube", query, ""), .target(.video(sorted: false))]
+        }
+        return nil
+    }
+}

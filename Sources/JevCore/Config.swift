@@ -141,6 +141,9 @@ public enum Config {
         SiteEntry(option: "hacker_news", description: "Hacker News (hn, news.ycombinator.com)", home: "https://news.ycombinator.com/", search: "https://hn.algolia.com/?q=%s"),
     ]
 
+    static let channelsFilter = "&sp=EgIQAg%3D%3D"
+    static let viewsFilter = "&sp=CAM%3D"
+    public static let spotifyID = "com.spotify.client"
     public static let defaultSearchSite = "google"
     public static func site(option: String) -> SiteEntry? { sites.first { $0.option == option } }
 

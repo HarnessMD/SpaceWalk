@@ -1,16 +1,39 @@
 import Foundation
 
+public enum SpotifyControl: String, Codable, Sendable {
+    case play, pause, next = "next track", previous = "previous track"
+}
+
 extension StepCandidates {
     static func music(_ raw: String, on o: Observation) -> [Candidate]? {
         let request = SpokenCommand.request(in: raw) ?? raw
         let words = tokens(request)
-        let spotify = o.app.bundleId == "com.spotify.client"
+        let spotify = o.app.bundleId == Config.spotifyID
         func step(_ action: Action, _ post: String, target: Element? = nil) -> [Candidate] {
             [Candidate(id: "c01", snapshotId: o.snapshotId, action: action,
                        targetElementId: target?.id, expectedPostcondition: post, label: target?.text)]
         }
         let buttons = o.elements.filter {
             $0.role == "button" && !$0.secure && !Config.isDenied(text: $0.text) && $0.fromPixels != true
+        }
+        let explicit = words.last == "spotify"
+        var command = words
+        if explicit {
+            command.removeLast()
+            if command.last == "on" { command.removeLast() }
+        }
+        let control: SpotifyControl? = switch command.joined(separator: " ") {
+        case "play", "resume", "resume playback", "resume music": .play
+        case "pause", "pause playback", "pause music": .pause
+        case "next", "next song", "next track": .next
+        case "previous", "previous song", "previous track": .previous
+        default: nil
+        }
+        let otherPlayer = o.app.bundleId == "com.apple.Music" || o.pageHost == "youtube.com"
+        if let control, explicit || (!otherPlayer && (spotify || !["next", "previous"].contains(command.joined(separator: " ")))) {
+            var result = step(.spotifySearch(query: control.rawValue), "Spotify playback changed")
+            result[0].spotifyControl = control
+            return result
         }
         if words.first == "pause" || [["next", "song"], ["next", "track"]].contains(words) {
             guard !o.unreadable, spotify || o.app.bundleId == "com.apple.Music" || o.pageHost == "youtube.com" else { return nil }
@@ -23,18 +46,22 @@ extension StepCandidates {
             }) { return step(.menuItem(id: menu.id, path: menu.path), "Playback changed") }
             return []
         }
-        guard words.first == "play", words.count > 3, words.dropLast().last == "on",
-              let site = words.last, ["spotify", "youtube"].contains(site) else { return nil }
-        let query = request.split(whereSeparator: \.isWhitespace).dropFirst().dropLast(2).joined(separator: " ")
-        guard !tokens(query).isEmpty, let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return [] }
-        if site == "youtube", let template = Config.site(option: site)?.search {
-            return step(.webSearch(url: template.replacingOccurrences(of: "%s", with: encoded), query: query, site: site), "YouTube shows the requested search")
+        guard words.first == "play", words.count > 1 else { return nil }
+        let named = words.count > 3 && words.dropLast().last == "on"
+        guard named ? explicit : spotify else { return nil }
+        let query = request.split(whereSeparator: \.isWhitespace).dropFirst().dropLast(named ? 2 : 0).joined(separator: " ")
+        let wanted = Set(tokens(query)).subtracting(["by", "the", "feat"])
+        guard !wanted.isEmpty else { return [] }
+        // An app-open step lets the action runner move its observation pin to Spotify.
+        if !spotify {
+            return step(.openApp(bundleId: Config.spotifyID, name: "Spotify"), "Spotify is frontmost")
         }
-        if spotify, !o.unreadable {
+        if !o.unreadable {
             // Only a result-specific play button, never the player's global resume button.
             let matching = buttons.filter {
                 let title = tokens($0.text)
-                return title.first == "play" && title.dropFirst().starts(with: tokens(query))
+                let track = Set(title.dropFirst())
+                return title.first == "play" && wanted.isSubset(of: track)
             }
             if let top = matching.min(by: { $0.frame.y < $1.frame.y }) {
                 return step(.clickElement(elementId: top.id), "Spotify is playing the requested song", target: top)

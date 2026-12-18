@@ -354,7 +354,8 @@ public enum Questions {
             else if w == "and", verbs.contains(next) || (i + 1 < words.count && restLooksLikeValueInField(i + 1)) { cut = 1 }
             else if w == "next", verbs.contains(next) { cut = 1 }
             // "titled groceries" / "called X" / "named X" is its own step (typing the title), kept with its keyword.
-            else if ["titled", "called", "named"].contains(w), !next.isEmpty, !segments[segments.count - 1].isEmpty { segments.append([]) }
+            else if ["titled", "called", "named"].contains(w), !next.isEmpty, let previous = segments.last?.last,
+                    w == "titled" || !SiteShortcuts.namedItems.contains(Transcript.normalizeToken(previous)) { segments.append([]) }
             // "with milk and eggs as the body" is the content step of a note or field.
             else if w == "with", !next.isEmpty, !segments[segments.count - 1].isEmpty,
                     words[i...].map({ Transcript.normalizeToken($0) }).joined(separator: " ").range(of: #" as the (body|content|text|title|note)$"#, options: .regularExpression) != nil { segments.append([]) }
