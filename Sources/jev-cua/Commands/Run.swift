@@ -1379,7 +1379,7 @@ extension RunUI: NSMenuDelegate {
             modelSub.removeAllItems()
             for choice in DecisionChoice.allCases {
                 let suffix = if choice == .eos {
-                    " (On this Mac · Free)"
+                    " (Local first)"
                 } else if saved.contains(choice) {
                     " (Key saved)"
                 } else {

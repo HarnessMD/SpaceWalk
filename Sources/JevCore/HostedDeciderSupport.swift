@@ -69,7 +69,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
     public var disclosedPayloadSummary: String {
         switch self {
         case .eos:
-            "Decisions stay on this Mac. Writing can use a saved Google or OpenAI key for instructions, selected text and the single message you reply to in Mail or Messages."
+            "Everyday decisions stay on this Mac. With a saved Google or OpenAI key, complex or failed requests send your words, step history and visible window text, plus a window picture if Vision is on. Writing can use a saved Google or OpenAI key for instructions, selected text and the single message you reply to in Mail or Messages."
         case .jev, .gpt6Luna:
             "Each step sends \(providerName) the text from the screen and accessibility tree (secure fields masked), plus your words and custom instructions. No screenshots."
         case .geminiDecision2:

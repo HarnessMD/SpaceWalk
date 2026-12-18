@@ -45,7 +45,7 @@ public enum DecisionChoice: String, CaseIterable, Sendable {
 
     var cost: String {
         switch self {
-        case .eos: "Decisions on this Mac · Free"
+        case .eos: "Local first · Hard requests use your key"
         case .jev: "Hosted · Uses your key"
         case .luna, .gemini: "Hosted · Estimated $0.027 per active hour"
         }
