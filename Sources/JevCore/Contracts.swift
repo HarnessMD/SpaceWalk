@@ -181,6 +181,7 @@ public enum TextPlacement: String, Codable, Sendable {
 public enum Action: Codable, Sendable, Equatable {
     case workflow(BrowserEditWorkflow)
     case pim(PIMWorkflow)
+    case systemWorkflow(SystemWorkflow)
     case spotifySearch(query: String)
     case openFolder(name: String)
     case openFile(query: String, imagesOnly: Bool)
@@ -213,6 +214,7 @@ public enum Action: Codable, Sendable, Equatable {
         switch self {
         case .workflow(let flow): flow.id
         case .pim(let flow): flow.id
+        case .systemWorkflow(let flow): flow.id
         case .spotifySearch: "spotify_search"
         case .openFolder: "open_folder"
         case .openFile: "open_file"
@@ -235,7 +237,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var tier: RiskTier {
         switch self {
         case .workflow(.link), .workflow(.button): .gated
-        case .workflow, .pim, .typeText, .menuItem: .medium
+        case .workflow, .pim, .systemWorkflow, .typeText, .menuItem: .medium
         case .clickElement, .pressEnter: .gated
         default: .low
         }
@@ -246,6 +248,7 @@ public enum Action: Codable, Sendable, Equatable {
         switch self {
         case .workflow(let flow): flow.id
         case .pim(let flow): flow.id
+        case .systemWorkflow(let flow): flow.id
         case .spotifySearch(let name): "spotify_search \(name)"
         case .openFolder(let name): "open_folder \(name)"
         case .openFile(let name, _): "open_file \(name)"
@@ -276,6 +279,7 @@ extension Action {
         switch self {
         case .workflow(let flow): return flow.label
         case .pim(let flow): return flow.label
+        case .systemWorkflow(let flow): return flow.label
         case .spotifySearch(let name): return "Search Spotify for \(name)"
         case .openFolder(let name): return "Open \(name) in Finder"
         case .openFile(let name, _): return "Find file \(name)"

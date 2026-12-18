@@ -92,6 +92,20 @@ public actor MacExecutor: Executing {
                 RequestTimeline.current?.note(why: flow.id + ":" + failure.token)
                 return outcome(candidate, t0, .failed, failure.detail, .failed, .none, "", "")
             }
+        case .systemWorkflow(let flow):
+            do {
+                guard !observation.unavailable, !observation.blackedOut, observation.app.bundleId != Config.lockScreenBundleId,
+                      observation.focusedField?.secure != true else {
+                    throw SystemFailure("protected", "This screen is protected.")
+                }
+                let task = SystemTask(app: observation.app, enabled: { self.mode == .live })
+                let detail = try await task.perform(flow)
+                return outcome(candidate, t0, .acknowledged, detail, .verified, .snapshotDiff, flow.id, "")
+            } catch {
+                let reason = error as? SystemFailure ?? SystemFailure("interrupted", "The action was interrupted.")
+                RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
+                return outcome(candidate, t0, .failed, reason.detail, .failed, .none, "", "")
+            }
         case .spotifySearch(let query):
             if let control = candidate.spotifyControl {
                 if control == .nowPlayingPlay || control == .nowPlayingPause {

@@ -652,6 +652,11 @@ public actor ActionRunner {
     /// and going back keep the pin.
     static func openedApp(by action: Action) -> (@Sendable (AppIdentity) -> Bool)? {
         switch action {
+        case .systemWorkflow(.channel), .systemWorkflow(.dm), .systemWorkflow(.search):
+            return { $0.bundleId == "com.tinyspeck.slackmacgap" }
+        case .systemWorkflow(.pane), .systemWorkflow(.privacy), .systemWorkflow(.shortcuts),
+             .systemWorkflow(.storage), .systemWorkflow(.updates), .systemWorkflow(.login):
+            return { $0.bundleId == "com.apple.systempreferences" }
         case .openFolder: return { $0.bundleId == "com.apple.finder" }
         case .openApp(let id, _): let id = id.lowercased(); return { $0.bundleId.lowercased() == id }
         case .openSite, .webSearch: return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
@@ -719,7 +724,7 @@ public actor ActionRunner {
         case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
         case .delegate(let c):
             switch c.action {
-            case .workflow, .pim, .spotifySearch: return c.plainWords
+            case .workflow, .pim, .systemWorkflow, .spotifySearch: return c.plainWords
             case .openFolder(let name): return "Open \(name) in Finder"
             case .openFile(let name, _): return "Find file \(name)"
             case .openApp(_, let app): return "Open \(app)"
