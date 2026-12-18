@@ -154,6 +154,11 @@ public actor ActionRunner {
         }
     }
 
+    /// Prepare the intended window before the fresh look. Recheck after any cursor wait
+    /// and between input groups, without ever splitting a down/up pair.
+    public typealias FocusCheck = @Sendable (InputEvent) async -> Bool
+    public typealias PrepareFocus = @Sendable (Step) async -> FocusCheck?
+    private let prepareFocus: PrepareFocus?
     private let sink: any EventSink
     private let perception: any Perceiving
     private let inner: (any Executing)?
@@ -213,6 +218,8 @@ public actor ActionRunner {
     /// never act in an app it was not decided for. Moves only when SpaceWalk itself opened or
     /// activated an app (a delegated step); cleared by `beginTask()`, `resume()` and `stop()`.
     public private(set) var pinnedApp: AppIdentity?
+    /// Ignore only this app's activation notification while preparing live input.
+    private var focusingPid: Int32?
     /// After a step that opens an app: the app the pin may move to at the next step. Any other
     /// app in front then is the user's doing, and a takeover.
     private var repinTo: (@Sendable (AppIdentity) -> Bool)?
@@ -237,9 +244,10 @@ public actor ActionRunner {
     ///   - onEvent: the UI seam: agent cursor, pointer borrowing, confirmation, cancellations.
     public init(sink: any EventSink, perception: any Perceiving, confirmer: any Confirmer = DenyingConfirmer(),
                 inner: (any Executing)? = nil, allowPointer: Bool = false, ownPid: Int32? = nil, killSwitch: KillSwitch = KillSwitch(),
-                timing: Timing = Timing(), onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
+                timing: Timing = Timing(), prepareFocus: PrepareFocus? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in },
                 now: @escaping @Sendable () -> Double = { Mono.now() },
                 sleep: @escaping @Sendable (Int) async -> Void = { ms in try? await Task.sleep(for: .milliseconds(ms)) }) {
+        self.prepareFocus = prepareFocus
         self.sink = sink; self.perception = perception; self.inner = inner
         self.allowPointer = allowPointer; self.ownPid = ownPid; self.killSwitch = killSwitch; self.timing = timing
         self.onEvent = onEvent; self.now = now; self.sleep = sleep
@@ -338,6 +346,21 @@ public actor ActionRunner {
         let started = epoch
         showing = false
         let label = step.action.label
+        var check: FocusCheck?
+        if sink.acts, let prepareFocus {
+            switch step.action {
+            case .click, .type, .key:
+                guard let app = step.app, repinTo?(app) ?? pinnedApp?.isSame(as: app) ?? true else {
+                    return .refused(Self.screenChanged(nil))
+                }
+                focusingPid = app.pid
+                check = await prepareFocus(step)
+                focusingPid = nil
+                guard epoch == started, state == .running else { return .cancelled(cutBefore) }
+                guard check != nil else { return .refused(Self.screenChanged(nil)) }
+            default: break
+            }
+        }
         // Nothing pinned yet: the app the step was decided in. While a repin waits: the app in front.
         // The gate judges the screen as it is now, never the cached look the step was decided on.
         if !step.action.leavesTheAppInFrontAlone {
@@ -456,14 +479,14 @@ public actor ActionRunner {
 
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
         if let t = target2, t.isRecognisedText {
-            return await clickText(step, t, on: fresh, pointerOnly: needsPointer, label: label, plain: plain, started: started)
+            return await clickText(step, t, on: fresh, pointerOnly: needsPointer, check: check, label: label, plain: plain, started: started)
         }
         let typing: Bool = { if case .type = step.action { return true }; return false }()
         // Keys, and text for the focused field, are not aimed at anything.
         let pace = step.action.elementId == nil ? Pace.atOnce : Self.pace(step.action, target: target2, verdict: verdict)
         // First in the background: the user's pointer is never touched.
         if let plan = EventPlanner.plan(step.action, target: target2, lastPoint: lastPoint, held: held, focused: fresh.focusedField) {
-            switch await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: pace, typing: typing) {
+            switch await act(plan, check: check, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: pace, typing: typing) {
             case .outcome(let o): return o
             case .needsPointer: break
             }
@@ -487,7 +510,7 @@ public actor ActionRunner {
             showingFrame = target2?.frame
             return .refused(Self.needsDrive)
         }
-        let result = await act(plan, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: .full, typing: typing)
+        let result = await act(plan, check: check, label: label, plain: plain, target: target2, app: observation.app.name, started: started, pace: .full, typing: typing)
         // The banner ends only if it was shown: a step refused before the borrowing notice
         // (a covered target) sends no borrow events at all.
         if pointerBorrowed {
@@ -533,7 +556,7 @@ public actor ActionRunner {
     /// pointer stays put, and the app may ignore it. Only where such a click is known not to arrive, none is sent and
     /// the pointer is borrowed instead. One click either way: if nothing changes, the first may only be slow, so the
     /// spot is marked and never pressed again.
-    private func clickText(_ step: Step, _ t: Element, on seen: Observation, pointerOnly: Bool, label: String, plain: String?, started: Int) async -> Outcome {
+    private func clickText(_ step: Step, _ t: Element, on seen: Observation, pointerOnly: Bool, check: FocusCheck?, label: String, plain: String?, started: Int) async -> Outcome {
         let to = ScreenPoint(t.frame), wait = timing.wait(.full, from: lastPoint, to: to)
         lastPoint = to
         cursor(AgentCursorState(.acting, at: to, travelMs: wait.travel, label: plain))
@@ -561,7 +584,9 @@ public actor ActionRunner {
         }
         guard pointerOnly || spot.takesClicks else { return mark(spot.text, plain: plain, Self.onlyText(spot.text.text)) }
         let at = ScreenPoint(spot.text.frame)
-        return await send(pointerOnly ? .clickWithPointer(at: at) : .clickInApp(at: at), to: spot, label: label, plain: plain, started: started)
+        let event: InputEvent = pointerOnly ? .clickWithPointer(at: at) : .clickInApp(at: at)
+        guard await check?(event) != false, epoch == started else { return .refused(Self.screenChanged(plain)) }
+        return await send(event, to: spot, label: label, plain: plain, started: started)
     }
 
     private func endBorrowing() {
@@ -866,7 +891,7 @@ public actor ActionRunner {
     }
 
     /// Shows the agent cursor, waits for it and for the borrowing notice, then posts the events.
-    private func act(_ plan: EventPlanner.Plan, label: String, plain: String?, target: Element?, app: String, started: Int, pace: Pace, typing: Bool) async -> ActResult {
+    private func act(_ plan: EventPlanner.Plan, check: FocusCheck?, label: String, plain: String?, target: Element?, app: String, started: Int, pace: Pace, typing: Bool) async -> ActResult {
         // The target app behind another window: no cursor over the front app, only a label
         // that names the app (Kevin, Pam), and nothing posted.
         func coveredRefusal() -> ActResult {
@@ -925,6 +950,10 @@ public actor ActionRunner {
         // 3. The events, a whole group at a time, checking for a takeover before each group.
         var posted = 0
         for group in plan.groups {
+            if epoch == started, let first = group.first, await check?(first) == false {
+                if posted > 0 { note(.posted(action: label, events: posted)) }
+                return .outcome(.refused(Self.screenChanged(plain)))
+            }
             guard epoch == started else {
                 if posted > 0 { note(.posted(action: label, events: posted)) }
                 return .outcome(.cancelled(cutDuring))
@@ -978,7 +1007,7 @@ public actor ActionRunner {
             cursor(AgentCursorState(.idle, at: lastPoint))
         }
         guard state == .running || !queue.isEmpty || openTasks > 0 else { return }
-        if o.kind == .appActivated, now() < ownActivationUntil { return }
+        if o.kind == .appActivated, now() < ownActivationUntil || (focusingPid != nil && o.targetPid == focusingPid) { return }
         // The user is using SpaceWalk's own panel. Esc twice and the hotkey were checked above.
         if let ownPid, o.targetPid == ownPid, !pointerBorrowed { return }
         // Drive mode: during a request any input of the user's cancels, as with the pointer borrowed.

@@ -28,9 +28,8 @@ struct BrowserEditTask {
 
     func checkWindow() throws {
         try Task.checkCancellation()
-        guard enabled(), Apps.frontmost().pid == pid, !Apps.keyboardIsOurs,
-              let front = AX.focusedWindow(AX.app(pid)), CFEqual(front, window),
-              !Blackout().covers(bundleId: app.bundleId, title: AX.string(front, kAXTitleAttribute)),
+        guard enabled(), InputFocus.isKey(window, pid: pid),
+              !Blackout().covers(bundleId: app.bundleId, title: AX.string(window, kAXTitleAttribute)),
               AX.focusedField(pid: pid)?.secure != true else {
             throw WorkflowFailure("focus_changed", "The front window or focus changed.")
         }

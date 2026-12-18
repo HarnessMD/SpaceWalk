@@ -81,10 +81,10 @@ public enum AX {
     /// Bounded breadth-first search for the first element matching `predicate`.
     /// `skipInto` names roles whose subtrees are not entered: a browser's web area is thousands of
     /// nodes wide and swamps a breadth-first search for chrome (the tab strip, the toolbar).
-    public static func find(in root: AXUIElement, maxNodes: Int = 600, maxDepth: Int = 12, skipInto: Set<String> = [], where predicate: (AXUIElement, String) -> Bool) -> AXUIElement? {
+    public static func find(in root: AXUIElement, maxNodes: Int = 600, maxDepth: Int = 12, deadline: Double = .infinity, skipInto: Set<String> = [], where predicate: (AXUIElement, String) -> Bool) -> AXUIElement? {
         var queue: [(AXUIElement, Int)] = [(root, 0)]
         var visited = 0
-        while !queue.isEmpty, visited < maxNodes {
+        while !queue.isEmpty, visited < maxNodes, Mono.now() < deadline {
             let (el, depth) = queue.removeFirst()
             visited += 1
             let role = string(el, kAXRoleAttribute) ?? ""
@@ -259,6 +259,9 @@ public enum Apps {
 
     /// Whether key presses that name no process would land in SpaceWalk's own window.
     static var keyboardIsOurs: Bool { focused()?.processIdentifier == getpid() }
+
+    /// Unlike frontmost(), never substitute the app behind SpaceWalk.
+    static func hasKeyboard(_ pid: pid_t) -> Bool { focused()?.processIdentifier == pid }
 
     private static func focused() -> NSRunningApplication? {
         var v: CFTypeRef?

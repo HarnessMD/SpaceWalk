@@ -52,6 +52,15 @@ public actor MacExecutor: Executing {
     }
 
     private func performOnce(_ candidate: Candidate, _ t0: TimeInterval, observation: Observation) async -> ExecutionOutcome {
+        // The panel sends ordinary input through ActionRunner. The direct executor
+        // and delegated browser/edit commands need the same focus check.
+        switch candidate.action {
+        case .clickElement, .typeText, .pressEnter, .pressEscape, .workflow, .systemWorkflow(.cut), .systemWorkflow(.plain):
+            guard await prepareInput(candidate, on: observation), mode == .live, !Task.isCancelled else {
+                return outcome(candidate, t0, .failed, "Couldn’t focus the target window.", .failed, .frontmostApp, "", "re-observe")
+            }
+        default: break
+        }
         // Precondition recheck: the app the candidate was built against must still be frontmost
         // for actions that target its focused field.
         if case .typeText = candidate.action, candidate.targetElementId == nil {
@@ -78,6 +87,13 @@ public actor MacExecutor: Executing {
             do {
                 let task = try BrowserEditTask(flow, on: observation, enabled: { self.mode == .live })
                 let evidence = try await task.perform(flow)
+                switch flow {
+                case .newTab, .cycle, .number, .title, .reopen, .close:
+                    let focus = await InputFocus.acquire(observation.app, settling: true, enabled: task.enabled)
+                    await (resolver as? MacPerception)?.changedWindow()
+                    guard focus != nil else { throw WorkflowFailure("focus", "The tab changed but didn’t take focus.") }
+                default: break
+                }
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
             } catch {
                 let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
@@ -283,13 +299,41 @@ public actor MacExecutor: Executing {
         return outcome(c, start, .failed, message, .unknown, .none, message, "Wait for the user")
     }
 
+    private func prepareInput(_ candidate: Candidate, on seen: Observation) async -> Bool {
+        guard !seen.unavailable, !seen.blackedOut, seen.focusedField?.secure != true,
+              !Config.denyApps.contains(seen.app.bundleId) else { return false }
+        let prior = await (resolver as? MacPerception)?.focus(in: seen.snapshotId)
+        var target: ElementRef?
+        if let id = candidate.targetElementId {
+            target = await resolver?.resolve(elementId: id, snapshotId: seen.snapshotId)
+            guard let target, !target.element.secure else { return false }
+        }
+        let page: Bool
+        switch candidate.action {
+        case .workflow(.visit), .workflow(.newTab): page = false
+        default: page = true
+        }
+        guard let focus = await InputFocus.acquire(seen.app, prior: prior, target: target, page: page,
+                                                   enabled: { self.mode == .live }) else { return false }
+        switch candidate.action {
+        case .typeText, .workflow(.type), .workflow(.dictate), .workflow(.paste), .workflow(.undo), .workflow(.selectAll),
+             .systemWorkflow(.cut), .systemWorkflow(.plain):
+            return target != nil || prior == nil || focus.keyboard == prior?.keyboard
+        default: return true
+        }
+    }
+
     private func openApp(_ c: Candidate, _ t0: TimeInterval, bundleId: String, name: String) async -> ExecutionOutcome {
         let before = Apps.frontmost()
-        if !bundleId.isEmpty, before.bundleId == bundleId, !NSRunningApplication.current.isActive {
-            return outcome(c, t0, .acknowledged, "already frontmost", .verified, .frontmostApp, before.name, "")
-        }
         let (front, wasRunning) = await bringToFront(bundleId: bundleId, name: name)
-        if let front { return outcome(c, t0, .acknowledged, wasRunning ? "activated" : "launched", .verified, .frontmostApp, front.name, "") }
+        if let front {
+            let focus = await InputFocus.acquire(front, settling: true, enabled: { self.mode == .live })
+            await (resolver as? MacPerception)?.changedWindow()
+            guard focus != nil else {
+                return outcome(c, t0, .failed, "Opened \(name) but couldn’t focus its window.", .failed, .frontmostApp, front.name, "re-observe")
+            }
+            return outcome(c, t0, .acknowledged, wasRunning ? "activated" : "launched", .verified, .frontmostApp, front.name, "")
+        }
         if Apps.url(bundleId: bundleId, name: name) == nil {
             return outcome(c, t0, .failed, "could not find \(name)", .failed, .frontmostApp, before.name, "check the app exists")
         }
@@ -727,9 +771,9 @@ public actor MacExecutor: Executing {
         if AXUIElementSetAttributeValue(r.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
             if !AX.press(r.ref), let frame = f.frame { let (cx, cy) = frame.center; Keys.click(at: CGPoint(x: cx, y: cy)) }
         }
-        let focused = await waitFor(timeoutMs: 600) { () -> Bool? in
-            guard let fe = AX.element(app, kAXFocusedUIElementAttribute) else { return nil }
-            return CFEqual(fe, r.ref) ? true : nil
+        let focused = await InputFocus.poll { _ in
+            AX.element(app, kAXFocusedUIElementAttribute) == r.ref &&
+            Apps.frontmost().pid == r.pid && !Apps.keyboardIsOurs
         }
         guard focused == true else { return outcome(c, t0, .failed, "could not focus the field", .failed, .fieldValue, "", "re-observe") }
         let before = AX.string(r.ref, kAXValueAttribute) ?? ""
