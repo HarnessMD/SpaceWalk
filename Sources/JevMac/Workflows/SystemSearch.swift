@@ -144,15 +144,7 @@ extension SystemTask {
         let unknown = SystemFailure("settings_target", "I couldn’t identify that settings pane.")
         switch flow {
         case .pane(let name):
-            let panes = [
-                "Wi-Fi": "wifi", "Displays": "Displays-Settings", "Sound": "Sound-Settings", "Bluetooth": "BluetoothSettings",
-                "General": "systempreferences.GeneralSettings", "Keyboard": "Keyboard-Settings", "Focus": "Focus-Settings",
-                "Appearance": "Appearance-Settings", "Network": "Network-Settings", "Battery": "Battery-Settings",
-                "Accessibility": "Accessibility-Settings", "Notifications": "Notifications-Settings", "Privacy & Security": "settings.PrivacySecurity",
-                "Trackpad": "Trackpad-Settings", "Mouse": "Mouse-Settings", "Desktop & Dock": "Desktop-Settings"
-            ]
-            func norm(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "‑", with: "") }
-            guard let entry = panes.first(where: { norm($0.key) == norm(name) }) else { throw unknown }
+            guard let entry = SystemWorkflow.settingsPane(named: name) else { throw unknown }
             pane = entry.key; destination = entry.value + ".extension"
         case .privacy(let permission):
             let permissions = ["microphone": "Microphone", "accessibility": "Accessibility", "screen recording": "ScreenCapture", "camera": "Camera", "full disk access": "AllFiles"]
