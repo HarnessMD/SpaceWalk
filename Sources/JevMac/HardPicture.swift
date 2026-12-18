@@ -18,7 +18,7 @@ extension MacPerception {
     }
 
     /// A single matching window only. Never fall back to a display capture, including on a permission error.
-    public func hardPicture(_ expected: LiveFront) async -> Data? {
+    public func hardPicture(_ expected: LiveFront) async -> HardPicture? {
         guard UserDefaults.standard.bool(forKey: HardModels.vision), Permissions.screenRecording() == .authorized,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
               hardFront() == expected, let title = expected.windowTitle, !title.isEmpty,
@@ -44,6 +44,7 @@ extension MacPerception {
         let filter = SCContentFilter(desktopIndependentWindow: match)
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
               !Task.isCancelled, safe(), UserDefaults.standard.bool(forKey: HardModels.vision) else { return nil }
-        return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.75])
+        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.75]) else { return nil }
+        return HardPicture(jpeg: jpeg, frame: bounds, width: image.width, height: image.height)
     }
 }
