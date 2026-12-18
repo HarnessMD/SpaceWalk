@@ -16,6 +16,8 @@ public actor TypedSession: Replanning {
     private let log: RunLog?
     private let onEvent: @Sendable (SessionEvent) -> Void
     private let apps: [Config.AppEntry]
+    private let picker: (any CommandPicker)?
+    private let localPlanner: (any Planner)?
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
     private var requests = 0
@@ -27,15 +29,17 @@ public actor TypedSession: Replanning {
     ///   - log: gets each request, each decision, each step with its first input, and how the request ended. Never the user's words.
     ///   - onEvent: gets `.executed` for every step and a `.notice` when a request ends without
     ///     being done. The runner sends its own events.
+    ///   - picker, localPlanner: the trained on-device models (`TypedLoop`). Nil keeps today's path.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
-                onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
         self.log = log
+        self.picker = picker; self.localPlanner = localPlanner
         self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner) { pick in
             let id = Ident.make("d"), at = Mono.now(), timeline = RequestTimeline.current
             // Named the moment it is picked: the runner's own look and the cursor's travel come after.
             onEvent(.stage(pick.candidate.plainWords))

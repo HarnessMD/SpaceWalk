@@ -1,0 +1,155 @@
+import CoreML
+import Foundation
+import JevCore
+import Synchronization
+
+/// Where the trained models are: one training run's folder, as ml-train exports it (`artifacts/current`).
+///
+/// ```
+/// trained/contract.json            shortlist size and thresholds of this run
+/// trained/schema.json              slot types, enum spoken forms, one-line descriptions (the planner's prompt)
+/// trained/picker/Picker.mlpackage  plus labels.json and tokenizer/tokenizer.json
+/// trained/planner-fg270m-4bit/     the planner, MLX 4-bit (see `LocalModelConfig`)
+/// ```
+/// Weights are never in the repository or the app bundle.
+public struct PickerConfig: Sendable, Equatable {
+    /// The run's folder.
+    public var directory: URL
+
+    public static let folderName = "trained"
+
+    public init(directory: URL) { self.directory = directory }
+
+    /// `~/Library/Application Support/SpaceWalk/Models/trained`, or `SPACEWALK_TRAINED_MODELS`.
+    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) -> PickerConfig {
+        if let value = environment["SPACEWALK_TRAINED_MODELS"], !value.isEmpty {
+            return PickerConfig(directory: URL(fileURLWithPath: (value as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL)
+        }
+        return PickerConfig(directory: LocalModelConfig.modelsRoot().appendingPathComponent(folderName, isDirectory: true))
+    }
+
+    /// The picker's own folder: `picker/` in a run's folder, or the folder itself when the files are there.
+    var pickerDirectory: URL {
+        let nested = directory.appendingPathComponent("picker", isDirectory: true)
+        return FileManager.default.fileExists(atPath: nested.appendingPathComponent("labels.json").path) ? nested : directory
+    }
+    public var pickerFolder: URL { pickerDirectory }
+    var package: URL { pickerDirectory.appendingPathComponent("Picker.mlpackage", isDirectory: true) }
+    var labels: URL { pickerDirectory.appendingPathComponent("labels.json") }
+    var tokenizer: URL { pickerDirectory.appendingPathComponent("tokenizer/tokenizer.json") }
+    var schema: URL {
+        let top = directory.appendingPathComponent("schema.json")
+        return FileManager.default.fileExists(atPath: top.path) ? top : pickerDirectory.appendingPathComponent("schema.json")
+    }
+    var contract: URL { directory.appendingPathComponent("contract.json") }
+
+    /// Whether the model is installed: without it the app behaves as it did before the picker.
+    public var isInstalled: Bool {
+        let files = FileManager.default
+        return files.fileExists(atPath: package.path) && files.fileExists(atPath: labels.path) && files.fileExists(atPath: tokenizer.path)
+    }
+
+    /// The run's contract: the planner's shortlist size and folder name. Defaults when there is no contract.
+    public var contractValues: (shortlist: Int, planner: String) {
+        guard let data = try? Data(contentsOf: contract), let c = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let planner = c["planner"] as? [String: Any] else { return (PickerPolicy.shortlistSize, LocalModelConfig.trainedName) }
+        return ((planner["shortlist_size"] as? NSNumber)?.intValue ?? PickerPolicy.shortlistSize,
+                (planner["model"] as? String) ?? LocalModelConfig.trainedName)
+    }
+}
+
+/// The trained command picker, run with Core ML on this Mac (Neural Engine and CPU).
+///
+/// Model: inputs `input_ids` and `attention_mask`, Int32 [1, L]; outputs `intent_probs` [1, ids + 1] (`none` last),
+/// `multi_prob` [1], `mention_probs` [1, ids] and `tag_ids` Int32 [1, L]. See docs/LOCAL-MODEL.md.
+public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
+    public let name = "picker"
+    public let schema: PickerSchema
+    private let model: MLModel
+    public let tokenizer: PickerTokenizer
+    private let lock = NSLock()
+    /// The milliseconds of loading, for the log.
+    public let loadMs: Double
+
+    /// Nil when the model is not installed. Throws when it is there and cannot be read.
+    public static func installed(_ config: PickerConfig = .resolve()) throws -> CoreMLCommandPicker? {
+        guard config.isInstalled else { return nil }
+        return try CoreMLCommandPicker(config: config)
+    }
+
+    public init(config: PickerConfig, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) throws {
+        let start = Mono.now()
+        let schemaData = FileManager.default.fileExists(atPath: config.schema.path) ? try Data(contentsOf: config.schema) : nil
+        var schema = try PickerSchema(labels: try Data(contentsOf: config.labels), schema: schemaData)
+        schema.shortlistSize = config.contractValues.shortlist
+        self.schema = schema
+        tokenizer = try PickerTokenizer(contentsOf: config.tokenizer)
+        let options = MLModelConfiguration()
+        options.computeUnits = computeUnits
+        model = try MLModel(contentsOf: try Self.compiledModel(config), configuration: options)
+        loadMs = (Mono.now() - start) * 1000
+    }
+
+    /// The compiled model, kept in the user's caches after the first compile so later launches skip it.
+    static func compiledModel(_ config: PickerConfig) throws -> URL {
+        let files = FileManager.default
+        let manifest = config.package.appendingPathComponent("Manifest.json")
+        let stamp = (try? files.attributesOfItem(atPath: manifest.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        // FNV-1a of the path: stable across launches, unlike `hashValue`.
+        let place = config.package.path.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let key = String(UInt64(stamp * 1000), radix: 36) + "-" + String(place % 1_000_000_007, radix: 36)
+        let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory
+        let cached = caches.appendingPathComponent("SpaceWalk/Picker-\(key).mlmodelc", isDirectory: true)
+        if files.fileExists(atPath: cached.path) { return cached }
+        let temporary = try MLModel.compileModel(at: config.package)
+        do {
+            try files.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: temporary, to: cached)
+            return cached
+        } catch {
+            return temporary   // compiled again next launch
+        }
+    }
+
+    public func prewarm() { _ = try? pick("open notes") }
+
+    public func pick(_ text: String) throws -> PickerResult {
+        let start = Mono.now()
+        let length = schema.maxLength
+        let enc = tokenizer.encode(text, length: length)
+        let ids = try MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32)
+        let mask = try MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32)
+        for i in 0..<length { ids[i] = NSNumber(value: enc.ids[i]); mask[i] = NSNumber(value: enc.mask[i]) }
+        let input = try MLDictionaryFeatureProvider(dictionary: ["input_ids": MLFeatureValue(multiArray: ids),
+                                                                 "attention_mask": MLFeatureValue(multiArray: mask)])
+        let out = try lock.withLock { try model.prediction(from: input) }
+        guard let intent = out.featureValue(for: "intent_probs")?.multiArrayValue,
+              let multi = out.featureValue(for: "multi_prob")?.multiArrayValue,
+              let mention = out.featureValue(for: "mention_probs")?.multiArrayValue,
+              let tags = out.featureValue(for: "tag_ids")?.multiArrayValue else {
+            throw LocalModelError.runtimeFailed("the picker model gave no intent_probs, multi_prob, mention_probs or tag_ids")
+        }
+        let probs = Self.floats(intent), mentions = Self.floats(mention)
+        let n = schema.ids.count
+        guard probs.count >= n + 1 else { throw LocalModelError.runtimeFailed("the picker has \(probs.count) classes, labels say \(n + 1)") }
+        var best = 0
+        for i in 0..<n where probs[i] > probs[best] { best = i }
+        let order = mentions.indices.sorted { mentions[$0] > mentions[$1] }.prefix(schema.shortlistSize)
+        let tagIds = Self.floats(tags).map { Int($0.rounded()) }
+        return PickerResult(bestId: schema.ids[best], confidence: Double(probs[best]), noneProbability: Double(probs[n]),
+                            multi: Double(Self.floats(multi).first ?? 0), shortlist: order.compactMap { $0 < n ? schema.ids[$0] : nil },
+                            slots: schema.spans(text: enc.text, offsets: enc.offsets, tagIds: tagIds), ms: (Mono.now() - start) * 1000)
+    }
+
+    /// A model output as floats, whatever its element type.
+    static func floats(_ a: MLMultiArray) -> [Float] {
+        let count = a.count
+        switch a.dataType {
+        case .float32: return a.withUnsafeBufferPointer(ofType: Float.self) { Array($0.prefix(count)) }
+        case .float16: return a.withUnsafeBufferPointer(ofType: Float16.self) { $0.prefix(count).map(Float.init) }
+        case .int32: return a.withUnsafeBufferPointer(ofType: Int32.self) { $0.prefix(count).map(Float.init) }
+        case .double: return a.withUnsafeBufferPointer(ofType: Double.self) { $0.prefix(count).map(Float.init) }
+        default: return (0..<count).map { a[$0].floatValue }
+        }
+    }
+}

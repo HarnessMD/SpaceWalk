@@ -87,6 +87,9 @@ enum Usage {
                                       time the on-device planner model: cold load, first token and whole answer over N
                                       requests (default 50), a cancel, and memory. Nothing is sent anywhere and nothing acts.
                                       --gap-ms waits between requests, as real use does; --keydown prewarms after each wait
+      picker-score <testset.jsonl> [--model D] [--threshold F] [--planner] [--cpu] [--json] [--wrong F]
+                                      score the trained command picker as the app decides, with no screen, no clicks
+                                      and no hosted calls; prints the share decided on the Mac and the decide time
       help
 
     Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are a dry run, and goals and sessions refuse to start.

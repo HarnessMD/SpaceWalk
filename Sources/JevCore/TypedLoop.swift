@@ -88,6 +88,10 @@ public actor TypedLoop {
     private let stage: @Sendable (String) -> Void
     private let router: Router
     private let planner: any Planner
+    /// The trained command picker, when its model is installed: it reads the whole request before the rules do.
+    private let picker: (any CommandPicker)?
+    /// The trained on-device planner, for requests the picker flags as several steps.
+    private let localPlanner: (any Planner)?
     private let workflows: [any WorkflowRegistry]
     private let checklist: @Sendable (PlanChecklist) -> Void
     /// The newest look, to tell which route runs a plan's step.
@@ -106,15 +110,17 @@ public actor TypedLoop {
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
     ///   - stage: the name of what starts now ("Looking…", "Deciding…"), for the notch. Ours, never the user's words.
     ///   - planner, workflows: pick catalog workflows from the router's shortlist, and run the ones no older route runs.
+    ///   - picker, localPlanner: the trained on-device models. Nil (no model installed) keeps today's path exactly.
     ///   - checklist: a plan's steps as they tick, for the notch. Its labels can hold the user's words: never logged.
     ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
                 log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in }, stage: @escaping @Sendable (String) -> Void = { _ in },
                 checklist: @escaping @Sendable (PlanChecklist) -> Void = { _ in }, mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil },
-                router: Router = .shared, planner: any Planner = RulePlanner(), workflows: [any WorkflowRegistry] = WorkflowRegistries.standard, run: @escaping Run) {
+                router: Router = .shared, planner: any Planner = RulePlanner(), picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil,
+                workflows: [any WorkflowRegistry] = WorkflowRegistries.standard, run: @escaping Run) {
         self.log = log; self.notice = notice; self.stage = stage
-        self.router = router; self.planner = planner; self.workflows = workflows; self.checklist = checklist
+        self.router = router; self.planner = planner; self.picker = picker; self.localPlanner = localPlanner; self.workflows = workflows; self.checklist = checklist
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
@@ -183,6 +189,8 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        // The trained picker reads the whole request first, when it is installed.
+        if let picker, decider is EverydayDecider, let picked = await pickFirst(goal, picker, mine, dry, input, mark) { return picked }
         // Dictated words stay whole: "type milk and eggs" is one request.
         let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal, preservingPIM: decider is EverydayDecider)
         let multiple = clauses.count > 1
@@ -212,6 +220,8 @@ public actor TypedLoop {
         case workflow(PlanStep, PlanReferences)
         /// The words say the step; the route that takes them runs it. `tier` names that route for the timeline.
         case words(tier: String?)
+        /// The picker chose this workflow for the whole request. A registry runs it; where none can, today's path decides.
+        case picked(PlanStep)
     }
 
     private func go(_ raw: String, _ mine: Int, _ dryRun: Bool, _ input: Double, _ mark: Int, _ progress: inout Progress, mode: StepMode = .route) async -> End {
@@ -228,7 +238,8 @@ public actor TypedLoop {
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
 
         // A plan's workflow step is that workflow alone: the rest of the request's words open and close nothing.
-        let workflowStep = if case .workflow = mode { true } else { false }
+        let workflowStep = switch mode { case .workflow, .picked: true; default: false }
+        let picked = if case .picked = mode { true } else { false }
 
         if decider is EverydayDecider, !workflowStep, let flow = SystemWorkflow.match(raw) {
             let timeline = RequestTimeline.current
@@ -316,8 +327,9 @@ public actor TypedLoop {
         case .route: break
         case .workflow(let step, let verified): routeTried = true; routerTier = "plan_workflow"; plan = [step]; refs = verified
         case .words(let tier): routeTried = true; routerTier = tier
+        case .picked(let step): routeTried = true; routerTier = "picker"; plan = [step]
         }
-        let planStep = plan.first != nil
+        let planStep = plan.first != nil && !picked
         // A tab command said away from a browser goes to the browser used last, brought forward first. With none
         // running, "new tab" opens the default browser and anything else fails in one line: never an app's close or quit.
         var browserShown = false
@@ -804,6 +816,89 @@ extension TypedLoop {
         guard !seen.localOnly, opening == nil || first.id == "app.open" else { await feed.finish(invalid: false); return .none }
         RequestTimeline.current?.decided(tier: tier)
         return .plan(route, feed)
+    }
+
+    /// The trained picker on the whole request, before the rules. Nil: today's path decides, as it does without the model.
+    private func pickFirst(_ goal: String, _ picker: any CommandPicker, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
+        let timeline = RequestTimeline.current
+        let result: PickerResult
+        do { result = try picker.pick(goal) } catch {
+            log?.log("picker", ["error": .string("model_failed")])
+            return nil
+        }
+        timeline?.model("picker", ms: result.ms)
+        let resolver = SlotResolver(apps: apps)
+        var decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver)
+        func note(_ d: PickerDecision) {
+            // Ids, probabilities and tokens of ours; the slots are the user's words and stay out.
+            log?.log("picker", ["ms": .number((result.ms * 10).rounded() / 10), "id": .string(result.bestId),
+                                "p": .number((result.confidence * 1000).rounded() / 1000), "none": .number((result.noneProbability * 1000).rounded() / 1000),
+                                "multi": .number((result.multi * 1000).rounded() / 1000), "decision": .string(d.token)])
+        }
+        switch decision {
+        case .none:
+            note(decision)
+            timeline?.decided(tier: "picker")
+            let sentence = "SpaceWalk didn’t find anything it can do for that."
+            notice("Failed: " + sentence)
+            return because("picker_none", .failed(sentence))
+        case .multi(let ids):
+            note(decision)
+            guard let localPlanner else { return nil }
+            return await planPicked(goal, ids: ids, planner: localPlanner, mine, dry, mark)
+        case .unsure(let why) where !why.hasPrefix("slot:"):
+            note(decision)
+            return nil
+        default: break
+        }
+        // One workflow: look once, so the step is one this screen can run.
+        let front = await app()
+        await perception.prepareFirstLook(app: front)
+        let seen = await perception.observe(app: front)
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        guard !seen.unavailable, !seen.localOnly else { note(.unsure("screen")); return nil }
+        if case .unsure = decision {
+            // A slot the tags missed: the router's own slot parser for the same words.
+            let route = router.route(goal, screen: ScreenContext(seen), apps: apps)
+            decision = PickerPolicy.decide(result, schema: picker.schema, catalog: router.catalog, resolver: resolver, route: route)
+        }
+        guard case .workflow(let step) = decision else { note(decision); return nil }
+        var progress = Progress()
+        if WorkflowRegistries.localRoutes.contains(step.id) {
+            note(decision)
+            // Apps, Finder places, the site shortcuts and music: the route that already runs them takes the words.
+            RequestTimeline.current?.decided(tier: "picker")
+            return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "picker"))
+        }
+        guard workflows.candidate(id: step.id, slots: step.slots, on: seen) != nil else { note(.unsure("workflow_unavailable")); return nil }
+        note(decision)
+        lastSeen = seen
+        RequestTimeline.current?.decided(tier: "picker")
+        return await go(goal, mine, dry, input, mark, &progress, mode: .picked(step))
+    }
+
+    /// A request the picker flagged as several steps, planned by the on-device planner over the picker's shortlist.
+    /// Nil when it has no plan: today's path (the hosted model) decides.
+    private func planPicked(_ goal: String, ids: [String], planner: any Planner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
+        let front = await app()
+        await perception.prepareFirstLook(app: front)
+        let seen = await perception.observe(app: front)
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        guard !seen.unavailable, !seen.localOnly else { return nil }
+        lastSeen = seen
+        let context = ScreenContext(seen)
+        let route = PickerPolicy.route(ids, from: router.route(goal, screen: context, apps: apps), ms: 0)
+        let catalog = router.catalog, start = Mono.now()
+        let feed = PlanFeed(planner.stream(goal, shortlist: route, screen: ScreenSummary(context)),
+                            accept: { route.accepts($0, catalog: catalog, request: goal) }, changed: {})
+        let first: PlanStep? = if case .step(let step) = await feed.next(0) { step } else { nil }
+        let ms = (Mono.now() - start) * 1000
+        RequestTimeline.current?.model("local_planner", ms: ms)
+        log?.log("local_planner", ["ms": .number(ms.rounded()), "shortlist": .number(Double(ids.count)), "first": .string(first?.id ?? "")])
+        guard first != nil else { await feed.finish(invalid: false); return nil }
+        guard await isCurrent(mine, mark) else { await feed.finish(invalid: false); return .cancelled }
+        RequestTimeline.current?.decided(tier: "local_planner")
+        return await runPlan(goal, route: route, feed: feed, mine, dry, mark, already: 0)
     }
 
     /// The whole request planned at once, when it has more than one clause. Nil when the planner has no plan for it.
