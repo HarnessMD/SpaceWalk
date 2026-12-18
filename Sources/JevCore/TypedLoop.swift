@@ -85,6 +85,7 @@ public actor TypedLoop {
     private let dryRun: @Sendable () -> Bool
     private let log: RunLog?
     private let notice: @Sendable (String) -> Void
+    private let stage: @Sendable (String) -> Void
     private var pending: Task<StepDecisions, Error>?
     private var epoch = 0
     private var shown: [(action: Action, words: String)] = []
@@ -95,12 +96,13 @@ public actor TypedLoop {
     /// - Parameters:
     ///   - app: the app the task is pinned to, asked before every look. nil means the one in front.
     ///   - apps: the apps installed on this Mac, so the user can open one that is not in `Config.apps`.
+    ///   - stage: the name of what starts now ("Looking…", "Deciding…"), for the notch. Ours, never the user's words.
     ///   - dryRun: asked once, when a request starts. `run` shows steps and does nothing, so the screen never answers. Each action is shown
     ///     once, and the request ends with the list instead of `done` or `unchanged`.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: Limits = Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false,
-                log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in },
+                log: RunLog? = nil, notice: @escaping @Sendable (String) -> Void = { _ in }, stage: @escaping @Sendable (String) -> Void = { _ in },
                 mark: @escaping @Sendable () async -> Int = { 0 }, app: @escaping @Sendable () async -> AppIdentity? = { nil }, run: @escaping Run) {
-        self.log = log; self.notice = notice
+        self.log = log; self.notice = notice; self.stage = stage
         self.perception = perception; self.decider = decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.mark = mark; self.app = app; self.run = run; self.dryRun = dryRun
     }
 
@@ -113,6 +115,12 @@ public actor TypedLoop {
 
     /// How long a step waits for text that is still being read.
     static let textWaitS = 1.5
+
+    /// Notes the guard that fired, for `request_end`: a token of ours, never the user's words or the screen's.
+    private nonisolated func because(_ why: String, _ end: End) -> End {
+        RequestTimeline.current?.note(why: why)
+        return end
+    }
 
     private func isCurrent(_ mine: Int, _ before: Int) async -> Bool { await mark() == before && mine == epoch && !Task.isCancelled }
 
@@ -142,6 +150,10 @@ public actor TypedLoop {
         let result = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
         timer.cancel()
         let end: End = request.isCancelled && mine == epoch && !Task.isCancelled ? .timedOut : result
+        if end == .timedOut { RequestTimeline.current?.note(why: "request_limit:30000") }
+        if end == .cancelled {
+            RequestTimeline.current?.note(why: mine != epoch ? "superseded" : SpeechTiming.current?.cancelled == true ? "kept_speaking" : Task.isCancelled ? "task_cancelled" : "interrupted")
+        }
         running -= 1
         if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, end != .tooSlow, end != .timedOut, !shown.isEmpty else { return end }
@@ -198,6 +210,9 @@ public actor TypedLoop {
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
+            let timeline = RequestTimeline.current
+            timeline?.mark(.walkStart)
+            stage(last == nil ? "Looking…" : "Checking…")
             let seen: Observation
             var appOnly: Observation?
             if last == nil, opening != nil || closing {
@@ -213,10 +228,11 @@ public actor TypedLoop {
                 else { await perception.invalidate() }
                 seen = await perception.observe(app: front)
             }
+            timeline?.mark(.walkEnd)
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
             // An empty look is never put to the decider.
-            if seen.unavailable { return await isCurrent(mine, mark) ? .unreadable(app: seen.app.name) : .cancelled }
-            guard seen.app.bundleId != Config.lockScreenBundleId else { return .unreadable(app: seen.app.name) }
+            if seen.unavailable { return await isCurrent(mine, mark) ? because("app_unavailable", .unreadable(app: seen.app.name)) : .cancelled }
+            guard seen.app.bundleId != Config.lockScreenBundleId else { return because("protected:lock_screen", .unreadable(app: seen.app.name)) }
             if seen.localOnly {
                 localOnly = true
                 progress.goal = progress.goal?.replacingOccurrences(of: raw, with: "[local action]")
@@ -227,10 +243,10 @@ public actor TypedLoop {
             if let last {
                 changed = last.outcome.result.status == .acknowledged && last.outcome.verification.outcome != .failed &&
                     (!last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified)
-                if directInput { return changed ? .done : .unchanged }
+                if directInput { return changed ? .done : because("direct_input_no_change", .unchanged) }
                 if shortcut != nil {
                     if !changed {
-                        guard waits < limits.waits else { return .unchanged }
+                        guard waits < limits.waits else { return because("wait_limit:shortcut_no_change", .unchanged) }
                         waits += 1
                         try? await Task.sleep(for: .milliseconds(limits.waitMs))
                         continue
@@ -288,10 +304,14 @@ public actor TypedLoop {
                 let span = pick.payload.flatMap { spans.payload(text: $0)?.range }
                 if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: pick)) { return .cancelled }
                 guard await isCurrent(mine, mark) else { return .cancelled }
-                guard progress.count < min(12, limits.steps) else { return .tooManySteps }
+                guard progress.count < min(12, limits.steps) else { return because("step_limit:\(min(12, limits.steps))", .tooManySteps) }
+                timeline?.mark(.decisionStart); timeline?.mark(.decisionEnd)
+                timeline?.decided(tier: "local_shortcut")
                 let outcome = await run(Pick(candidate: pick, span: span, riskHigh: false, unsure: false, observation: seen,
                                              mark: mark, trigger: trigger, lastStepEnded: ended))
-                if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                timeline?.stepRan()
+                if outcome.verification.outcome == .verified { timeline?.changed(by: "verify", at: Mono.now()) }
+                if outcome.result.status == .failed { return because("step_failed", .failed(outcome.result.detail)) }
                 guard mine == epoch else { return .cancelled }
                 progress.count += 1
                 if dryRun { return .shown([pick.plainWords]) }
@@ -300,28 +320,31 @@ public actor TypedLoop {
                 directInput = true
                 last = (pick.action, outcome, seen, pick.action.kind)
                 noticed = await settle(from: nil, mine)
+                if let noticed { timeline?.changed(by: "screen", at: noticed) }
                 continue
             }
             if batch.candidates.isEmpty, let target = StepCandidates.closeTarget(raw, apps: apps, screen: seen) {
                 guard await isCurrent(mine, mark) else { return .cancelled }
                 switch target {
-                case .unavailable(let reason): return .closeUnavailable(reason)
+                case .unavailable(let reason): return because("close_unavailable", .closeUnavailable(reason))
                 case .app(let app):
                     // Protected targets are never offered. Ask the gate for its refusal locally.
                     let candidate = StepCandidates.quitCandidate(app, on: seen)
                     let request = GateRequest(action: .delegate(candidate), app: seen.app)
-                    if case .deny(let reason) = LockedListGate.judge(request) { return .closeUnavailable(reason) }
-                    return .closeUnavailable("SpaceWalk can’t close that app.")
+                    if case .deny(let reason) = LockedListGate.judge(request) { return because("close_gate_denied", .closeUnavailable(reason)) }
+                    return because("close_not_offered", .closeUnavailable("SpaceWalk can’t close that app."))
                 }
             }
             // Nothing to offer inside a blocked app. Asked anyway, the decider called it done.
-            if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? .blocked(app: seen.app.name) : .cancelled }
+            if last == nil, seen.unreadable, batch.candidates.isEmpty { return await isCurrent(mine, mark) ? because("protected:blocked_app", .blocked(app: seen.app.name)) : .cancelled }
             // Taken while the decider thinks, so it costs the step nothing.
             let needsFingerprint = appOnly == nil
             async let before = needsFingerprint && limits.settleMs > 0 ? perception.fingerprint(app: front) : nil
             let answer: StepDecisions
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
             defer { attempt?.record(in: log) }
+            timeline?.mark(.decisionStart)
+            var tier = "local_shortcut"
             if opening != nil || shortcut != nil {
                 answer = EverydayDecider.local(candidates.first.map { .candidate(id: $0.id) } ?? .wait, batch)
             } else if let local = StepCandidates.localClose(batch) {
@@ -330,7 +353,7 @@ public actor TypedLoop {
                 // A local shortcut may change focus. Keep the entire clause off the hosted path.
                 guard decider is EverydayDecider, let local = EverydayDecider.localDecision(batch) else {
                     log?.log("local_no_match", ["blackout": .bool(seen.blackedOut), "restricted_app": .bool(seen.unreadable)])
-                    return .unreadable(app: seen.app.name)
+                    return because("protected:\(seen.protectedFlag ?? "earlier_step"):no_local_match", .unreadable(app: seen.app.name))
                 }
                 answer = local
             } else {
@@ -338,6 +361,8 @@ public actor TypedLoop {
                     batch.observation.recentlyOnScreen = await perception.recentScreen(for: raw)
                     guard mine == epoch else { return .cancelled }
                 }
+                // Named only when a model is asked: a local answer is there before the name could be read.
+                stage("Deciding…")
                 do {
                     if let attempt {
                         let call = Task { [decider, batch] in try await attempt.decide(decider, batch) }
@@ -347,26 +372,39 @@ public actor TypedLoop {
                     } else {
                         answer = try await HostedStep.$localStep.withValue(true) { try await decider.decide(batch) }
                     }
+                    // The everyday shortcuts answer as "local"; anything else is the model behind them.
+                    if answer.backend != "local" { tier = (attempt == nil ? "local_decider:" : "hosted:") + answer.backend }
                 } catch {
+                    timeline?.mark(.decisionEnd)
+                    timeline?.decided(tier: (attempt == nil ? "local_decider:" : "hosted:") + decider.name)
                     guard await isCurrent(mine, mark), SpeechTiming.current?.cancelled != true else { return .cancelled }
-                    if case DeciderError.malformed = error { return .undecided }
-                    return attempt == nil ? .undecided : .tooSlow
+                    let kind = switch error as? DeciderError {
+                    case .unavailable: "unavailable"
+                    case .timedOut(let ms): "timeout:\(ms)"
+                    case .malformed: "malformed"
+                    case .cancelled: "cancelled"
+                    case nil: "other"
+                    }
+                    if case DeciderError.malformed = error { return because("malformed_answer", .undecided) }
+                    return because((attempt == nil ? "local_decider_" : "hosted_") + kind, attempt == nil ? .undecided : .tooSlow)
                 }
             }
+            timeline?.mark(.decisionEnd)
+            timeline?.decided(tier: tier)
             guard await isCurrent(mine, mark) else { return .cancelled }
             guard SpeechTiming.current?.cancelled != true else { return .cancelled }
-            guard answer.isConsistent(with: batch) else { return .undecided }
-            guard answer.forMe.value else { return .notForMe }
-            if last != nil, answer.taskDone.value || answer.action == .done { return changed ? .done : .unchanged }
+            guard answer.isConsistent(with: batch) else { return because("inconsistent_answer", .undecided) }
+            guard answer.forMe.value else { return because(String(format: "not_for_me:%.2f", answer.forMe.p), .notForMe) }
+            if last != nil, answer.taskDone.value || answer.action == .done { return changed ? .done : because("done_without_change", .unchanged) }
             // Before any step "done" is a guess, and it ended requests nobody had started. Only a site that is
             // in front already needs no step.
             if last == nil, answer.taskDone.value || answer.action == .done, Self.isAlreadyOpen(answer.action, batch) { return .alreadyOpen }
 
             switch answer.action {
-            case .done: return .unchanged
+            case .done: return because("done_before_any_step", .unchanged)
             case .askVision:
                 // It may be on the screen and not in the list, with its text still being read. Once per step.
-                guard !waitedForText else { return .needsVision }
+                guard !waitedForText else { return because("ask_vision:twice", .needsVision) }
                 waitedForText = true
                 let end = Mono.now() + Self.textWaitS
                 var text = await perception.screenText()
@@ -375,35 +413,35 @@ public actor TypedLoop {
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     text = await perception.screenText()
                 }
-                guard text == .new else { return await isCurrent(mine, mark) ? .needsVision : .cancelled }
+                guard text == .new else { return await isCurrent(mine, mark) ? because("ask_vision:no_new_text", .needsVision) : .cancelled }
             case .wait:
                 waits += 1
                 guard waits <= limits.waits else {
-                    if case .target(let target)? = shortcut?.first { return .missingTarget(target.name) }
-                    return .stuck
+                    if case .target(let target)? = shortcut?.first { return because("wait_limit:\(limits.waits):target_missing", .missingTarget(target.name)) }
+                    return because("wait_limit:\(limits.waits)", .stuck)
                 }
                 try? await Task.sleep(for: .milliseconds(limits.waitMs))
             case .candidate(let id):
-                guard answer.actionP >= Self.confidenceFloor else { return .undecided }
-                guard var pick = batch.candidates.first(where: { $0.id == id }) else { return .stuck }
-                if shortcut == nil, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return .stuck }
-                if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return .stuck }
+                guard answer.actionP >= Self.confidenceFloor else { return because(String(format: "low_confidence:%.2f", answer.actionP), .undecided) }
+                guard var pick = batch.candidates.first(where: { $0.id == id }) else { return because("no_candidate", .stuck) }
+                if shortcut == nil, case .clickElement = pick.action, let label = pick.label, !StepCandidates.authorized(label, by: raw) { return because("click_not_in_words", .stuck) }
+                if case .pressEnter = pick.action, Set(StepCandidates.tokens(raw)).isDisjoint(with: ["enter", "return", "send", "submit", "search", "find", "google", "look", "play"]) { return because("enter_not_in_words", .stuck) }
                 let span = spans.payload(text: answer.textSpan ?? pick.payload ?? "")
                 if case .typeText(_, let placement) = pick.action {
-                    guard let span else { return .stuck }
+                    guard let span else { return because("no_text_span", .stuck) }
                     pick.action = .typeText(text: span.text, placement: placement)
                     pick.payload = span.text
                 }
-                if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return .stuck }
-                if dryRun, shown.dropFirst(shownStart).contains(where: { $0.action == pick.action }) { return .stuck }
+                if let last, last.action == pick.action, !pick.action.repeatable, last.before.sameScreen(as: seen) { return because("same_action_same_screen", .stuck) }
+                if dryRun, shown.dropFirst(shownStart).contains(where: { $0.action == pick.action }) { return because("dry_run_repeat", .stuck) }
                 let key = Self.key(pick, on: seen), range = pick.action.types ? span?.range : nil
-                if let key, acted.contains(key) { return .repeated }
+                if let key, acted.contains(key) { return because("repeat_action", .repeated) }
                 if let range, let before = typed.first(where: { $0.overlaps(range) }) {
                     // The words are in and nothing was asked for after them: there is nothing left to do.
                     if let last, last.action.types, changed, last.outcome.verification.outcome != .failed, Self.nothingAfter(before, in: raw) { return .done }
-                    return .repeated
+                    return because("repeat_text", .repeated)
                 }
-                guard progress.count < min(12, limits.steps) else { return .tooManySteps }
+                guard progress.count < min(12, limits.steps) else { return because("step_limit:\(min(12, limits.steps))", .tooManySteps) }
                 if let speech = SpeechTiming.current {
                     guard await speech.waitIfNeeded(for: pick), await isCurrent(mine, mark) else { return .cancelled }
                 }
@@ -413,13 +451,16 @@ public actor TypedLoop {
                 progress.count += 1
                 steps += 1; waits = 0; emptyLooks = 0; waitedForText = false
                 ended = Mono.now()
+                timeline?.stepRan()
+                if !dryRun, outcome.verification.outcome == .verified, let ended { timeline?.changed(by: "verify", at: ended) }
                 guard mine == epoch else { return .cancelled }
+                let unverified = outcome.verification.outcome == .failed ? "verification_failed:\(outcome.verification.evidence.rawValue)" : "step_\(outcome.result.status.rawValue)"
                 // A No from the user, a refusal and a failure all end the request: none is retried.
-                if outcome.result.status == .failed { return .failed(outcome.result.detail) }
+                if outcome.result.status == .failed { return because(unverified, .failed(outcome.result.detail)) }
                 let description = localOnly ? pick.action.kind : DeciderPromptBuilder.stepText(pick, rows: DeciderPromptBuilder.repeatedControls(in: seen))
                 progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
                 if !dryRun, progress.goal != nil,
-                   outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return .unchanged }
+                   outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return because(unverified, .unchanged) }
                 if shortcut != nil {
                     if dryRun {
                         shown.append((pick.action, pick.plainWords))
@@ -427,7 +468,7 @@ public actor TypedLoop {
                         return .shown(shown.map(\.words))
                     }
                     guard outcome.result.status == .acknowledged, outcome.verification.outcome != .failed else {
-                        return .failed(outcome.result.detail)
+                        return because(unverified, .failed(outcome.result.detail))
                     }
                     if case .target(.popular)? = shortcut?.first { progress.sortedVideos = true }
                     shortcut?.removeFirst()
@@ -438,18 +479,19 @@ public actor TypedLoop {
                 if !dryRun, appOnly != nil, pick.action.isAppCommand {
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     return outcome.result.status == .acknowledged && outcome.verification.outcome == .verified
-                        ? .done : .failed(outcome.result.detail)
+                        ? .done : because("app_command_unverified", .failed(outcome.result.detail))
                 }
                 if let key { acted.insert(key) }
                 if let range { typed.append(range) }
                 last = (pick.action, outcome, seen, description)
                 if dryRun {
                     shown.append((pick.action, pick.plainWords))
-                    if pick.action.leavesTheScreen { return .stuck }
+                    if pick.action.leavesTheScreen { return because("dry_run_leaves_screen", .stuck) }
                 }
                 // A second Return, Escape or Back is never caught as a repeat. The field it left and a short quiet
                 // must not pass for its result, so these get the whole wait.
                 noticed = await settle(from: pick.action.needsFullSettle ? nil : await before, mine)
+                if let noticed { timeline?.changed(by: "screen", at: noticed) }
             }
             guard mine == epoch else { return .cancelled }
             if case .candidate = answer.action { since = ended ?? Mono.now() }

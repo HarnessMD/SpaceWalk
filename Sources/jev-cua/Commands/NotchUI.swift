@@ -20,7 +20,10 @@ final class NotchWindow: NSObject, OverlayRenderer {
     var stopped = false { didSet { if oldValue != stopped { update() } } }
     var microphoneApp: String? { didSet { if oldValue != microphoneApp { update() } } }
     /// What the panel's request is doing now. Shown with Stop from its start to its end.
-    var task: String? { didSet { if oldValue != task { update() } } }
+    var task: String? { didSet { if oldValue != task { if task != nil { heard = false }; update() } } }
+    /// The talk key came up after something was said, and the request has not started yet: the words it has
+    /// so far, with the spinner. Set within a frame of the key, long before the words are final.
+    var heard = false { didSet { if oldValue != heard { update() } } }
     private let button = NSButton()
     private let modeButton = NSButton()
     weak var handsFree: HandsFree? { didSet { updateMode() } }
@@ -179,6 +182,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     /// The panel's request has ended: a tick, "Finished" when a step could not be checked, or why it was not done.
     /// The window may be closed, so a reason stays longer.
     func finish(_ notice: String?, unverified: Bool) {
+        heard = false
         transient = notice ?? (unverified ? "Finished" : "Done")
         done = notice != nil ? false : unverified ? nil : true
         scheduleFold(seconds: notice == "Stopped" ? 2 : notice == nil ? 1.8 : 4)
@@ -194,6 +198,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         var off = false
         var glyph = ""
         var color: NSColor = .systemYellow
+        var busy = false
         action = nil
         if model.pending != nil {
             text = "Waiting for your Yes"
@@ -215,6 +220,10 @@ final class NotchWindow: NSObject, OverlayRenderer {
             text = task
             label = "Stop"
             action = onStop
+        } else if heard {
+            hearing = !model.rawText.isEmpty   // the newest words stay in view
+            text = model.rawText.isEmpty ? "Got it" : model.rawText
+            busy = true
         } else if model.badgeCount > 0 {
             text = "Say a number from 1 to \(model.badgeCount)"
         } else if callPaused && transient == nil {
@@ -279,22 +288,22 @@ final class NotchWindow: NSObject, OverlayRenderer {
         line.stringValue = text ?? ""
         line.lineBreakMode = hearing ? .byTruncatingHead : .byTruncatingTail   // the newest words, else the start
         line.isHidden = !open
-        meter.isHidden = !hearing
+        meter.isHidden = !hearing || busy
         meter.level = reduced ? 0.03 : model.level
         button.isHidden = action == nil
-        let working = label == "Stop"
+        let working = label == "Stop" || busy
         spinner.spinning = working && !reduced
         if working && reduced { glyph = "•"; color = .systemPurple }
         symbol.stringValue = glyph
         symbol.textColor = color
         symbol.isHidden = glyph.isEmpty
-        button.title = working ? "■ Stop" : label
+        button.title = label == "Stop" ? "■ Stop" : label
         button.setAccessibilityLabel(label == "Show" ? "Show confirmation" : label)
         button.contentTintColor = label == "Stop" ? NSColor(srgbRed: 1, green: 0.47, blue: 0.47, alpha: 1) : .white
         let modeWidth: CGFloat = showMode ? ceil(modeButton.intrinsicContentSize.width) + 12 : 0
         let actionWidth: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
         let trailing = actionWidth + modeWidth
-        let leading: CGFloat = hearing ? 40 : (working || !glyph.isEmpty ? 34 : 14)
+        let leading: CGFloat = working || !glyph.isEmpty ? 34 : (hearing ? 40 : 14)
         let width = open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
         let height = band + (open ? 28 : off ? 0 : 6)
         let frame = NSRect(x: screen.frame.midX - width / 2, y: screen.frame.maxY - height,

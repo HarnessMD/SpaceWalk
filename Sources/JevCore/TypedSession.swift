@@ -35,8 +35,10 @@ public actor TypedSession: Replanning {
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
-            let id = Ident.make("d"), at = Mono.now()
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }) { pick in
+            let id = Ident.make("d"), at = Mono.now(), timeline = RequestTimeline.current
+            // Named the moment it is picked: the runner's own look and the cursor's travel come after.
+            onEvent(.stage(pick.candidate.plainWords))
             // Opening an app or choosing a menu command moves no cursor: say it, and leave time to read it.
             if mode.isDryRun, pick.candidate.targetElementId == nil {
                 onEvent(.agentCursor(AgentCursorState(.acting, label: pick.candidate.plainWords)))
@@ -44,6 +46,7 @@ public actor TypedSession: Replanning {
             }
             let speech = SpeechTiming.current
             mode.stepBegins { [dry = mode.isDryRun] first in
+                timeline?.mark(.action, at: first.at)
                 if !dry, let log { speech?.input(log, at: first.at) }
                 // since_last_step_ms has the whole gap between two steps in it: the wait, the look and the decision.
                 log?.log("first_input", ["since_last_step_ms": pick.lastStepEnded.map { .number((first.at - $0) * 1000) } ?? .null,
@@ -69,26 +72,31 @@ public actor TypedSession: Replanning {
     public func replan(_ instruction: String) async {
         let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
-        await begin { await $0.start(instruction, input: input) }
+        await begin(input) { await $0.start(instruction, input: input) }
     }
     public func continueTask() async {
         let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["resumed": .bool(true), "dry_run": .bool(dryRun())])
-        await begin { await $0.resume(input: input) }
+        await begin(input) { await $0.resume(input: input) }
     }
 
     /// One request at a time: the one before is told to stop, and its step in flight ends first.
-    private func begin(_ work: @escaping @Sendable (TypedLoop) async -> TypedLoop.End) async {
+    private func begin(_ input: Double, _ work: @escaping @Sendable (TypedLoop) async -> TypedLoop.End) async {
         guard let loop = loop.withLock({ $0 }) else { return }
+        // The voice loop started one when the key came up or the phrase ended. A typed request starts its own here.
+        let heard = RequestTimeline.current
+        let timeline = heard?.take() == true ? heard! : RequestTimeline(origin: input, source: .typed)
         requests += 1
         let mine = requests
         await loop.stop()
         await current?.value
         guard mine == requests else { return }
         mode.set(dryRun: dryRun())
-        let task = Task { [onEvent, log] in
-            let end = await work(loop)
-            log?.log("request_end", ["end": .string(Self.token(for: end))])
+        let task = Task { [onEvent, log, dry = mode.isDryRun] in
+            let end = await RequestTimeline.$current.withValue(timeline) { await work(loop) }
+            let token = Self.token(for: end), why = Self.why(for: end, noted: timeline.why)
+            log?.log("request_end", ["end": .string(token), "why": why.map(JSONValue.string) ?? .null])
+            log?.log("timeline", timeline.fields(end: token, why: why, dryRun: dry))
             if let sentence = Self.sentence(for: end) {
                 switch end {
                 case .shown, .alreadyOpen: onEvent(.notice(sentence))
@@ -112,6 +120,24 @@ public actor TypedSession: Replanning {
         case .blocked: "blocked"
         case .closeUnavailable: "close_unavailable"
         default: "\(end)"
+        }
+    }
+
+    /// Which guard ended a request that was not done, as `name` or `name:value`: the one the loop or the runner
+    /// noted, else the end's own name. A token of ours, never the user's words. Nil for a request that was done.
+    static func why(for end: TypedLoop.End, noted: String?) -> String? {
+        switch end {
+        case .done: nil
+        case .shown: "dry_run"
+        case .alreadyOpen: "already_open"
+        case .cancelled: noted ?? "cancelled"
+        case .notForMe: noted ?? "not_for_me"
+        case .needsVision: noted ?? "ask_vision"
+        case .tooManySteps: noted ?? "step_limit"
+        case .tooSlow: noted ?? "hosted_timeout"
+        case .timedOut: noted ?? "request_limit:30000"
+        case .missingTarget: noted ?? "wait_limit:target_missing"
+        default: noted ?? token(for: end)
         }
     }
 

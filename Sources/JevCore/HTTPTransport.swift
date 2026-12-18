@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Minimal HTTP transport boundary so hosted `Decider` adapters (`JevClient`, `GPT6LunaClient`)
 /// run against `URLSession` in production and deterministic recorded HTTP responses in tests,
@@ -39,7 +40,11 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            let (data, resp) = try await session.data(for: request)
+            // Only inside a request that is being timed. The answer itself is read the same way either way.
+            let timeline = RequestTimeline.current
+            let meter = timeline.map { _ in FirstByte() }
+            let (data, resp) = try await session.data(for: request, delegate: meter)
+            if let began = meter?.at.withLock({ $0 }) { timeline?.mark(.firstByte, at: Mono.now() - Date().timeIntervalSince(began)) }
             guard let http = resp as? HTTPURLResponse else {
                 throw HTTPTransportError.nonHTTPResponse
             }
@@ -55,6 +60,15 @@ public final class URLSessionHTTPTransport: HTTPTransport, Sendable {
         } catch {
             throw HTTPTransportError.network(String(describing: error))
         }
+    }
+}
+
+/// When the first byte of the answer came in, from the system's own measurement of the call.
+private final class FirstByte: NSObject, URLSessionTaskDelegate, Sendable {
+    let at = Mutex<Date?>(nil)
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let began = metrics.transactionMetrics.last?.responseStartDate
+        at.withLock { $0 = began }
     }
 }
 
