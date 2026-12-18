@@ -39,7 +39,7 @@ extension ComposeTask {
         }) else { return false }
         let isFocused = AX.focusedElement(pid: app.pid).map { CFEqual($0, body) } ?? false
         try bind(body, requireFocus: isFocused)
-        if !plan.reply && !plan.forward && !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if plan.id != "gmail.send" && !plan.reply && !plan.forward && !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw PIMFailure("not_empty", "The editor already contains text.")
         }
         return true
@@ -47,6 +47,20 @@ extension ComposeTask {
 
     func webMail() async throws {
         let gmail = plan.target == "Gmail"
+        if plan.id == "gmail.send" {
+            // Never switch drafts or tabs to send. Require the user's focused, nonempty body.
+            guard Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid), rightSite(web) else {
+                throw PIMFailure("draft", "Focus the Gmail draft to send.")
+            }
+            page = web
+            guard try bindBody(), focused, !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let send = try button(web, "send") else { throw WritingError.interrupted }
+            try check()
+            guard let editor, AX.focusedElement(pid: app.pid).map({ CFEqual($0, editor) }) == true,
+                  AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
+            try await wait { AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == "" }
+            return
+        }
         if plan.reply || plan.forward {
             guard Browser.isBrowser(app.bundleId), let web = Browser.webArea(pid: app.pid), rightSite(web) else {
                 throw PIMFailure("thread", "Open the email to reply to or forward first.")
@@ -57,13 +71,21 @@ extension ComposeTask {
             }
             try check()
             guard AX.press(control) else { throw WritingError.interrupted }
+        } else if gmail, try await gmailTab() {
+            if plan.id == "gmail.inbox" { return }
+            guard let page, let compose = try button(page, "compose") else {
+                throw PIMFailure("compose", "Couldn’t identify Gmail’s Compose button.")
+            }
+            try check()
+            guard AX.press(compose) else { throw WritingError.interrupted }
         } else {
             // Only a fixed URL enters browser history. Fill the headers locally.
-            let url = URL(string: gmail ? "https://mail.google.com/mail/?view=cm&fs=1" :
+            let url = URL(string: plan.id == "gmail.inbox" ? "https://mail.google.com/mail/" : gmail ? "https://mail.google.com/mail/?view=cm&fs=1" :
                                           "https://outlook.office.com/mail/deeplink/compose")
             let previous = Browser.isBrowser(app.bundleId) ? Browser.webArea(pid: app.pid) : nil
             try check()
-            guard let link = url, await Apps.open(url: link, inAppAt: nil) else { throw PIMFailure("launch", "Couldn’t open web mail.") }
+            let browser = app.bundleId == "com.google.Chrome" ? Apps.url(bundleId: app.bundleId, name: "") : nil
+            guard let link = url, await Apps.open(url: link, inAppAt: browser) else { throw PIMFailure("launch", "Couldn’t open web mail.") }
             try await wait {
                 let front = Apps.frontmost()
                 guard Browser.isBrowser(front.bundleId), let web = Browser.webArea(pid: front.pid),
@@ -73,6 +95,7 @@ extension ComposeTask {
                 return true
             }
         }
+        if plan.id == "gmail.inbox" { try check(); return }
         guard let page else { throw WritingError.interrupted }
         if !plan.reply {
             try await wait {

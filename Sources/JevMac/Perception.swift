@@ -631,9 +631,14 @@ public final class PerceptionWatcher {
             MainActor.assumeIsolated { self?.smallChange() }
         }
         let nc = NSWorkspace.shared.notificationCenter
+        RecentApps.record(NSWorkspace.shared.frontmostApplication)
         tokens.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier ?? 0
-            Task { @MainActor in self?.app.attach(pid: pid); await self?.changed() }
+            Task { @MainActor in
+                RecentApps.record(NSRunningApplication(processIdentifier: pid))
+                self?.app.attach(pid: pid)
+                await self?.changed()
+            }
         })
         app.attach(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
     }

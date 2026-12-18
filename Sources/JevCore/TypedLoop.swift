@@ -222,22 +222,68 @@ public actor TypedLoop {
     private func compose(_ plan: ComposeRequest, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
         let seen = await perception.observe(app: await app())
         let candidate = PIMWorkflow.compose(plan).candidate(on: seen)
+        return await localStep(candidate, on: seen, tier: plan.instruction == nil ? "local_compose" : "compose",
+                               steps: plan.steps, mine, dry, mark)
+    }
+
+    private func localStep(_ candidate: Candidate, on seen: Observation, tier: String, steps: [String],
+                           _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
         if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
         guard await isCurrent(mine, mark) else { return .cancelled }
-        RequestTimeline.current?.decided(tier: plan.instruction == nil ? "local_compose" : "compose")
+        RequestTimeline.current?.decided(tier: tier)
         let out = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
                                  observation: seen, mark: mark))
         RequestTimeline.current?.stepRan()
         guard await isCurrent(mine, mark) else { return .cancelled }
         guard out.result.status == .acknowledged else { return .failed(out.result.detail) }
         if dry {
-            shown.append(contentsOf: plan.steps.map { (candidate.action, $0) })
-            return .shown(plan.steps)
+            shown.append(contentsOf: steps.map { (candidate.action, $0) })
+            return .shown(steps)
         }
         return out.verification.outcome == .verified ? .done : .unchanged
     }
 
+    private func video(_ target: SiteTarget, _ seen: Observation, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
+        guard !seen.localOnly, !seen.unavailable,
+              let candidate = await SiteShortcuts.Step.target(target).candidate(on: seen, using: perception)
+        else { return .missingTarget(target.name) }
+        return await localStep(candidate, on: seen, tier: "local_shortcut", steps: [target.step], mine, dry, mark)
+    }
+
+    private func mail(_ route: MailRoute, _ goal: String, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
+        let seen = await perception.observe(app: await app())
+        let words = SpokenCommand.shortcut(goal).lowercased()
+            .replacingOccurrences(of: #"\S+@\S+"#, with: "recipient", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+(?:body|saying|that says)\b.*"#, with: "", options: .regularExpression)
+        let gmail: Bool
+        if words.range(of: #"\bg\s?mail\b"#, options: .regularExpression) != nil || seen.pageHost == "mail.google.com" {
+            gmail = true
+        } else if words.contains("apple mail") {
+            gmail = false
+        } else {
+            gmail = await (perception as? any MailResolving)?.prefersGmail(on: seen) ?? false
+        }
+        let flow = route.workflow(gmail: gmail)
+        let steps: [String], tier: String
+        if case .compose(let request) = flow {
+            steps = request.steps
+            tier = request.instruction == nil ? "local_compose" : "compose"
+        } else {
+            steps = [flow.label]
+            tier = "local_shortcut"
+        }
+        return await localStep(flow.candidate(on: seen), on: seen, tier: tier, steps: steps, mine, dry, mark)
+    }
+
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        // Exact mail, previous-app and lock requests are local: decide them before the picker can call them unsure.
+        if decider is EverydayDecider, let route = MailRoute.match(goal) {
+            return await mail(route, goal, mine, dry, mark)
+        }
+        if decider is EverydayDecider, let flow = SystemWorkflow.match(goal), flow == .previousApp || flow == .lock {
+            var progress = Progress()
+            return await go(goal, mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+        }
         // A route head decides on the entire transcript, before local composition or clause splitting.
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
         if picker != nil { RequestTimeline.current?.mark(.decisionStart) }
@@ -259,6 +305,13 @@ public actor TypedLoop {
            let picker, first.confidence < picker.schema.threshold, let decision = unsure(goal, first) { return decision }
         if decider is EverydayDecider, let request = ComposeRequest.match(goal) {
             return await compose(request, mine, dry, mark)
+        }
+        // A title must survive the picker and take precedence over generic web.button.
+        if decider is EverydayDecider, let target = SiteShortcuts.video(goal) {
+            let seen = await perception.observe(app: await app())
+            if ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(seen.pageHost) {
+                return await video(target, seen, mine, dry, mark)
+            }
         }
         // Dictated words stay whole: "type milk and eggs" is one request.
         let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal, preservingPIM: decider is EverydayDecider)
@@ -336,7 +389,7 @@ public actor TypedLoop {
             timeline?.mark(.walkStart)
             let seen = await perception.observeApp(await app())
             timeline?.mark(.walkEnd)
-            guard !seen.unavailable, !seen.blackedOut, seen.app.bundleId != Config.lockScreenBundleId else {
+            guard !seen.unavailable, flow == .lock || !seen.blackedOut, seen.app.bundleId != Config.lockScreenBundleId else {
                 return because("system_unavailable", .unreadable(app: seen.app.name))
             }
             let candidate = flow.candidate(on: seen)
@@ -1130,7 +1183,7 @@ extension TypedLoop {
     private static func irreversible(_ c: Candidate, on seen: Observation) -> Bool {
         switch c.action {
         case .pressEnter: return true
-        case .pim(.compose(let request)): return request.send
+        case .pim(.compose(let request)): return request.send || request.id == "gmail.send"
         case .clickElement(let id):
             guard let text = seen.element(id: id)?.text, !text.isEmpty else { return true }
             return !StepRunner.repeatable(text.lowercased()) || Config.isDenied(text: text)
@@ -1182,6 +1235,14 @@ extension TypedLoop {
         }
         guard case .workflow(let step) = decision else { note(decision); return unsure(goal, result) }
         timeline?.mark(.decisionEnd)
+        if step.id == "yt.first", ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(seen.pageHost) {
+            note(decision)
+            return await video(SiteShortcuts.video(goal) ?? .video(sorted: false), seen, mine, dry, mark)
+        }
+        if step.id == "mail.check" || step.id == "gmail.inbox" {
+            note(decision)
+            return await mail(.inbox, step.id == "gmail.inbox" ? "gmail" : goal, mine, dry, mark)
+        }
         if WritingCatalog.targets[step.id] != nil, let request = ComposeRequest.match(goal, hint: step.id) {
             note(decision)
             return await compose(request, mine, dry, mark)
