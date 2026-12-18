@@ -99,7 +99,7 @@ extension StepCandidates {
 extension Action {
     var isAppCommand: Bool {
         switch self {
-        case .openApp, .closeApp, .openFolder: true
+        case .pim, .openApp, .closeApp, .openFolder: true
         default: false
         }
     }

@@ -82,6 +82,16 @@ public actor MacExecutor: Executing {
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
                 return outcome(candidate, t0, .failed, reason.detail, .failed, .none, "", "")
             }
+        case .pim(let flow):
+            do {
+                let task = PIMTask(workflow: flow, origin: observation.app, enabled: { self.mode == .live })
+                let evidence = try await task.perform()
+                return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch {
+                let failure = error as? PIMFailure ?? PIMFailure("interrupted", "The action was interrupted.")
+                RequestTimeline.current?.note(why: flow.id + ":" + failure.token)
+                return outcome(candidate, t0, .failed, failure.detail, .failed, .none, "", "")
+            }
         case .spotifySearch(let query):
             if let control = candidate.spotifyControl {
                 if control == .nowPlayingPlay || control == .nowPlayingPause {

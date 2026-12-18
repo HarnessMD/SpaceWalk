@@ -180,6 +180,7 @@ public enum TextPlacement: String, Codable, Sendable {
 /// Every executable action with all its arguments. Built by code from Jev's option picks.
 public enum Action: Codable, Sendable, Equatable {
     case workflow(BrowserEditWorkflow)
+    case pim(PIMWorkflow)
     case spotifySearch(query: String)
     case openFolder(name: String)
     case openFile(query: String, imagesOnly: Bool)
@@ -211,6 +212,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var kind: String {
         switch self {
         case .workflow(let flow): flow.id
+        case .pim(let flow): flow.id
         case .spotifySearch: "spotify_search"
         case .openFolder: "open_folder"
         case .openFile: "open_file"
@@ -233,7 +235,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var tier: RiskTier {
         switch self {
         case .workflow(.link), .workflow(.button): .gated
-        case .workflow, .typeText, .menuItem: .medium
+        case .workflow, .pim, .typeText, .menuItem: .medium
         case .clickElement, .pressEnter: .gated
         default: .low
         }
@@ -243,6 +245,7 @@ public enum Action: Codable, Sendable, Equatable {
     public var summary: String {
         switch self {
         case .workflow(let flow): flow.id
+        case .pim(let flow): flow.id
         case .spotifySearch(let name): "spotify_search \(name)"
         case .openFolder(let name): "open_folder \(name)"
         case .openFile(let name, _): "open_file \(name)"
@@ -272,6 +275,7 @@ extension Action {
         func q(_ t: String) -> String { "“\(t.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))”" }
         switch self {
         case .workflow(let flow): return flow.label
+        case .pim(let flow): return flow.label
         case .spotifySearch(let name): return "Search Spotify for \(name)"
         case .openFolder(let name): return "Open \(name) in Finder"
         case .openFile(let name, _): return "Find file \(name)"

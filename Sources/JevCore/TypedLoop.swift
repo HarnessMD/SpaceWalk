@@ -178,12 +178,12 @@ public actor TypedLoop {
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
         // Dictated words stay whole: "type milk and eggs" is one request.
-        let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal)
+        let clauses = router.keepsWhole(goal) ? [goal] : Questions.goalClauses(goal, preservingPIM: decider is EverydayDecider)
         let multiple = clauses.count > 1
         // A later hosted clause must never receive an earlier literal through wholeGoal.
         var progress = Progress(goal: multiple ? goal : nil)
         if multiple, decider is EverydayDecider {
-            let redacted = clauses.map { BrowserEditWorkflow.match($0) == nil ? $0 : "[local action]" }
+            let redacted = clauses.map { BrowserEditWorkflow.match($0) == nil && PIMWorkflow.parse($0) == nil ? $0 : "[local action]" }
             if redacted != clauses { progress.goal = redacted.joined(separator: " then ") }
         }
         var end = End.stuck
@@ -207,6 +207,42 @@ public actor TypedLoop {
         let shownStart = shown.count
         var changed = false, steps = 0, waits = 0, emptyLooks = 0, waitedForText = false
         var trigger = Trigger(kind: .request, at: now), previous: Observation?, noticed: Double?, ended: Double?
+
+        if decider is EverydayDecider, let match = PIMWorkflow.parse(raw) {
+            let timeline = RequestTimeline.current
+            timeline?.mark(.decisionStart)
+            timeline?.decided(tier: "local_shortcut")
+            guard let flow = PIMWorkflow(id: match.id, slots: match.slots) else {
+                return because(match.id + ":invalid_slots", .failed("I couldn’t resolve the details of that request."))
+            }
+            timeline?.mark(.decisionEnd)
+            let seen = await perception.observeApp(await app())
+            guard !seen.unavailable, !seen.blackedOut, seen.app.bundleId != Config.lockScreenBundleId else {
+                return because(match.id + ":unavailable", .failed("The app is unavailable."))
+            }
+            let candidate = flow.candidate(on: seen)
+            if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            guard progress.count < min(12, limits.steps) else { return because("step_limit", .tooManySteps) }
+            let outcome = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
+                                         observation: seen, mark: mark, trigger: trigger))
+            timeline?.stepRan()
+            guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            guard outcome.result.status == .acknowledged else {
+                return because(match.id + ":failed", .failed(outcome.result.detail))
+            }
+            if dryRun {
+                shown.append((candidate.action, candidate.plainWords))
+                return .shown(shown.map(\.words))
+            }
+            guard outcome.verification.outcome == .verified else {
+                return because(match.id + ":unverified", .failed("I couldn’t verify the result."))
+            }
+            timeline?.changed(by: "verify", at: Mono.now())
+            progress.count += 1
+            progress.results.append(match.id + " verified")
+            return .done
+        }
 
         let workflow = decider is EverydayDecider ? BrowserEditWorkflow.match(raw) : nil
         var opening: Action?
