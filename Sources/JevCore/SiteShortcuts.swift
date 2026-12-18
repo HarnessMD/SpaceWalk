@@ -47,7 +47,7 @@ enum SiteShortcuts {
     }
 
     static func plan(_ raw: String, host: String?) -> [Step]? {
-        let request = SpokenCommand.request(in: raw) ?? raw
+        let request = SpokenCommand.shortcut(raw)
         let clauses = Questions.goalClauses(request)
         guard let first = clauses.first else { return nil }
         let phrase = first.trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
@@ -88,6 +88,9 @@ enum SiteShortcuts {
         guard rest.isEmpty else { return nil }
         if let creator = capture(#"^(?:(?:play|open|find) )?(?:the )?most popular (.+?) video on youtube$"#) {
             return [.search("youtube", creator, Config.viewsFilter), .target(.video(sorted: false))]
+        }
+        if let query = capture(#"^search youtube for (.+)$"#) {
+            return [.search("youtube", query, "")]
         }
         if let query = capture(#"^play (.+) on youtube$"#) {
             return [.search("youtube", query, ""), .target(.video(sorted: false))]

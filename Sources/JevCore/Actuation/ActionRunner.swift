@@ -344,7 +344,14 @@ public actor ActionRunner {
             if step.decided?.fromPixels == true { await perception.rereadText() }
             await perception.invalidate()
         }
-        var observation = await look(repinTo == nil ? pinnedApp ?? step.app : nil)
+        let pin = repinTo == nil ? pinnedApp ?? step.app : nil
+        var observation: Observation
+        switch step.action {
+        case .delegate(let candidate) where candidate.action.isAppCommand:
+            observation = await perception.observeApp(allowPointer ? nil : pin)
+        default:
+            observation = await look(pin)
+        }
         // 0. The step must act in the task's app, on the element it was decided for.
         if let expected = repinTo {
             repinTo = nil
@@ -426,7 +433,6 @@ public actor ActionRunner {
                 // Nothing to point at (opening an app, a menu command): the panel and the notch still name the step.
                 cursor(AgentCursorState(.acting, label: plain))
             }
-            guard HostedStep.current?.allowsStart() != false else { return .refused("The step took too long.") }
             guard SpeechTiming.current?.claim() != false else { return .cancelled("You kept speaking.") }
             ownActivationUntil = .infinity
             HostedStep.current?.started(at: Mono.now())
@@ -580,7 +586,6 @@ public actor ActionRunner {
 
     /// Sends one click, then watches the window for a second and a half.
     private func send(_ click: InputEvent, to spot: ClearText, label: String, plain: String?, started: Int) async -> Outcome {
-        guard HostedStep.current?.allowsStart() != false else { return .refused("The step took too long.") }
         let sentAt = Mono.now()
         do {
             try await sink.post(click)
@@ -894,9 +899,6 @@ public actor ActionRunner {
                 return .outcome(.cancelled(cutDuring))
             }
             for event in group {
-                if posted == 0, HostedStep.current?.allowsStart() == false {
-                    return .outcome(.refused("The step took too long."))
-                }
                 if posted == 0, SpeechTiming.current?.claim() == false {
                     return .outcome(.cancelled("You kept speaking."))
                 }

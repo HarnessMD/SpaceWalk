@@ -213,5 +213,5 @@ public enum Config {
     public static let maxTranscriptChars = 400
     public static let maxOffscreenElements = 120
     public static let walkNodeCap = 4000
-    public static let walkTimeCapSeconds = 0.6
+    public static let walkTimeCapSeconds = 0.15
 }

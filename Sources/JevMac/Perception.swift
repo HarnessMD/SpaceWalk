@@ -139,13 +139,20 @@ public actor MacPerception: Perceiving, ElementResolving {
               app?.isSame(as: front) != false, let lastWindow,
               let window = allowedWindow(front), CFEqual(lastWindow, window),
               AX.string(window, kAXTitleAttribute) == lastTitle,
-              Mono.now() - cached.takenAt < 0.3 else { cached = nil; return }
+              (Mono.now() - cached.takenAt) * 1000 < Double(Config.snapshotTtlMs) else { cached = nil; return }
         pinned = app
     }
 
     public func recentScreen(for words: String) async -> [String] {
         guard watching, inRequest, !protected, allowedWindow(apps.frontmost()) != nil else { return [] }
         return history.context(for: words)
+    }
+
+    /// Launching or quitting by bundle id needs no window contents or element references.
+    public func observeApp(_ pinned: AppIdentity?) async -> Observation {
+        if let pinned, apps.running(pinned.pid)?.isSame(as: pinned) != true { return .unavailable(pinned) }
+        return Observation(snapshotId: Ident.make("s"), takenAt: Mono.now(), app: pinned ?? apps.frontmost(),
+                           focusedField: nil, elements: [], truncated: false, tookMs: 0)
     }
 
     public func observe() async -> Observation { await observe(app: nil) }
