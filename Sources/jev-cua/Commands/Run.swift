@@ -105,6 +105,7 @@ enum Run {
     /// - Parameter permissions: the double-clicked app passes its permission check, and the window that asks.
     ///   When a permission is lost, everything stops and only that window shows until it is back.
     static func setup(_ args: Args, permissions: (gate: PermissionGate, onboarding: OnboardingWindow)? = nil) async throws {
+        UserDefaultsDecisionPreferenceStore.migrateVoiceDefaultsOnce()
         let ax = Permissions.accessibility(prompt: false) == .authorized
         if !ax { FileHandle.standardError.write(Data("warning: Accessibility not granted; focused fields and verifications will be unknown\n".utf8)) }
 

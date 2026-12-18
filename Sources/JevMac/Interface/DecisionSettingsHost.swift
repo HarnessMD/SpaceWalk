@@ -73,6 +73,19 @@ public struct UserDefaultsDecisionPreferenceStore: DecisionPreferenceStoring {
         self.capDefaultsKey = capDefaultsKey
     }
 
+    /// Run before either settings host reads its preference. Later explicit choices win.
+    public static func migrateVoiceDefaultsOnce(_ defaults: UserDefaults = .standard) {
+        let flag = "voiceDefaultsMigratedV1"
+        guard !defaults.bool(forKey: flag) else { return }
+        if defaults.string(forKey: PushToTalkShortcut.defaultsKey) == "ctrl+shift+space" {
+            defaults.set(PushToTalkShortcut.defaultSpec, forKey: PushToTalkShortcut.defaultsKey)
+        }
+        if defaults.string(forKey: choiceKey) == "jev" {
+            defaults.set(DecisionChoice.luna.deciderName, forKey: choiceKey)
+        }
+        defaults.set(true, forKey: flag)
+    }
+
     public func loadPreference() -> SavedDecisionPreference? {
         raiseOldDefaultOnce()
         guard let rawChoice = UserDefaults.standard.string(forKey: choiceDefaultsKey),
