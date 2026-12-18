@@ -985,7 +985,7 @@ extension TypedLoop {
     /// Words an exact local rule takes whole. An unsure picker must not send the screen to a hosted model for these.
     private static func exactLocal(_ goal: String) -> Bool {
         ComposeRequest.match(goal) != nil || SystemWorkflow.match(goal) != nil || PIMWorkflow.parse(goal) != nil
-            || BrowserEditWorkflow.match(goal) != nil
+            || BrowserEditWorkflow.match(goal) != nil || SiteShortcuts.video(goal) != nil
     }
 
     private func unsure(_ goal: String, _ result: PickerResult) -> End? {
