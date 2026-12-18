@@ -99,8 +99,27 @@ extension StepCandidates {
 extension Action {
     var isAppCommand: Bool {
         switch self {
-        case .openApp, .closeApp: true
+        case .openApp, .closeApp, .openFolder: true
         default: false
         }
+    }
+}
+
+public protocol FinderResolving: Sendable {
+    func hasFolder(_ name: String) async -> Bool
+}
+
+extension StepCandidates {
+    static func folderName(_ raw: String) -> String? {
+        var words = tokens(SpokenCommand.shortcut(raw))[...]
+        guard words.first == "open" || words.first == "show" || words.starts(with: ["go", "to"]) else { return nil }
+        words = words.dropFirst(words.first == "go" ? 2 : 1)
+        let inFinder = words.suffix(2) == ["in", "finder"]
+        if inFinder { words = words.dropLast(2) }
+        while let first = words.first, ["me", "my", "the"].contains(first) { words = words.dropFirst() }
+        let explicitFolder = words.last == "folder"
+        if explicitFolder { words = words.dropLast() }
+        if words == ["music"], inFinder || explicitFolder { return "music folder" }
+        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 }

@@ -18,19 +18,9 @@ public enum MenuBar {
     static let skippedMenus: Set<String> = ["apple", "window", "help"]
     static let skippedSubmenus: Set<String> = ["open recent", "recent", "recent items", "services", "share", "dictionaries", "substitutions", "speech", "transformations"]
 
-    /// Read once per app while it stays in front; menus rarely change shape. The enabled state is
-    /// re-read at execution time.
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var cache: [pid_t: (at: TimeInterval, entries: [Entry])] = [:]
-    static let cacheTtlS: TimeInterval = 20
-
+    // Enabled state can change with every selection, even in the same window.
     public static func entries(pid: pid_t, maxItems: Int = 300) -> [Entry] {
-        lock.lock()
-        if let c = cache[pid], Mono.now() - c.at < cacheTtlS { lock.unlock(); return c.entries }
-        lock.unlock()
-        let read = readEntries(pid: pid, maxItems: maxItems)
-        lock.lock(); cache[pid] = (Mono.now(), read); lock.unlock()
-        return read
+        readEntries(pid: pid, maxItems: maxItems)
     }
 
     static func clean(_ title: String?) -> String {
@@ -42,25 +32,36 @@ public enum MenuBar {
         var out: [Entry] = []
         for top in AX.children(bar).dropFirst() {   // the Apple menu is first
             let name = clean(AX.string(top, kAXTitleAttribute))
-            guard !name.isEmpty, !skippedMenus.contains(name.lowercased()) else { continue }
+            guard AX.bool(top, kAXEnabledAttribute) != false, !name.isEmpty, !skippedMenus.contains(name.lowercased()) else { continue }
             for menu in AX.children(top) { collect(menu, path: [name], depth: 1, into: &out, max: maxItems) }
             if out.count >= maxItems { break }
         }
         return out
     }
 
+    static func enabledTitle(_ fields: [AnyObject]) -> String? {
+        guard fields.count == 4, fields[0] as? String == kAXMenuItemRole,
+              (fields[2] as? NSNumber)?.boolValue == true else { return nil }
+        let title = clean(fields[1] as? String)
+        guard !title.isEmpty, !title.contains("“"), !title.contains("\"") else { return nil }
+        return title
+    }
+
     private static func collect(_ menu: AXUIElement, path: [String], depth: Int, into out: inout [Entry], max: Int) {
+        // Read each item's current state and title in one round trip.
+        let attributes = [kAXRoleAttribute, kAXTitleAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
         for item in AX.children(menu) {
-            guard out.count < max, AX.string(item, kAXRoleAttribute) == kAXMenuItemRole else { continue }
-            let title = clean(AX.string(item, kAXTitleAttribute))
-            guard !title.isEmpty, !title.contains("“"), !title.contains("\"") else { continue }   // separators, quoted names
-            let enabled = AX.bool(item, kAXEnabledAttribute) ?? true
-            let submenus = AX.children(item).filter { AX.string($0, kAXRoleAttribute) == kAXMenuRole }
+            if out.count >= max { break }
+            var values: CFArray?
+            AX.callCount += 1
+            guard AXUIElementCopyMultipleAttributeValues(item, attributes as CFArray, [], &values) == .success,
+                  let fields = values as? [AnyObject], let title = enabledTitle(fields) else { continue }
+            let submenus = (fields[3] as? [AXUIElement] ?? []).filter { AX.string($0, kAXRoleAttribute) == kAXMenuRole }
             if let sub = submenus.first {
                 guard depth < 2, !skippedSubmenus.contains(title.lowercased()) else { continue }
                 collect(sub, path: path + [title], depth: depth + 1, into: &out, max: max)
             } else {
-                out.append(Entry(path: path + [title], enabled: enabled))
+                out.append(Entry(path: path + [title], enabled: true))
             }
         }
     }
