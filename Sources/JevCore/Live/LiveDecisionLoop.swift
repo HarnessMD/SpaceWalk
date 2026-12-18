@@ -42,8 +42,10 @@ public enum EarlyStart {
         let decision = PickerPolicy.decide(r, schema: picker.schema, catalog: .shared, resolver: SlotResolver(apps: apps), threshold: confidence)
         guard case .workflow(let step) = decision, step.id == r.bestId else { return .wait("slots") }
         if step.id == "web.new" { return keysHeld ? .wait("keys_held") : .start(id: step.id, app: nil, confidence: r.confidence) }
-        // One installed app, named in full, that is not blocked, a shell or a system app: the same rule hands-free uses.
-        guard let name = step.slots["app"], case .openApp(let bundleId, _)? = SpokenCommand.earlyAction("open " + name, apps: apps) else {
+        // One installed app, named in full in the words as said (never a near match for a misheard name), that is not
+        // blocked, a shell or a system app: the same rule hands-free uses.
+        guard step.slots["app"] != nil, let said = r.slots["app"],
+              case .openApp(let bundleId, _)? = SpokenCommand.earlyAction("open " + said, apps: apps) else {
             return .wait("app_unclear")
         }
         return .start(id: step.id, app: bundleId, confidence: r.confidence)
@@ -90,6 +92,9 @@ public actor LiveDecisionLoop {
     private let earlyWaitS: Double
     private var early: Early?
     private var judged: String?
+    /// The leading clause as the last partial words read it: a clause starts early only once two updates in a row agree,
+    /// so words the recognizer is still revising ("open notes" becoming "open notion") never start anything.
+    private var steady: String?
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var listener: Task<Void, Never>?
 
@@ -123,7 +128,7 @@ public actor LiveDecisionLoop {
 
     /// A new utterance: the talk key went down. An early step still running keeps running.
     public func begin() {
-        early = nil; judged = nil
+        early = nil; judged = nil; steady = nil
         store.write(words: "", isFinal: false)
         wakeWaiters()
     }
@@ -149,6 +154,7 @@ public actor LiveDecisionLoop {
     private func partial(_ text: String) async {
         if let e = early, e.finalized || Mono.now() - e.decidedAt > 10 { early = nil }
         guard early == nil, let picker, let clause = EarlyStart.leadingClause(text)?.clause, judged != clause else { return }
+        guard let last = steady, EarlyStart.same(last, clause) else { steady = clause; return }
         judged = clause
         let now = Mono.now()
         let verdict = EarlyStart.judge(clause, picker: picker, apps: apps, keysHeld: keysHeld())
@@ -210,7 +216,7 @@ public actor LiveDecisionLoop {
     private func finish(_ text: String) async {
         let timeline = RequestTimeline.current
         timeline?.context = store
-        defer { early = nil; judged = nil }
+        defer { early = nil; judged = nil; steady = nil }
         guard var e = early else {
             log?.log("live_final", ["early": .bool(false)])
             return await dispatch(Request(words: text, early: false))
