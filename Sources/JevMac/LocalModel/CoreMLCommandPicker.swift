@@ -58,7 +58,7 @@ public struct PickerConfig: Sendable, Equatable {
     }
 }
 
-/// The trained command picker, run with Core ML on this Mac (Neural Engine and CPU).
+/// The trained command picker, run with Core ML on this Mac's CPU: as fast as the Neural Engine here, without its long first load.
 ///
 /// Model: inputs `input_ids` and `attention_mask`, Int32 [1, L]; outputs `intent_probs` [1, ids + 1] (`none` last),
 /// `multi_prob` [1], `mention_probs` [1, ids] and `tag_ids` Int32 [1, L]. See docs/LOCAL-MODEL.md.
@@ -78,7 +78,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         return try CoreMLCommandPicker(config: config)
     }
 
-    public convenience init(config: PickerConfig, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) throws {
+    public convenience init(config: PickerConfig, computeUnits: MLComputeUnits = .cpuOnly) throws {
         let start = Mono.now()
         let options = MLModelConfiguration()
         options.computeUnits = computeUnits
@@ -132,25 +132,36 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         clicks.withLock { $0 = ready }
     }
 
-    /// The compiled model, kept in the user's caches after the first compile so later launches skip it.
+    /// The compiled model, kept in the user's caches after the first compile so later launches skip it. Its name carries the
+    /// size and time of every file in the package, so new weights at the same path are compiled again and the old copy goes.
     static func compiledModel(_ package: URL) throws -> URL {
         let files = FileManager.default
-        let manifest = package.appendingPathComponent("Manifest.json")
-        let stamp = (try? files.attributesOfItem(atPath: manifest.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        // FNV-1a of the path: stable across launches, unlike `hashValue`.
-        let place = package.path.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-        let key = String(UInt64(stamp * 1000), radix: 36) + "-" + String(place % 1_000_000_007, radix: 36)
-        let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory
-        let cached = caches.appendingPathComponent("SpaceWalk/\(package.deletingPathExtension().lastPathComponent)-\(key).mlmodelc", isDirectory: true)
+        // FNV-1a: stable across launches, unlike `hashValue`.
+        func hash(_ text: String) -> UInt64 { text.utf8.reduce(14_695_981_039_346_656_037) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 } }
+        let parts = try files.subpathsOfDirectory(atPath: package.path).sorted().compactMap { name -> String? in
+            let facts = try files.attributesOfItem(atPath: package.appendingPathComponent(name).path)
+            guard facts[.type] as? FileAttributeType == .typeRegular else { return nil }
+            let size = (facts[.size] as? NSNumber)?.int64Value ?? 0
+            return "\(name):\(size):\((facts[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        }
+        let name = package.deletingPathExtension().lastPathComponent + "-"
+        let place = "-" + String(hash(package.path) % 1_000_000_007, radix: 36) + ".mlmodelc"
+        let folder = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory)
+            .appendingPathComponent("SpaceWalk", isDirectory: true)
+        let cached = folder.appendingPathComponent(name + String(hash(parts.joined(separator: "|")), radix: 36) + place, isDirectory: true)
         if files.fileExists(atPath: cached.path) { return cached }
         let temporary = try MLModel.compileModel(at: package)
         do {
-            try files.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
             try files.moveItem(at: temporary, to: cached)
-            return cached
         } catch {
             return temporary   // compiled again next launch
         }
+        for old in (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
+        where old.hasPrefix(name) && old.hasSuffix(place) && old != cached.lastPathComponent {
+            try? files.removeItem(at: folder.appendingPathComponent(old))
+        }
+        return cached
     }
 
     public func prewarm() { _ = try? pick("open notes") }
