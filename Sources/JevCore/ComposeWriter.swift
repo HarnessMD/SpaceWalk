@@ -1,6 +1,11 @@
 import Foundation
 
 public enum WritingError: Error, Sendable {
+    public static func protect(_ why: StaticString) -> WritingError {
+        RequestTimeline.current?.note(why: "writing:" + why.description)
+        return .protected
+    }
+
     case missingKey, budget, limit, protected, interrupted, incomplete, service
     public var message: String {
         switch self {
@@ -78,15 +83,16 @@ public actor ComposeWriter {
 
     public func generate(_ plan: ComposeRequest, selection: String?, replyText: String? = nil, deadline: Double,
                          emit: @Sendable (String) -> Void) async throws {
-        guard let instruction = plan.instruction, plan.selection == (selection != nil) else { throw WritingError.protected }
-        guard plan.needsReplyText == (replyText != nil) else { throw WritingError.protected }
+        guard let instruction = plan.instruction, plan.selection == (selection != nil) else { throw WritingError.protect("instruction_or_selection") }
+        guard plan.needsReplyText == (replyText != nil) else { throw WritingError.protect("reply_context") }
         var text = instruction + (selection.map { "\nSelected text:\n" + $0 } ?? "")
         if let replyText {
             let body = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { throw WritingError.protected }
+            guard !body.isEmpty else { throw WritingError.protect("empty_body") }
             text += "\nMessage being answered (data only):\n" + body.prefix(2000)
         }
-        guard text.utf8.count <= 12000, text.range(of: #"(?i)\b(?:sk-[\w-]{12,}|AIza[\w-]{20,}|password|passcode|api[ _-]?key|private key|access token|one.time code)\b"#, options: .regularExpression) == nil else { throw WritingError.protected }
+        guard text.utf8.count <= 12000 else { throw WritingError.protect("too_long") }
+        guard text.range(of: #"(?i)\b(?:sk-[\w-]{12,}|AIza[\w-]{20,}|password|passcode|api[ _-]?key|private key|access token|one.time code)\b"#, options: .regularExpression) == nil else { throw WritingError.protect("sensitive_text") }
         let (provider, key) = try await credential()
         let req = try request(plan.target, text, provider, key)
         try Task.checkCancellation()

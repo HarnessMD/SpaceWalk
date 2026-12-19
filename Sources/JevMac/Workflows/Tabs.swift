@@ -11,7 +11,7 @@ private struct Tabs: Sendable {
     var count: Int { titles.count }
 
     /// Off the main thread, with a 2 s limit: a stuck browser cannot freeze the notch. Nil when it did not answer.
-    static func script(_ app: AppIdentity, _ body: String) async -> String? {
+    static func script(_ app: AppIdentity, _ body: String, limit: Double = 2) async -> String? {
         guard ["com.apple.Safari", "com.google.Chrome"].contains(app.bundleId),
               Apps.frontmost().pid == app.pid, !Task.isCancelled else { return nil }
         let target = NSAppleEventDescriptor(bundleIdentifier: app.bundleId)
@@ -30,7 +30,7 @@ private struct Tabs: Sendable {
             end tell
         end timeout
         """
-        guard var out = try? await OSAScript.run(source) else { return nil }
+        guard var out = try? await OSAScript.run(source, limit: limit) else { return nil }
         if out.hasSuffix("\n") { out.removeLast() }
         return out
     }
@@ -46,11 +46,11 @@ private struct Tabs: Sendable {
         return true
     }
 
-    static func read(_ app: AppIdentity) async -> Tabs? {
+    static func read(_ app: AppIdentity, limit: Double = 2) async -> Tabs? {
         let safari = app.bundleId == "com.apple.Safari"
         let body = safari ? "return ((index of current tab) as text) & rs & ((name of every tab) as text) & rs & ((URL of every tab) as text)"
                           : "return ((active tab index) as text) & rs & ((title of every tab) as text) & rs & ((URL of every tab) as text)"
-        guard let out = await script(app, body) else { return nil }
+        guard let out = await script(app, body, limit: limit) else { return nil }
         let parts = out.split(separator: "\u{1E}", omittingEmptySubsequences: false)
         guard parts.count == 3, let current = Int(parts[0]) else { return nil }
         let names = parts[1].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
@@ -109,7 +109,7 @@ extension BrowserEditTask {
             throw WorkflowFailure("tab_strip", "Couldn’t read the tabs in this window.")
         }
         try checkWindow()
-        var expected = before.count, target: Int?
+        var expected = before.count, target: Int?, acknowledged = true
         switch flow {
         case .newTab:
             expected += 1
@@ -133,7 +133,7 @@ extension BrowserEditTask {
             if n == before.selected { return }
             target = n
             if before.scripted {
-                guard await Tabs.select(app, n) else { throw WorkflowFailure("tab_switch", "Couldn’t select the tab.") }
+                acknowledged = await Tabs.select(app, n)
             } else {
                 let buttons = Self.tabButtons(pid: pid)
                 guard buttons.count == before.count, AX.press(buttons[n - 1]) else {
@@ -141,17 +141,30 @@ extension BrowserEditTask {
                 }
             }
         }
+        let readback = DestinationCheck { [self, expected, target] deadline in
+            guard enabled(), Apps.frontmost().isSame(as: app), Mono.now() < deadline,
+                  await InputFocus.acquire(app, prior: InputFocus(window: window, keyboard: nil),
+                                           page: false, enabled: enabled) != nil,
+                  (try? checkWindow()) != nil, Mono.now() < deadline else { return false }
+            let after = before.scripted ? await Tabs.read(app, limit: min(2, deadline - Mono.now())) : accessibleTabs()
+            guard let after, after.count == expected, (try? checkWindow()) != nil else { return false }
+            if let target { return after.selected == target }
+            if flow == .newTab { return after.selected != before.selected }
+            if flow == .reopen { return !after.titles[after.selected - 1].isEmpty || !after.hosts[after.selected - 1].isEmpty }
+            return true
+        }
         let end = Mono.now() + 1.5
-        repeat {
+        while acknowledged && Mono.now() < end {
             try await Task.sleep(for: .milliseconds(45))
-            try checkWindow()
+            do { try checkWindow() } catch is WorkflowFailure { break }
             let after = before.scripted ? await Tabs.read(app) : accessibleTabs()
             guard let after, after.count == expected else { continue }
-            if let target, after.selected != target || after.titles[target - 1] != before.titles[target - 1] { continue }
+            if let target, after.selected != target { continue }
+            if flow == .newTab, after.selected == before.selected { continue }
             if flow == .reopen, after.titles[after.selected - 1].isEmpty && after.hosts[after.selected - 1].isEmpty { continue }
             return
-        } while Mono.now() < end
-        throw WorkflowFailure("tab_check", "Couldn’t verify the tab change.")
+        }
+        throw UncheckedInput(destination: readback)
     }
 
     func visit(_ url: URL) async throws {

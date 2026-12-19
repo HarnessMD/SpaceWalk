@@ -32,7 +32,7 @@ extension PIMTask {
         _ = try front()
         let reply: String
         do {
-            reply = try await OSAScript.run(source, check: check)
+            reply = try await OSAScript.run(source, trackSend: workflow == .send, check: check)
         } catch OSAScript.Failure.tooLong {
             throw PIMFailure("too_long", "The request was too long.")
         } catch OSAScript.Failure.timeout {

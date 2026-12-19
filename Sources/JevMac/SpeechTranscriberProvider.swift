@@ -72,6 +72,9 @@ public final class SpeechTranscriberProvider: SpeechProvider, @unchecked Sendabl
         self.init(audio: audio, locale: locale, module: .transcriber(fast: fastResults), allowModelDownload: allowModelDownload)
     }
 
+    /// The running app consumes individual segments and never needs room speech history.
+    public func discardHistory() { state.withLockUnchecked { $0.acc.keepHistory = false } }
+
     public func start() async throws {
         let speechModule: any SpeechModule
         let resultsTask: (SpeechTranscriberProvider) -> Task<Void, Never>

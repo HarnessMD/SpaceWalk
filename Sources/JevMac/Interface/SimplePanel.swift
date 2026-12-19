@@ -196,7 +196,7 @@ struct TaskSurface: View {
             case .acting(let step): working(step.isEmpty ? "Working" : step)
             case .showing(let target): Label(target + ". Nothing will be clicked.", systemImage: "eye")
             case .listening(let words, _, _): title(words)
-            default: if done && notice == nil { Text(unverified ? "Finished." : "Done.").bold() }
+            default: if done && notice == nil { Text(unverified ? "Not checked." : "Done.").bold() }
             }
             if let notice { Label(notice, systemImage: "exclamationmark.circle") }
         }
