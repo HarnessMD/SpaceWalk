@@ -13,6 +13,12 @@ public struct AudioLevel: Sendable, Codable, Equatable {
 /// levels go out on a stream so silence detection can combine audio activity with transcript
 /// stability (plan 9.5).
 public final class AudioInput: @unchecked Sendable {
+    #if AUDIO_FEED
+    private var feed: FolderAudio?
+    public func useTestAudio(folder: URL, log: RunLog) throws {
+        feed = try FolderAudio(folder: folder, log: log)
+    }
+    #endif
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var running = false
@@ -31,12 +37,20 @@ public final class AudioInput: @unchecked Sendable {
     }
 
     public init(sharingMuteWith previous: AudioInput? = nil) {
+        #if AUDIO_FEED
+        feed = previous?.feed
+        #endif
         mutedFlag = previous?.mutedFlag ?? OSAllocatedUnfairLock(initialState: false)
         (levels, levelContinuation) = AsyncStream<AudioLevel>.makeStream(bufferingPolicy: .bufferingNewest(256))
     }
 
     /// The input node's native format (what the tap delivers).
-    public var inputFormat: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
+    public var inputFormat: AVAudioFormat {
+        #if AUDIO_FEED
+        if feed != nil { return AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)! }
+        #endif
+        return engine.inputNode.outputFormat(forBus: 0)
+    }
 
     /// Hold-to-talk: the microphone itself is on only while `wanted` is true, so macOS shows it as off
     /// between holds. Call `sync()` after anything `wanted` reads has changed. It is asked under this
@@ -63,6 +77,17 @@ public final class AudioInput: @unchecked Sendable {
 
     private func turnOn() throws {
         guard !engineOn, let onBuffer else { return }
+        #if AUDIO_FEED
+        if let feed {
+            feed.start { [levelContinuation, mutedFlag] buffer, when in
+                if mutedFlag.withLock({ $0 }) { levelContinuation.yield(AudioLevel(at: Mono.now(), rms: 0)); return }
+                levelContinuation.yield(AudioLevel(at: Mono.now(), rms: Self.rms(buffer)))
+                onBuffer(buffer, when)
+            }
+            engineOn = true
+            return
+        }
+        #endif
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -82,6 +107,9 @@ public final class AudioInput: @unchecked Sendable {
 
     private func turnOff() {
         guard engineOn else { return }
+        #if AUDIO_FEED
+        if let feed { feed.stop(); engineOn = false; return }
+        #endif
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         engineOn = false
