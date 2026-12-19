@@ -1113,7 +1113,7 @@ final class RunUI: NSObject {
             if let notice = host.notice {
                 if notice != model.notice { recordNotice(notice) }
             } else {
-                recordNotch(host.hasUnverifiedStep ? "Finished" : "Done",
+                recordNotch(host.hasUnverifiedStep ? "Not checked" : "Done",
                             state: host.hasUnverifiedStep ? "not_checked" : "done", code: "finished")
             }
             speechEnd = nil
@@ -1220,7 +1220,7 @@ final class RunUI: NSObject {
     private func recordNotch(_ text: String, state: String, code: String) {
         guard !suspended, !closed, renderer is NotchWindow else { return }
         let fixed = ["Thinking…", "Looking…", "Checking…", "Trying a better plan", "Working",
-                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Finished", "Done"]
+                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Not checked", "Not checked.", "Done"]
         var fields: [String: JSONValue] = ["state": .string(state)]
         if let sentence = fixed.first(where: { $0 == text }) { fields["text"] = .string(sentence) }
         else { fields["code"] = .string(code) }
@@ -1232,7 +1232,8 @@ final class RunUI: NSObject {
 
     private func recordNotice(_ text: String) {
         let failed = text.hasPrefix("Failed") || text == "Say SpaceWalk first"
-        let state = failed ? "failed" : text == "Got it" ? "working" : "done"
+        let unchecked = text.hasPrefix("Not checked") || text.hasPrefix("Done, not checked")
+        let state = failed ? "failed" : unchecked ? "not_checked" : text == "Got it" ? "working" : "done"
         recordNotch(text, state: state, code: failed ? "failure_detail" : "notice")
     }
 
