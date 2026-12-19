@@ -5,11 +5,12 @@ import JevCore
 public enum BrowserAutomation {
     static let chrome = "com.google.Chrome", safari = "com.apple.Safari"
 
-    static let setupKey = "browserAutomationSetupShown"
+    static let setupKey = "browserAndAppearanceAutomationSetupShown"
+    static let systemEvents = "com.apple.systemevents"
     static func allowed(_ id: String) -> Bool { permission(id, ask: false) }
 
     private static func permission(_ id: String, ask: Bool) -> Bool {
-        guard [chrome, safari].contains(id), Apps.running(bundleId: id) != nil else { return false }
+        guard [chrome, safari, systemEvents].contains(id), Apps.running(bundleId: id) != nil else { return false }
         let target = NSAppleEventDescriptor(bundleIdentifier: id)
         return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask) == noErr
     }
@@ -18,21 +19,34 @@ public enum BrowserAutomation {
     @MainActor public static func setup() async {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: setupKey) else { return }
-        let installed = [chrome, safari].filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+        let installed = [chrome, safari, systemEvents].filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
         guard !installed.isEmpty else { return }
         let missing = await Task.detached { installed.filter { !allowed($0) } }.value
         defaults.set(true, forKey: setupKey)
         guard !missing.isEmpty else { return }
 
-        let browsers = missing.map { $0 == chrome ? "Chrome" : "Safari" }.joined(separator: " and ")
+        var reasons = [String]()
+        let browsers = missing.filter { $0 != systemEvents }.map { $0 == chrome ? "Chrome" : "Safari" }
+        if !browsers.isEmpty {
+            reasons.append("Open " + browsers.joined(separator: " and ") + " before choosing Allow to let SpaceWalk read tab titles and addresses, switch tabs, and open or close pages.")
+        }
+        if missing.contains(systemEvents) {
+            reasons.append("SpaceWalk uses System Events to change dark mode.")
+        }
         let alert = NSAlert()
-        alert.messageText = "Allow SpaceWalk to control browser tabs?"
-        alert.informativeText = "SpaceWalk can read tab titles and addresses, switch tabs, and open or close pages. Open \(browsers) before choosing Allow. macOS may ask once per open browser. You can skip this and keep using Accessibility."
+        alert.messageText = "Allow SpaceWalk to use Automation?"
+        alert.informativeText = reasons.joined(separator: " ") + " macOS may ask once per app. You can skip this and keep using Accessibility."
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Not Now")
         NSApplication.shared.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         for id in missing {
+            if id == systemEvents, Apps.running(bundleId: id) == nil,
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = false
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            }
             _ = await Task.detached { permission(id, ask: true) }.value
         }
     }

@@ -13,7 +13,7 @@ extension BrowserEditTask {
         var queue = [page], i = 0, found: AXUIElement?
         let deadline = Mono.now() + 2
         while i < queue.count {
-            guard i < 2500, Mono.now() < deadline, !Task.isCancelled else {
+            guard i < 10000, Mono.now() < deadline, !Task.isCancelled else {
                 throw WorkflowFailure("page_limit", "Couldn’t check the whole page for a unique match.")
             }
             let el = queue[i]
@@ -41,8 +41,19 @@ extension BrowserEditTask {
     }
 
     func press(_ label: String, role: String) async throws {
+        guard let page = Browser.webArea(pid: pid) else {
+            throw WorkflowFailure("page:no_web_area", "No web page was available.")
+        }
+        let url = Browser.documentURL(pid: pid)
         let element = try control(label, role: role)
-        let url = Browser.documentURL(pid: pid), windows = AX.windowCount(pid: pid)
+        if !AX.actions(element).contains(kAXPressAction) {
+            // Some browsers expose actions only after focus. Never retry a posted press.
+            guard await InputFocus.acquire(app, prior: InputFocus(window: window, keyboard: nil),
+                                           enabled: enabled) != nil else {
+                throw WorkflowFailure("focus_changed", "Couldn’t focus the target window.")
+            }
+        }
+        let windows = AX.windowCount(pid: pid)
         let count = AX.tabStrip(pid: pid).map(AX.tabCount)
         let digest = role == kAXButtonRole ? Browser.pageTextDigest(pid: pid) : nil
         func state() -> [String?] {
@@ -50,12 +61,23 @@ extension BrowserEditTask {
         }
         let original = state()
         try checkWindow()
-        guard AX.press(element) else { throw WorkflowFailure("press", "The control didn’t accept the press.") }
-        try await verify("press_check", "Couldn’t verify the page change.", timeout: 2) {
-            if let address = Browser.documentURL(pid: pid), address != url { return true }
-            if let digest, Browser.webArea(pid: pid) != nil, state() != original || Browser.pageTextDigest(pid: pid) != digest { return true }
-            if let count, let strip = AX.tabStrip(pid: pid), AX.tabCount(strip: strip) > count { return true }
-            return AX.windowCount(pid: pid) > windows
+        guard InputFocus.canPressPage(window, app: app), Browser.webArea(pid: pid) == page,
+              Browser.documentURL(pid: pid) == url, AX.bool(element, kAXEnabledAttribute) != false else {
+            throw WorkflowFailure("focus_changed", "The front window or focus changed.")
+        }
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        guard result == .success || result == .cannotComplete else {
+            throw WorkflowFailure("press", "The control didn’t accept the press.")
+        }
+        do {
+            try await verify("press_check", "Couldn’t verify the page change.", timeout: 2) {
+                if let address = Browser.documentURL(pid: pid), address != url { return true }
+                if let digest, Browser.webArea(pid: pid) != nil, state() != original || Browser.pageTextDigest(pid: pid) != digest { return true }
+                if let count, let strip = AX.tabStrip(pid: pid), AX.tabCount(strip: strip) > count { return true }
+                return AX.windowCount(pid: pid) > windows
+            }
+        } catch is WorkflowFailure {
+            throw UncheckedInput()
         }
     }
 

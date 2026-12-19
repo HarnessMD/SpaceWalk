@@ -47,12 +47,18 @@ extension SystemTask {
             guard AX.bool(window, "AXEdited") != true else {
                 throw SystemFailure("unsaved", "That window has unsaved changes.")
             }
-            let initial = windows(pid).count
             // Never substitute Command-W (that closes a tab in a browser).
             try press(AX.element(window, kAXCloseButtonAttribute), pid: pid)
-            try await wait("close", "The window didn’t close.") {
-                let after = windows(pid)
-                return after.count == initial - 1 && !after.contains(window)
+            do {
+                try await wait("close", "The window didn’t close.") {
+                    if NSRunningApplication(processIdentifier: pid)?.isTerminated != false { return true }
+                    guard let after = AX.attr(root, kAXWindowsAttribute) as? [AXUIElement] else { return false }
+                    return !after.contains(window)
+                }
+            } catch is SystemFailure {
+                // A missing list is not evidence that the close failed.
+                guard let after = AX.attr(root, kAXWindowsAttribute) as? [AXUIElement] else { throw UncheckedInput() }
+                if after.contains(window) { throw SystemFailure("close", "The window didn’t close.") }
             }
         case .minimize:
             try key(.character("m"), .command, pid: pid)

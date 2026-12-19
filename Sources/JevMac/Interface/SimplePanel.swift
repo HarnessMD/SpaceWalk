@@ -301,11 +301,11 @@ private struct QuickSettings: View {
                         }
                     }
                     Divider()
-                    row("Browser tabs", "Automation for Chrome and Safari") {
+                    row("Automation", "Browser tabs and dark mode via System Events") {
                         Menu("Permissions") {
                             Button("Set up on next launch") {
                                 UserDefaults.standard.removeObject(forKey: BrowserAutomation.setupKey)
-                                message = "Open your browsers, then reopen SpaceWalk to set up tab control."
+                                message = "Open your browsers, then reopen SpaceWalk to set up browser tabs and dark mode."
                             }
                             Button("Open Automation settings") {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {

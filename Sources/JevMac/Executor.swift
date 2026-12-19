@@ -135,6 +135,8 @@ public actor MacExecutor: Executing {
                 let task = SystemTask(app: observation.app, enabled: { self.mode == .live })
                 let detail = try await task.perform(flow)
                 return outcome(candidate, t0, .acknowledged, detail, .verified, .snapshotDiff, flow.id, "")
+            } catch is UncheckedInput {
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .snapshotDiff, "", "")
             } catch {
                 let reason = error as? SystemFailure ?? SystemFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
@@ -319,6 +321,16 @@ public actor MacExecutor: Executing {
         guard !seen.unavailable, !seen.blackedOut, seen.focusedField?.secure != true,
               !Config.denyApps.contains(seen.app.bundleId) else { return false }
         let prior = await (resolver as? MacPerception)?.focus(in: seen.snapshotId)
+        switch candidate.action {
+        case .workflow(.button), .workflow(.link):
+            // Do not steer focus away from the address bar just to press a page button.
+            if let window = prior?.window ?? AX.element(AX.app(seen.app.pid), kAXFocusedWindowAttribute),
+               InputFocus.canPressPage(window, app: seen.app) { return true }
+            // One bounded attempt to restore the observed window. No key is posted.
+            return await InputFocus.acquire(seen.app, prior: prior, page: false,
+                                            enabled: { self.mode == .live }) != nil
+        default: break
+        }
         var target: ElementRef?
         if let id = candidate.targetElementId {
             target = await resolver?.resolve(elementId: id, snapshotId: seen.snapshotId)

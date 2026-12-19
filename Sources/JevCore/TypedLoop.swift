@@ -197,7 +197,15 @@ public actor TypedLoop {
             if Self.sends(pick.candidate, on: seen) { dispatched.insert("sent") }
             if outcome.result.status == .acknowledged { ran.append(["step": .string(pick.candidate.plainWords), "result": .string(outcome.verification.outcome.rawValue)]) }
         }
-        if failed { miss = step }
+        if failed {
+            // Do not send a refused local operation or replay an uncertain press.
+            switch pick.candidate.action {
+            case .workflow(.button), .workflow(.link), .workflow(.visit), .systemWorkflow(.dark),
+                 .systemWorkflow(.space), .systemWorkflow(.close), .pim(.compose), .pim(.draft):
+                break
+            default: miss = step
+            }
+        }
         return outcome
     }
     private let dryRun: @Sendable () -> Bool
@@ -677,6 +685,7 @@ public actor TypedLoop {
                 shown.append((candidate.action, candidate.plainWords))
                 return .shown(shown.map(\.words))
             }
+            if outcome.verification.outcome == .unknown, flow == .close { return .notChecked }
             guard outcome.verification.outcome == .verified else { return because("workflow_unverified:" + flow.id, .unchanged) }
             if flow == .battery { notice(outcome.result.detail) }
             timeline?.changed(by: "verify", at: Mono.now())
@@ -873,6 +882,10 @@ public actor TypedLoop {
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     guard after.focusedField?.valuePreview == text else { return because("note_text_unverified", .unchanged) }
                 } else if outcome.verification.outcome == .unknown {
+                    switch workflow {
+                    case .button, .link: return .notChecked
+                    default: break
+                    }
                     progress.count += 1
                     progress.results.append(workflow.id + " not checked")
                     return .done

@@ -7,7 +7,8 @@ extension ComposeTask {
         var queue = [root], index = 0, hit: AXUIElement?
         while index < queue.count {
             try Task.checkCancellation()
-            guard Mono.now() < deadline, index < 2400 else { throw WritingError.limit }
+            guard Mono.now() < deadline else { throw WritingError.limit }
+            guard index < 10000 else { throw PIMFailure("editor_limit", "The page is too large to identify a unique editor or control.") }
             let node = queue[index]
             index += 1
             let role = AX.string(node, kAXRoleAttribute) ?? ""
@@ -54,7 +55,9 @@ extension ComposeTask {
             }
             page = web
             guard try bindBody(), focused, !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let send = try button(web, "send") else { throw WritingError.interrupted }
+                  let send = try button(web, "send") else {
+                throw PIMFailure("draft", "Focus the nonempty Gmail draft before sending.")
+            }
             try check()
             guard let editor, AX.focusedElement(pid: app.pid).map({ CFEqual($0, editor) }) == true,
                   AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
@@ -86,7 +89,11 @@ extension ComposeTask {
                 throw PIMFailure("compose", "Gmail’s Compose button wasn’t ready.")
             }
             try check()
-            guard let compose, AX.press(compose) else { throw WritingError.interrupted }
+            guard let compose else { throw PIMFailure("compose", "Gmail’s Compose button wasn’t ready.") }
+            switch AXUIElementPerformAction(compose, kAXPressAction as CFString) {
+            case .success, .cannotComplete: break // wait for the header, never press twice
+            default: throw PIMFailure("compose", "Gmail didn’t accept the Compose press.")
+            }
             // Never press twice while the editor is opening.
             deadline = Mono.now() + 5
         } else {

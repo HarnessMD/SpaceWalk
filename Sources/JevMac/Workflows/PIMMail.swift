@@ -65,7 +65,7 @@ extension PIMTask {
         }
         if valid(person) { return person }
         guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else {
-            throw PIMFailure("contacts_access", "Contacts access isn’t available.")
+            throw PIMFailure("contacts_access", "Contacts access is off. Say the email address instead of a name.")
         }
         let contacts = try CNContactStore().unifiedContacts(matching: CNContact.predicateForContacts(matchingName: person),
             keysToFetch: [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactEmailAddressesKey] as [CNKeyDescriptor])

@@ -20,7 +20,7 @@ extension SystemTask {
                 read = "tell application \"System Events\" to tell appearance preferences to set priorValue to dark mode"
                 let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
                 guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
-                    throw SystemFailure("automation", "System Events automation is unavailable.")
+                    throw SystemFailure("automation", "Allow System Events in SpaceWalk’s Automation settings for dark mode.")
                 }
                 script = """
                 tell application "System Events" to tell appearance preferences
