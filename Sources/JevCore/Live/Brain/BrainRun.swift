@@ -66,6 +66,10 @@ struct BrainRun: Sendable {
         var lookedAfterMiss = false
         // An unknown result or possible send stays blocked for this request.
         var points: [(app: String, point: ScreenPoint, before: Observation, permanent: Bool, unknown: Bool)] = []
+        /// What was typed and on which page: the same words go into one field only, unless the person asked for more.
+        var typed: [(text: String, page: String)] = []
+        /// A field that typing changed though it was not the one typed in. Done cannot be said any more.
+        var stray = false
         var checklist: [String] = []
         var completed = 0
         var response = ""
@@ -96,7 +100,7 @@ struct BrainRun: Sendable {
             tries += 1
             var events: AsyncStream<BrainEvent>
             do {
-                state.picture = await body.picture(front0)
+                state.picture = wantsPicture(state.seen) ? await body.picture(front0) : nil
                 events = try await brain.begin(BrainTurn(text: opening(state, front0), voice: voice, picture: state.picture?.jpeg))
             } catch {
                 guard await body.isCurrent(), !(error is CancellationError) else { return .cancelled }
@@ -208,6 +212,11 @@ struct BrainRun: Sendable {
     /// One batch, in order. Once a step fails, the ones after it were planned for a screen that is not there.
     private func steps(_ calls: [BrainCall], _ state: inout State) async -> Turn {
         var results: [BrainResult] = [], broken = false, picture: Data?
+        func show(_ state: inout State, _ front: LiveFront?) async {
+            guard let front else { return }
+            state.picture = await body.picture(front)
+            picture = state.picture?.jpeg
+        }
         for call in calls {
             guard await body.isCurrent() else { return .over(.cancelled, []) }
             guard !broken else { results.append(BrainResult(call: call, body: ["result": "Not done, because the step before it did not run."])); continue }
@@ -218,13 +227,20 @@ struct BrainRun: Sendable {
             func note(_ result: String) { body.timed(tool, state.misses + 1, result, (Mono.now() - start) * 1000) }
             var missed: String?, stepped = false, said: [String: JSONValue] = [:]
 
-            switch BrainHands(goal: body.goal, apps: body.apps, seen: state.seen, dry: body.dry).move(call, picture: state.picture) {
+            var hands = BrainHands(goal: body.goal, apps: body.apps, seen: state.seen, dry: body.dry)
+            var move = hands.move(call, picture: state.picture)
+            if case .unclear = move, state.picture == nil {
+                await show(&state, await body.front())
+                // No picture to be had: names and numbers are all there is.
+                if state.picture == nil { hands.blind = true; move = hands.move(call) }
+            }
+            switch move {
             case .answer(let text):
                 BrainDisplay.answered?.mark()
                 BrainDisplay.update?(text, state.checklist, state.completed)
                 results.append(BrainResult(call: call, body: ["result": "answered"]))
                 note("answered")
-                if !state.checked || state.missed != nil || state.adrift {
+                if !state.checked || state.missed != nil || state.adrift || state.stray {
                     if BrainDisplay.update == nil { body.answer(text) }
                     return .over(.notChecked, results)
                 }
@@ -251,10 +267,10 @@ struct BrainRun: Sendable {
                 let end: BrainEnd
                 // The model says it is done; the results say whether it is.
                 if !done { end = .failed(Self.line(say) ?? "The condition wasn’t met.") }
-                else { end = state.checked && !state.adrift ? .done(say: Self.line(say)) : .notChecked }
+                else { end = state.checked && !state.adrift && !state.stray ? .done(say: Self.line(say)) : .notChecked }
                 note(done ? "done" : "not_done")
                 return .over(end, results)
-            case .look(let wait):
+            case .look(let wait, let withPicture):
                 let before = state.seen
                 if wait > 0 { await settle(quiet: 0.3, limit: wait, from: await body.fingerprint()) }
                 let look = await see()
@@ -264,9 +280,14 @@ struct BrainRun: Sendable {
                 if state.missed != nil { state.checked = false; state.lookedAfterMiss = true }
                 if state.adrift, await body.arrived() != false { state.adrift = false }
                 said = ["result": "ok", "screen": .object(BrainFacts.screen(now, front: front, before: before))]
-                state.picture = await body.picture(front)
-                picture = state.picture?.jpeg
+                state.picture = nil; picture = nil
+                if withPicture || wantsPicture(now) { await show(&state, front) }
                 note("looked")
+            case .unclear(let why):
+                missed = "SpaceWalk couldn’t tell which one you meant."
+                said["result"] = .string("Not done. " + why + " The picture shows the window now.")
+                broken = true
+                note("unclear")
             case .no(let why, let miss):
                 missed = miss ?? "The live model returned an invalid action."
                 said["result"] = .string("Not done. " + why)
@@ -312,6 +333,13 @@ struct BrainRun: Sendable {
                             break
                         }
                     }
+                }
+                let page = state.seen.app.bundleId + "|" + (state.seen.pageHost ?? ""), words = Self.words(candidate)
+                if let words, !repeats(words), state.typed.contains(where: { $0.text == words && $0.page == page }) {
+                    said["result"] = "Not done. Those words are already in a field, and the person said them once. Go on with what is left. If that was the wrong field, clear it first."
+                    broken = true
+                    note("typed_before")
+                    break
                 }
                 state.picture = nil
                 picture = nil
@@ -396,6 +424,16 @@ struct BrainRun: Sendable {
                 guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: true), []) }
                 state.seen = now; state.front = front
                 let moved = !before.sameScreen(as: now)
+                if let words {
+                    if outcome.verification.outcome == .verified || moved { state.typed.append((words, page)) }
+                    let (field, holds, others) = Self.typing(candidate, before, now)
+                    if let field { said["typed_into"] = .string(BrainFacts.clip(field, 60)) }
+                    if let holds { said["field_now"] = .string(BrainFacts.clip(holds, 120)) }
+                    if !others.isEmpty {
+                        state.stray = true
+                        said["also_changed"] = .array(others.prefix(5).map { .string(BrainFacts.clip($0, 80)) })
+                    }
+                } else if Self.clears(call) { state.typed.removeAll() }
                 if case .gesture(.point(let point, _)) = candidate.brainInput {
                     let maySend = body.goal.range(of: #"(?i)\b(send|submit|post|publish|reply|forward)\b"#, options: .regularExpression) != nil
                     let uncertain = outcome.verification.outcome != .verified && !moved
@@ -425,8 +463,7 @@ struct BrainRun: Sendable {
                     note("unseen")
                 }
                 said["screen"] = .object(BrainFacts.screen(now, front: front, before: before))
-                state.picture = await body.picture(front)
-                picture = state.picture?.jpeg
+                if wantsPicture(now) { await show(&state, front) }
             }
 
             if let missed {
@@ -453,6 +490,56 @@ struct BrainRun: Sendable {
         }
         if let picture, !results.isEmpty { results[results.count - 1].picture = picture }
         return .answer(results)
+    }
+
+    // MARK: Pictures
+
+    /// Names and text are faster. A picture goes along by itself only when they cannot be enough: next to nothing on the
+    /// screen has a name, or the person asks how something looks. Otherwise the model asks for one with `look`.
+    private func wantsPicture(_ o: Observation) -> Bool {
+        let every = [Element.closeWindowLabel, "close", "minimize", "minimise", "zoom", "full screen"]
+        let named = o.elements.filter { $0.fromPixels != true && $0.role != "text" && !$0.secure && !$0.text.isEmpty && !every.contains($0.text.lowercased()) }
+        if named.count < 2 { return true }
+        return body.goal.range(of: #"(?i)\b(colou?rs?|picture|image|photo|chart|graph|diagram|drawing|icon|logo|map|looks? like|how .{1,40} looks?|what .{1,40} looks?)\b"#,
+                               options: .regularExpression) != nil
+    }
+
+    // MARK: Typing
+
+    /// The words a step types, in a form that can be compared.
+    private static func words(_ c: Candidate) -> String? {
+        guard case .typeText(let text, _) = c.action else { return nil }
+        return BrainHands.fold(text)
+    }
+
+    /// The person said the words more than once, or asked for several places.
+    private func repeats(_ words: String) -> Bool {
+        let goal = " " + BrainHands.fold(body.goal) + " "
+        if !words.isEmpty, goal.components(separatedBy: " " + words + " ").count > 2 { return true }
+        return goal.range(of: " (both|each|every|all|also|too|again|same|twice|as well) ", options: .regularExpression) != nil
+    }
+
+    private static func clears(_ call: BrainCall) -> Bool {
+        switch call.name {
+        case "shortcut": ["delete", "backspace", "cmd+x", "cmd+z"].contains(call.string("keys") ?? "")
+        case "command": call.string("words")?.lowercased().contains("undo") == true
+        default: false
+        }
+    }
+
+    /// The field that was typed in, what it holds now, and other fields that held something else before. Fields are
+    /// compared in their order, and not at all when some came or went.
+    private static func typing(_ c: Candidate, _ before: Observation, _ now: Observation) -> (field: String?, holds: String?, others: [String]) {
+        let was = before.elements.filter { $0.editable && !$0.secure }, fields = now.elements.filter { $0.editable && !$0.secure }
+        let target = c.targetElementId.flatMap { id in was.firstIndex { $0.id == id } }
+        let name = target.map { was[$0].text } ?? now.focusedField.flatMap { $0.label ?? $0.placeholder }
+        let focused = now.focusedField.flatMap { $0.secure ? nil : $0.valuePreview }
+        guard was.count == fields.count else { return (name, focused, []) }
+        let changed = fields.indices.filter { fields[$0].text != was[$0].text }
+        let mine = target ?? (changed.count == 1 ? changed.first : nil)
+        // Without a target and with several changed, the one with the caret cannot be told from the rest by name alone.
+        let others = changed.filter { $0 != mine && fields[$0].text != name }.map { fields[$0].text }
+        return (name, focused ?? mine.map { fields[$0].text }, target == nil && changed.count < 2 ? [] : others)
     }
 
     /// Scrolling, going back and Escape are asked for again on purpose. Enter is not: it may have sent something.

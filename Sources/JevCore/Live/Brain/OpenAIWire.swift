@@ -14,6 +14,11 @@ struct OpenAIWire: LiveWire {
     /// A response is being made. Asking for another one meanwhile is an error.
     private var active = false
     private var wanted = false
+    /// The one picture the conversation holds. Older ones are taken out: each costs time and money again on every turn,
+    /// and on 2026-12-19 the first step went from 1.2 to 3.7 seconds over 26 requests with them left in.
+    private var shown: String?
+    private var pictures = 0
+    private static let dropping = "drop_"
 
     init(model: String, system: String, tools: [BrainTool]) { self.model = model; self.system = system; self.tools = tools }
 
@@ -24,7 +29,7 @@ struct OpenAIWire: LiveWire {
     }
 
     mutating func setup(handle: String?) -> [String] {
-        active = false; wanted = false
+        active = false; wanted = false; shown = nil
         let declared: [[String: Any]] = tools.map { ["type": "function", "name": $0.name, "description": $0.about, "parameters": $0.parameters] }
         return [WireJSON.text(["type": "session.update", "session": [
             "type": "realtime", "model": model, "instructions": system, "output_modalities": ["text"],
@@ -36,15 +41,15 @@ struct OpenAIWire: LiveWire {
 
     mutating func begin(_ turn: BrainTurn) -> [String] {
         var content: [[String: Any]] = [["type": "input_text", "text": turn.text]]
-        if let jpeg = turn.picture { content.append(Self.image(jpeg)) }
         if let voice = turn.voice, !voice.isEmpty { content.append(["type": "input_audio", "audio": voice.base64EncodedString()]) }
-        return [Self.message(content)] + create()
+        return (turn.picture.map { show($0) } ?? []) + [Self.message(content)] + create()
     }
 
     mutating func answer(_ results: [BrainResult]) -> [String] {
         guard !results.isEmpty else { return [] }
-        return outputs(results) + create()
+        return outputs(results) + (results.compactMap(\.picture).last.map { show($0) } ?? []) + create()
     }
+    /// The request is over, so no picture goes with it: the next one brings its own.
     mutating func close(_ results: [BrainResult]) -> [String] { outputs(results) }
 
     private func outputs(_ results: [BrainResult]) -> [String] {
@@ -52,11 +57,16 @@ struct OpenAIWire: LiveWire {
             WireJSON.text(["type": "conversation.item.create", "item": [
                 "type": "function_call_output", "call_id": $0.call.id, "output": WireJSON.text(WireJSON.plain($0.body)),
             ]])
-        } + results.compactMap(\.picture).map { Self.message([Self.image($0)]) }
+        }
     }
 
-    private static func image(_ jpeg: Data) -> [String: Any] {
-        ["type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]
+    private mutating func show(_ jpeg: Data) -> [String] {
+        pictures += 1
+        let id = "picture_\(pictures)", old = shown
+        shown = id
+        return (old.map { [WireJSON.text(["type": "conversation.item.delete", "item_id": $0, "event_id": Self.dropping + $0])] } ?? [])
+            + [WireJSON.text(["type": "conversation.item.create", "item": ["id": id, "type": "message", "role": "user", "content": [
+                ["type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]]] as [String: Any]])]
     }
     private static func message(_ content: [[String: Any]]) -> String {
         WireJSON.text(["type": "conversation.item.create", "item": ["type": "message", "role": "user", "content": content] as [String: Any]])
@@ -91,6 +101,8 @@ struct OpenAIWire: LiveWire {
             else { out.append(.done) }
             return out
         case "error":
+            // The provider had already trimmed that picture away itself.
+            if ((json["error"] as? [String: Any])?["event_id"] as? String)?.hasPrefix(Self.dropping) == true { return [] }
             return [.failed(Self.failure((json["error"] as? [String: Any])?["code"] as? String))]
         default: return []
         }

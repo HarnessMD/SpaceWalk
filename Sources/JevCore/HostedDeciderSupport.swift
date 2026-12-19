@@ -170,13 +170,16 @@ public actor HostedCostTracker {
     private var currentDayUTC: String
     private var dailySpendUSD: Double = 0
     private var visionSpendUSD: Double = 0
+    private let visionCapUSD: Double
     private var callCount: Int = 0
 
     public init(
         dailyCapCents: Int = HostedCostTracker.defaultDailyCapCents,
+        visionCapUSD: Double = 1,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.dailyCapCents = max(0, dailyCapCents)
+        self.visionCapUSD = visionCapUSD
         self.now = now
         self.currentDayUTC = Self.utcDayString(now())
     }
@@ -287,11 +290,12 @@ public actor HostedCostTracker {
     }
 
     /// One turn of the live brain. The reservation stays if its usage never arrives.
-    func reserveLive(usd: Double, vision: Bool) -> String? {
+    /// - Parameter picture: the part of `usd` that the picture costs. Only that part counts towards the limit on pictures.
+    func reserveLive(usd: Double, picture: Double) -> String? {
         rolloverIfNeeded()
-        guard usd > 0, dailySpendUSD + usd <= Double(dailyCapCents) / 100, !vision || visionSpendUSD + usd <= 1 else { return nil }
+        guard usd > 0, dailySpendUSD + usd <= Double(dailyCapCents) / 100, picture <= 0 || visionSpendUSD + picture <= visionCapUSD else { return nil }
         dailySpendUSD += usd
-        if vision { visionSpendUSD += usd }
+        visionSpendUSD += max(0, picture)
         callCount += 1
         return currentDayUTC
     }
