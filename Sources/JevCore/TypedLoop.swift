@@ -1173,6 +1173,12 @@ public actor TypedLoop {
                 progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
                 if !dryRun, progress.goal != nil,
                    outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return because(unverified, .unchanged) }
+                if !dryRun, outcome.verification.outcome == .unknown {
+                    switch pick.action {
+                    case .workflow(.button), .workflow(.link), .systemWorkflow(.close): return .notChecked
+                    default: break
+                    }
+                }
                 if routedStep {
                     if dryRun {
                         shown.append((pick.action, pick.plainWords))
