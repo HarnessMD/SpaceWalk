@@ -50,12 +50,12 @@ public actor MacPerception: Perceiving, ElementResolving {
         let at: Double
 
         func valid(for current: AppIdentity, window currentWindow: AXUIElement) -> Bool {
-            (Mono.now() - at) * 1000 < Double(Config.snapshotTtlMs) && samePage(as: current, window: currentWindow)
+            (Mono.now() - at) * 1000 < Double(Config.snapshotTtlMs) &&
+            samePage(as: current, window: currentWindow) && AX.focusedElement(pid: app.pid) == focus
         }
 
         func samePage(as current: AppIdentity, window currentWindow: AXUIElement) -> Bool {
             app.isSame(as: current) && window == currentWindow &&
-            AX.focusedElement(pid: app.pid) == focus &&
             AX.string(root, kAXRoleAttribute) == "AXWebArea" &&
             Browser.address(of: root)?.hashValue == addressHash
         }
@@ -189,7 +189,7 @@ public actor MacPerception: Perceiving, ElementResolving {
             if let pageRoot {
                 let current = pinned ?? apps.frontmost()
                 if !current.isSame(as: c.app) || AX.focusedWindow(AX.app(current.pid)) != pageRoot.window ||
-                    !pageRoot.valid(for: current, window: pageRoot.window) {
+                    !pageRoot.samePage(as: current, window: pageRoot.window) {
                     changedWindow()
                 }
             }
@@ -619,7 +619,6 @@ public actor MacPerception: Perceiving, ElementResolving {
         else { return nil }
         if Browser.isBrowser(look.seen.app.bundleId) {
             guard !e.secure, let window = look.focus?.window,
-                  AX.focusedWindow(AX.app(look.seen.app.pid)) == window,
                   look.page?.samePage(as: look.seen.app, window: window) != false,
                   !isBlackedOut(look.seen.app, window: window, title: AX.string(window, kAXTitleAttribute)),
                   let live = LiveAXTree().read(ref), live.node.enabled,
@@ -671,8 +670,8 @@ public final class PerceptionWatcher {
     public var onFocusChange: (() -> Void)?
 
     private func pageChanged() async {
-        for other in others { await other.changedWindow() }
-        await perception.changedWindow()
+        // A load or selection change needs a fresh walk. In-flight clicks recheck the live control.
+        for other in others { await other.invalidate() }
         await perception.warm()
     }
 
