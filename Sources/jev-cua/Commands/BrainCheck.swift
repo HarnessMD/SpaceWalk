@@ -7,11 +7,16 @@ import Synchronization
 /// model on 127.0.0.1 and a screen in memory. Nothing is looked at, clicked or sent off this Mac.
 enum BrainCheck {
     static let words = "if the list is empty, press add item and type buy milk"
+    /// Nothing can show that the press on Send worked, so nothing may come after it.
+    static let sending = "if the list is ready, press send and then press done"
 
     static func run(_ args: Args) async throws {
         let openAI = args.string("provider") == "openai"
-        let dry = args.flag("dry"), drop = args.flag("drop"), stop = args.flag("stop"), wrong = args.flag("wrong")
-        let server = FakeModel(openAI: openAI, together: args.flag("together"), drop: drop, slow: stop, wrong: wrong)
+        let dry = args.flag("dry"), drop = args.flag("drop"), stop = args.flag("stop"), wrong = args.flag("wrong"), send = args.flag("send")
+        let words = send ? sending : words
+        let server = FakeModel(openAI: openAI, together: args.flag("together"), drop: drop, slow: stop, wrong: wrong,
+                               scripts: send ? [sending: [[.init("click", ["name": "Send"])], [.init("click", ["name": "Send"])], [.init("click", ["name": "Done"])],
+                                                          [.init("finish", ["outcome": "done", "say": "Sent."])]]] : [:])
         let port = try await server.start()
         let costs = HostedCostTracker(), desk = Desk(), notices = Mutex<[String]>([])
         let brain = LiveSession.rehearsal(port: port, openAI: openAI, costs: costs)
@@ -59,6 +64,9 @@ enum BrainCheck {
         } else if dry {
             if case .shown(let steps) = end { check(steps.count == 2, "not two steps") } else { check(false, "not shown") }
             check(desk.did.isEmpty, "a dry run acted")
+        } else if send {
+            check(end == .notChecked, "a send nobody could check did not end as not checked")
+            check(desk.did == ["press Send"], "something ran after the send, or it ran twice")
         } else if wrong {
             check(desk.did.isEmpty, "a wrong name pressed something")
             if case .failed = end {} else { check(false, "three misses did not fail it") }
@@ -91,7 +99,7 @@ enum BrainCheck {
                 func element(_ id: String, _ role: String, _ text: String, _ y: Double, editable: Bool = false) -> Element {
                     Element(id: "\(id)-\(s.looks)", role: role, text: text, where: "top-left", editable: editable, secure: false, frame: Frame(x: 10, y: y, width: 80, height: 20))
                 }
-                var all = [element("add", "button", "Add item, toolbar", 10), element("done", "button", "Done", 40)]
+                var all = [element("add", "button", "Add item, toolbar", 10), element("done", "button", "Done", 40), element("send", "button", "Send", 55)]
                 if s.field { all.append(element("name", "textbox", s.typed.isEmpty ? "Item name" : s.typed, 70, editable: true)) }
                 return Observation(snapshotId: "s\(s.looks)", takenAt: Mono.now(), app: app, focusedField: s.field ? FocusedField(role: "textbox", label: "Item name") : nil,
                                    elements: all, truncated: false, tookMs: 1)
@@ -104,6 +112,7 @@ enum BrainCheck {
             state.withLock { s in
                 switch c.action {
                 case .clickElement(let id) where id.hasPrefix("add-"): s.field = true; s.did.append("press Add item")
+                case .clickElement(let id) where id.hasPrefix("send-"): s.did.append("press Send")
                 case .typeText(let text, _) where s.field: s.typed = text; s.did.append("type " + text)
                 default: s.did.append("unexpected " + c.action.kind)
                 }

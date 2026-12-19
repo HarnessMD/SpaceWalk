@@ -18,13 +18,16 @@ struct BrainBody: Sendable {
     var voice: @Sendable () -> Data?
     /// Through the same runner, gate and checks as every other step. `again`: the connection dropped after a step ran.
     var act: @Sendable (_ step: Candidate, _ span: Range<Int>?, _ on: Observation, _ again: Bool) async -> BrainStep
+    /// Waits for the app or tab that the last step opened. Nil: it opened none.
+    var arrived: @Sendable () async -> Bool?
     var stage: @Sendable (String) -> Void
     /// Ids and tokens of ours, never a name or a word.
     var timed: @Sendable (_ tool: String, _ attempt: Int, _ result: String, _ ms: Double) -> Void
 }
 
 enum BrainStep: Sendable {
-    case ran(ExecutionOutcome)
+    /// `final`: it cannot be taken back (a send, a delete).
+    case ran(ExecutionOutcome, final: Bool)
     /// It ran before in this request, and was not run again.
     case already
     /// A stop, or the person is still talking.
@@ -32,8 +35,11 @@ enum BrainStep: Sendable {
 }
 
 enum BrainEnd: Sendable, Equatable {
-    /// `checked` is false when the last step could not be seen to work: that is said, and is no failure.
-    case done(checked: Bool, say: String?)
+    case done(say: String?)
+    /// Steps ran, and whether they did all of it could not be seen. No failure.
+    case notChecked
+    /// An app or tab was not seen to open, so this next step did not run.
+    case skipped(String)
     case failed(String)
     case privateScreen
     case tooManySteps
@@ -57,6 +63,8 @@ struct BrainRun: Sendable {
         var missed: String?
         var checked = true
         var did: [JSONValue] = []
+        /// The last step opened an app or a tab that was not seen to be there.
+        var adrift = false
         /// The connection dropped after a step ran.
         var again = false
         /// The last step's name and the screen it ran on. The same step on the same screen never runs twice.
@@ -66,7 +74,7 @@ struct BrainRun: Sendable {
     func run() async -> BrainEnd {
         let first = await see()
         guard case .screen(let seen, let front) = first else { return await blind(first, ranSome: !body.ran.isEmpty) }
-        var state = State(seen: seen), says = "", voice = body.voice(), tries = 0
+        var state = State(seen: seen), voice = body.voice(), tries = 0
         state.did = body.ran
         var front0 = front
         body.stage("Thinking…")
@@ -80,11 +88,11 @@ struct BrainRun: Sendable {
                 return await body.isCurrent() && !(error is CancellationError) ? .handOver((error as? BrainFailure ?? .network).rawValue) : .cancelled
             }
             var gone: Set<String> = []
-            says = ""
             for await event in events {
                 guard await body.isCurrent() else { await brain.cancel(); return .cancelled }
                 switch event {
-                case .text(let more): if says.count < 400 { says += more }
+                // Its short answer comes with `finish`.
+                case .text: break
                 case .cancelled(let ids): gone.formUnion(ids)
                 case .calls(let calls):
                     switch await steps(calls.filter { !gone.contains($0.id) }, &state) {
@@ -98,7 +106,7 @@ struct BrainRun: Sendable {
                         return end
                     }
                 case .done:
-                    let end = settled(state, says)
+                    let end = settled(state)
                     await brain.finish(words: body.goal, outcome: Self.outcome(end), last: [])
                     return end
                 case .lost(let why):
@@ -118,17 +126,17 @@ struct BrainRun: Sendable {
     }
 
     /// It stopped without calling `finish`.
-    private func settled(_ state: State, _ says: String) -> BrainEnd {
-        let say = Self.line(says)
-        // It never said that it was done, and what it did say may be that it was not.
+    private func settled(_ state: State) -> BrainEnd {
+        // It never said that it was done. What it did say may be that it was not, or steps may be left.
         if state.steps == 0 { return .handOver("no_finish") }
         if let missed = state.missed { return .failed(missed) }
-        return .done(checked: false, say: say)
+        return .notChecked
     }
 
     private static func outcome(_ end: BrainEnd) -> String {
         switch end {
-        case .done(let checked, _): checked ? "done" : "done, not checked"
+        case .done: "done"
+        case .notChecked, .skipped: "not checked"
         case .failed: "failed"
         default: "stopped"
         }
@@ -160,7 +168,7 @@ struct BrainRun: Sendable {
     private func blind(_ look: Look, ranSome: Bool) async -> BrainEnd {
         guard await body.isCurrent() else { return .cancelled }
         if case .hidden = look { return .privateScreen }
-        return ranSome ? .done(checked: false, say: nil) : .handOver("unreadable")
+        return ranSome ? .notChecked : .handOver("unreadable")
     }
 
     // MARK: Steps
@@ -185,7 +193,7 @@ struct BrainRun: Sendable {
                 results.append(BrainResult(call: call, body: ["result": "ok"]))
                 let end: BrainEnd
                 // The model says it is done; the results say whether it is.
-                if done { end = state.missed.map { .failed($0) } ?? .done(checked: state.checked, say: Self.line(say)) }
+                if done { end = state.missed.map { .failed($0) } ?? (state.checked && !state.adrift ? .done(say: Self.line(say)) : .notChecked) }
                 else { end = .failed(Self.line(say) ?? state.missed ?? "SpaceWalk couldn’t finish that request.") }
                 note(done ? "done" : "not_done")
                 return .over(end, results)
@@ -197,6 +205,7 @@ struct BrainRun: Sendable {
                 state.seen = now
                 // The screen may show that it is done after all, but no step showed it.
                 if state.missed != nil { state.missed = nil; state.checked = false }
+                if state.adrift, await body.arrived() != false { state.adrift = false }
                 said = ["result": "ok", "screen": .object(BrainFacts.screen(now, title: front.windowTitle, before: before))]
                 picture = await body.picture(front)
                 note("looked")
@@ -206,6 +215,7 @@ struct BrainRun: Sendable {
                 broken = true
                 note(miss == nil ? "unclear" : "no_target")
             case .act(let candidate, let span):
+                guard !state.adrift else { return .over(.skipped(candidate.plainWords), results) }
                 guard state.steps < body.limit else { return .over(.tooManySteps, results) }
                 let key = candidate.action.kind + "|" + (TypedLoop.key(candidate, on: state.seen) ?? candidate.payload ?? candidate.action.kind)
                 if let last = state.last, last.key == key, last.on.sameScreen(as: state.seen), !Self.mayRepeat(candidate.action) {
@@ -216,13 +226,13 @@ struct BrainRun: Sendable {
                     break
                 }
                 let before = state.seen, sign = await body.fingerprint()
-                let outcome: ExecutionOutcome
+                let outcome: ExecutionOutcome, final: Bool
                 switch await body.act(candidate, span, before, state.again) {
-                case .ran(let it): outcome = it
+                case .ran(let it, let cannotUndo): outcome = it; final = cannotUndo
                 case .stopped: return .over(.cancelled, [])
                 case .already:
                     // Not a miss: the step is done, only not twice.
-                    said["result"] = "Not run again: this step already ran in this request. Go on with what is left."
+                    said["result"] = "Not run again: this step was already tried in this request. Go on with what is left."
                     results.append(BrainResult(call: call, body: said))
                     broken = true
                     note("already_ran")
@@ -232,6 +242,16 @@ struct BrainRun: Sendable {
                 state.steps += 1
                 stepped = true
                 state.last = (key, before)
+                // A send or a delete is over with its first try. A change on the screen does not prove it, and no later step
+                // makes up for it.
+                if final, outcome.result.status != .acknowledged || outcome.verification.outcome == .failed {
+                    note("failed:final")
+                    return .over(.failed("“\(candidate.plainWords)” didn’t happen."), [])
+                }
+                if final, outcome.verification.outcome != .verified {
+                    note("not_checked")
+                    return .over(.notChecked, [])
+                }
                 guard outcome.result.status == .acknowledged else {
                     missed = outcome.result.detail
                     said["result"] = .string("Not done. " + BrainFacts.clip(outcome.result.detail, 160))
@@ -243,6 +263,8 @@ struct BrainRun: Sendable {
                 if body.dry { said["result"] = "Shown to the person."; note("shown"); break }
                 let pace = Self.pace(candidate.action)
                 await settle(quiet: pace.quiet, limit: pace.limit, from: sign)
+                let there = outcome.verification.outcome == .unknown ? await body.arrived() : nil
+                state.adrift = there == false
                 guard await body.isCurrent() else { return .over(.cancelled, []) }
                 let look = await see()
                 guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: true), []) }
@@ -254,7 +276,11 @@ struct BrainRun: Sendable {
                     said["result"] = "It did not happen."
                     broken = true
                     note("failed:" + outcome.verification.evidence.rawValue)
-                } else if outcome.verification.outcome == .verified || moved {
+                } else if state.adrift {
+                    said["result"] = "Sent, but what it opens was not seen to be there. Look again before the next step."
+                    broken = true
+                    note("adrift")
+                } else if outcome.verification.outcome == .verified || there == true || moved {
                     said["result"] = "Done."
                     state.checked = true
                     note("verified")

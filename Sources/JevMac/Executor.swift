@@ -89,12 +89,16 @@ public actor MacExecutor: Executing {
                 let evidence = try await task.perform(flow)
                 switch flow {
                 case .newTab, .cycle, .number, .title, .reopen, .close:
-                    let focus = await InputFocus.acquire(observation.app, settling: true, enabled: task.enabled)
+                    // The next input acquires its own focus in prepareInput.
                     await (resolver as? MacPerception)?.changedWindow()
-                    guard focus != nil else { throw WorkflowFailure("focus", "The tab changed but didn’t take focus.") }
                 default: break
                 }
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch let input as UncheckedInput {
+                await (resolver as? MacPerception)?.changedWindow()
+                var result = outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .snapshotDiff, "", "")
+                result.destination = input.destination
+                return result
             } catch {
                 let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
@@ -104,6 +108,8 @@ public actor MacExecutor: Executing {
             do {
                 try await ComposeTask.perform(plan, screen: observation, writer: writer, enabled: { self.mode == .live })
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, .fieldValue, plan.id, "")
+            } catch is UncheckedInput {
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .none, "", "")
             } catch {
                 let detail = (error as? WritingError)?.message ?? (error as? PIMFailure)?.detail ?? WritingError.service.message
                 return outcome(candidate, t0, .failed, detail, .failed, .none, "", "")
@@ -113,6 +119,8 @@ public actor MacExecutor: Executing {
                 let task = PIMTask(workflow: flow, origin: observation.app, enabled: { self.mode == .live })
                 let evidence = try await task.perform()
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch is UncheckedInput {
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .none, "", "")
             } catch {
                 let failure = error as? PIMFailure ?? PIMFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + failure.token)
@@ -270,14 +278,14 @@ public actor MacExecutor: Executing {
 
     /// Launches or activates and waits for the app to be frontmost. A cold launch gets
     /// `Config.coldLaunchWaitMs`; an already-running app `Config.activateWaitMs`.
-    private func bringToFront(bundleId: String, name: String) async -> (app: AppIdentity?, wasRunning: Bool) {
+    private func bringToFront(bundleId: String, name: String) async -> (app: AppIdentity?, wasRunning: Bool, accepted: Bool) {
         let wasRunning = !bundleId.isEmpty && Apps.running(bundleId: bundleId) != nil
-        guard await Apps.activate(bundleId: bundleId, name: name) else { return (nil, wasRunning) }
+        guard await Apps.activate(bundleId: bundleId, name: name) else { return (nil, wasRunning, false) }
         let front = await waitFor(timeoutMs: wasRunning ? Config.activateWaitMs : Config.coldLaunchWaitMs) { () -> AppIdentity? in
             let f = Apps.frontmost()
             return (!bundleId.isEmpty ? f.bundleId == bundleId : f.name.caseInsensitiveCompare(name) == .orderedSame) ? f : nil
         }
-        return (front, wasRunning)
+        return (front, wasRunning, true)
     }
 
     private func closeApp(_ c: Candidate, _ start: TimeInterval, _ id: String, _ name: String) async -> ExecutionOutcome {
@@ -333,19 +341,28 @@ public actor MacExecutor: Executing {
 
     private func openApp(_ c: Candidate, _ t0: TimeInterval, bundleId: String, name: String) async -> ExecutionOutcome {
         let before = Apps.frontmost()
-        let (front, wasRunning) = await bringToFront(bundleId: bundleId, name: name)
+        let (front, wasRunning, accepted) = await bringToFront(bundleId: bundleId, name: name)
         if let front {
-            let focus = await InputFocus.acquire(front, settling: true, enabled: { self.mode == .live })
+            // Frontmost proves activation. Keyboard readiness belongs to the next input.
             await (resolver as? MacPerception)?.changedWindow()
-            guard focus != nil else {
-                return outcome(c, t0, .failed, "Opened \(name) but couldn’t focus its window.", .failed, .frontmostApp, front.name, "re-observe")
-            }
             return outcome(c, t0, .acknowledged, wasRunning ? "activated" : "launched", .verified, .frontmostApp, front.name, "")
         }
         if Apps.url(bundleId: bundleId, name: name) == nil {
             return outcome(c, t0, .failed, "could not find \(name)", .failed, .frontmostApp, before.name, "check the app exists")
         }
-        return outcome(c, t0, .acknowledged, "activation requested", .unknown, .frontmostApp, Apps.frontmost().name, "observe again")
+        guard accepted else {
+            return outcome(c, t0, .failed, "Couldn’t open the app.", .failed, .frontmostApp, "", "")
+        }
+        await (resolver as? MacPerception)?.changedWindow()
+        var result = outcome(c, t0, .acknowledged, "activation requested", .unknown, .frontmostApp, Apps.frontmost().name, "observe again")
+        result.destination = DestinationCheck { deadline in
+            let app = Apps.frontmost()
+            guard bundleId.isEmpty ? app.name.caseInsensitiveCompare(name) == .orderedSame : app.bundleId == bundleId else { return false }
+            return await InputFocus.acquire(app, page: false, settling: true, enabled: {
+                self.mode == .live && Mono.now() < deadline && Apps.frontmost().isSame(as: app)
+            }) != nil
+        }
+        return result
     }
 
     /// Rows in the note list of the focused Notes window: the biggest outline, table, or list

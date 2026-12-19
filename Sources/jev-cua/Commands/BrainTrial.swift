@@ -189,8 +189,11 @@ private final class World: Perceiving {
             let screen = Self.screens[s.at]!, look = s.looks
             var all: [Element] = screen.controls.enumerated().map { i, c in
                 let typed = c.role == "textbox" ? s.typed[c.name] : nil
-                return Element(id: "\(i)-\(look)", role: c.role, text: typed.map { c.name + ": " + $0 } ?? c.name, where: "center", editable: c.role == "textbox", secure: false,
-                               frame: Frame(x: 10, y: Double(10 + i * 30), width: 160, height: 24))
+                var element = Element(id: "\(i)-\(look)", role: c.role, text: typed.map { c.name + ": " + $0 } ?? c.name, where: "center", editable: c.role == "textbox", secure: false,
+                                      frame: Frame(x: 10, y: Double(10 + i * 30), width: 160, height: 24))
+                // The loop takes a changed control as a change, and plain text alone, which could be a clock, as none.
+                if c.fact, s.facts.contains(Self.fact(i, on: screen)) { element.checked = true }
+                return element
             }
             // What was done shows, as it would in an app.
             for (i, fact) in s.facts.enumerated() {
@@ -200,6 +203,11 @@ private final class World: Perceiving {
             return Observation(snapshotId: "s\(look)", takenAt: Mono.now(), app: Self.identity(s), focusedField: s.field.map { FocusedField(role: "textbox", label: $0) },
                                elements: all, truncated: false, tookMs: 1)
         }
+    }
+    /// Two controls with one name are told apart by their place.
+    private static func fact(_ i: Int, on screen: Screen) -> String {
+        let name = screen.controls[i].name, twins = screen.controls.indices.filter { screen.controls[$0].name == name }
+        return name + (twins.count > 1 ? " \(twins.firstIndex(of: i)! + 1)" : "")
     }
     func invalidate() async {}
     func fingerprint(app pinned: AppIdentity?) async -> Int? {
@@ -218,9 +226,7 @@ private final class World: Perceiving {
             case .clickElement(let id):
                 guard let (i, hit) = control(id) else { break }
                 s.field = hit.role == "textbox" ? hit.name : nil
-                // Two controls with one name are told apart by their place.
-                let twins = screen.controls.indices.filter { screen.controls[$0].name == hit.name }
-                if hit.fact { s.facts.append(hit.name + (twins.count > 1 ? " \(twins.firstIndex(of: i)! + 1)" : "")) }
+                if hit.fact { s.facts.append(Self.fact(i, on: screen)) }
                 if let to = hit.to { s.at = to }
             case .typeText(let text, _):
                 if let (_, hit) = control(c.targetElementId), hit.role == "textbox" { s.field = hit.name }

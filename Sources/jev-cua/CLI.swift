@@ -91,7 +91,7 @@ enum Usage {
       live-bench [--model D] [--word-ms N] [--check]   live mode in a dry run: early starts and key-release-to-decision ms
                                       score the trained command picker as the app decides, with no screen, no clicks
                                       and no hosted calls; prints the share decided on the Mac and the decide time
-      brain-check [--provider gemini|openai] [--together] [--drop] [--stop] [--dry] [--wrong]   the live brain from end to end
+      brain-check [--provider gemini|openai] [--together] [--drop] [--stop] [--dry] [--wrong] [--send]   the live brain from end to end
                                       against a fake model on this Mac and a screen in memory: no key, no network, no clicks
       brain-trial [--model all|gemini-4-live|gemini-live-1|gpt-realtime-2.1] [--real --max-usd N]   20 two and three step requests
                                       on made-up screens, for each model: first action, time per step, jobs finished, cost.
