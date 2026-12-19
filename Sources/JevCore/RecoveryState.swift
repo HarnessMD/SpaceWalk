@@ -10,6 +10,8 @@ struct RecoveryState {
     private(set) var more: Action?
 
     mutating func begin(_ raw: String) {
+        failed = nil
+        stopped = nil
         request = raw
         unsafe = !StepRunner.repeatable(raw.lowercased()) || !LockedListGate.labelCategories(raw).isEmpty
         stage([raw][...])
