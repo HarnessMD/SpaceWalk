@@ -57,6 +57,18 @@ enum Playback {
         return value.range(of: #"\bvolume\b|^(?:it|this|that|them|this song|that song|from the beginning|(?:the )?(?:first|second|third|next|previous|last) (?:one|song|track))(?: again)?$"#, options: .regularExpression) != nil
     }
 
+    private static let musicWords: Set<String> = ["gaana", "gaane", "gana", "gane", "song", "songs", "music"]
+    private static let genres: Set<String> = [
+        "jazz", "lofi", "rock", "pop", "blues", "salsa", "rap", "reggae", "classical", "metal", "techno", "edm",
+    ]
+
+    private static func pickedPlay(_ picked: PickerResult?) -> Bool {
+        guard let picked, picked.playProbability >= 0.5, picked.noneProbability <= picked.playProbability,
+              picked.confidence < 0.5 || ["music.play", "yt.play", "spotify.play"].contains(picked.bestId)
+        else { return false }
+        return picked.routeHead != nil || picked.multi <= PickerPolicy.multiThreshold
+    }
+
     // Use the literal title. A model can recognize less regular word order but cannot supply new words.
     static func title(_ raw: String, picked: PickerResult? = nil) -> String? {
         guard picked?.routeHead != .hard, picked?.routeHead != .plan else { return nil }
@@ -68,22 +80,25 @@ enum Playback {
             if StepCandidates.tokens(String(text[prefix])).contains("put") {
                 // Even "put on some jazz" scores near zero on pass 2. Keep the exact rule,
                 // excluding settings, reminders and lists before consulting any picker.
-                let target = StepCandidates.tokens(query).joined(separator: " ")
+                let words = StepCandidates.tokens(query)
+                let target = words.joined(separator: " ")
                 let setting = #"^(?:(?:my|the|a) )?(?:do not disturb|dnd|(?:dark|light|airplane|flight|focus|silent|sleep|theater) mode|subtitles?|captions?|wi fi|wifi|bluetooth|low power|night shift)\b"#
                 let organizer = #"\b(?:calendar|reminders?|to do|todo|list|schedule)\b"#
                 guard target.range(of: setting, options: .regularExpression) == nil,
-                      target.range(of: organizer, options: .regularExpression) == nil else { return nil }
+                      target.range(of: organizer, options: .regularExpression) == nil,
+                      !musicWords.isDisjoint(with: words) || !genres.isDisjoint(with: words) || pickedPlay(picked) else { return nil }
             }
         } else if let suffix = text.range(of: #"(?i)\s+(?:play(?:\s+karo)?|bajao|chalao)$"#, options: .regularExpression) {
             query = String(text[..<suffix.lowerBound])
             // A control, another command's payload or conversational speech isn't a song title.
             let target = StepCandidates.tokens(query)
+            // "Chalao" also starts appliances. Named apps have already gone through openRequest.
+            if text[suffix].lowercased().hasSuffix("chalao"), musicWords.isDisjoint(with: target),
+               !pickedPlay(picked) { return nil }
             guard let first = target.first, !SpokenCommand.startsCommand(target),
                   !nonTitles.contains(first), !target.contains("button") else { return nil }
         } else {
-            guard let picked, picked.playProbability >= 0.5, picked.noneProbability <= picked.playProbability,
-                  picked.confidence < 0.5 || ["music.play", "yt.play", "spotify.play"].contains(picked.bestId),
-                  picked.routeHead != nil || picked.multi <= PickerPolicy.multiThreshold else { return nil }
+            guard let picked, pickedPlay(picked) else { return nil }
             if let slot = picked.slots["track"] ?? picked.slots["query"],
                let span = text.range(of: slot, options: .caseInsensitive),
                text[..<span.lowerBound].range(of: #"(?i)^(?:do |just |start |please |can |you |i want to |i wanna |let.s )*(?:play|put on|listen to|hear|playing)\s+(?:some |me )*$"#, options: .regularExpression) != nil,
