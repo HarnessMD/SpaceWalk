@@ -400,7 +400,7 @@ enum Run {
         if let permissions {
             ui.suspend()
             firstSetUp = await permissions.onboarding.run(settings: settingsHost)
-            if firstSetUp && !staysDry { await BrowserAutomation.setup() }
+            if !staysDry { await BrowserAutomation.setup() }
             if !staysDry { await SpotifyAutomation.setup() }
         }
         let hold = holdSelected()
