@@ -180,7 +180,7 @@ public enum AXWalker {
             let editable = textRoles.contains(node.role) || node.subrole == "AXSearchField" || node.subrole == "AXSecureTextField"
             // Suppress recognised text and nested labels that would recreate disabled targets.
             if editable || !node.enabled, onScreen, let frame = node.frame { result.shields.append(frame) }
-            guard node.enabled, !isBrowserWindow || node.subrole != "AXSecureTextField" else { continue }
+            guard node.enabled else { continue }
             // A row is the selectable unit; its cells are not offered again.
             let selectableRow = (node.role == kAXRowRole || (node.role == kAXCellRole && parentRole != kAXRowRole)) && node.enabled
             // Roles that are pressable by definition skip the action query (one IPC per node);

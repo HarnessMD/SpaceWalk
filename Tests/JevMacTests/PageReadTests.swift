@@ -103,6 +103,6 @@ extension PageReadTests {
         tree.nodes[3] = RecordedTreeTests.entry("AXTextField", subrole: "AXSecureTextField", placeholder: "Details", 10, 60, 80, 24)
         let secure = PageRead.$request.withValue("click Details") { tree.walk() }
         #expect(secure.hasSecureField && secure.shields.count == 1 && secure.targetMs == nil)
-        #expect(secure.elements.map(\.text) == ["New Tab"])
+        #expect(secure.elements.map(\.text) == ["Details", "New Tab"])
     }
 }
