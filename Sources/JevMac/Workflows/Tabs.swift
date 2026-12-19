@@ -7,7 +7,6 @@ private struct Tabs: Sendable {
     let selected: Int
     let titles: [String]
     let hosts: [String]
-    let scripted: Bool
     var count: Int { titles.count }
 
     /// Off the main thread, with a 2 s limit: a stuck browser cannot freeze the notch. Nil when it did not answer.
@@ -33,35 +32,6 @@ private struct Tabs: Sendable {
         guard var out = try? await OSAScript.run(source, limit: limit) else { return nil }
         if out.hasSuffix("\n") { out.removeLast() }
         return out
-    }
-
-    // Only use keyboard fallback when no event was attempted. A timeout could mean it already ran.
-    static func navigate(_ app: AppIdentity, to url: URL) async throws -> Bool {
-        let target = NSAppleEventDescriptor(bundleIdentifier: app.bundleId)
-        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else { return false }
-        let tab = app.bundleId == "com.apple.Safari" ? "current tab" : "active tab"
-        guard await script(app, "set URL of \(tab) to \(OSAScript.literal(url.absoluteString))\nreturn true") == "true" else {
-            throw WorkflowFailure("navigation", "Couldn’t verify the navigation request.")
-        }
-        return true
-    }
-
-    static func read(_ app: AppIdentity, limit: Double = 2) async -> Tabs? {
-        let safari = app.bundleId == "com.apple.Safari"
-        let body = safari ? "return ((index of current tab) as text) & rs & ((name of every tab) as text) & rs & ((URL of every tab) as text)"
-                          : "return ((active tab index) as text) & rs & ((title of every tab) as text) & rs & ((URL of every tab) as text)"
-        guard let out = await script(app, body, limit: limit) else { return nil }
-        let parts = out.split(separator: "\u{1E}", omittingEmptySubsequences: false)
-        guard parts.count == 3, let current = Int(parts[0]) else { return nil }
-        let names = parts[1].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
-        let urls = parts[2].split(separator: "\u{1F}", omittingEmptySubsequences: false).map(String.init)
-        guard current > 0, current <= names.count, urls.count == names.count else { return nil }
-        return Tabs(selected: current, titles: names, hosts: urls.map { URL(string: $0)?.host ?? "" }, scripted: true)
-    }
-
-    static func select(_ app: AppIdentity, _ n: Int) async -> Bool {
-        let set = app.bundleId == "com.apple.Safari" ? "set current tab to tab \(n)" : "set active tab index to \(n)"
-        return await script(app, set + "\nreturn true") == "true"
     }
 
     func index(for flow: BrowserEditWorkflow) throws -> Int {
@@ -101,25 +71,45 @@ extension BrowserEditTask {
         let buttons = Self.tabButtons(pid: pid)
         guard let i = buttons.firstIndex(where: { AX.bool($0, kAXValueAttribute) == true || AX.bool($0, kAXSelectedAttribute) == true }) else { return nil }
         let names = buttons.map { AX.string($0, kAXTitleAttribute) ?? AX.string($0, kAXDescriptionAttribute) ?? "" }
-        return Tabs(selected: i + 1, titles: names, hosts: Array(repeating: "", count: names.count), scripted: false)
+        return Tabs(selected: i + 1, titles: names, hosts: Array(repeating: "", count: names.count))
+    }
+
+    private func allowClose(_ before: Tabs) throws {
+        guard before.count > 1 else { throw WorkflowFailure("last_tab", "Closing the last tab would close the window.") }
+        guard AX.bool(window, kAXEditedAttribute) != true,
+              AX.children(window).allSatisfy({ AX.string($0, kAXRoleAttribute) != kAXSheetRole }) else {
+            throw WorkflowFailure("pending_edits", "This window has pending changes.")
+        }
     }
 
     func tabs(_ flow: BrowserEditWorkflow) async throws {
-        guard let before = await Tabs.read(app) ?? accessibleTabs() else {
+        if flow != .reopen, let state = try await browserState() {
+            let tabs = Tabs(selected: state.selected, titles: state.titles,
+                            hosts: state.urls.map { URL(string: $0)?.host ?? "" })
+            let action: BrowserEvents.Action
+            switch flow {
+            case .newTab: action = .open
+            case .close:
+                try allowClose(tabs)
+                action = .close
+            default:
+                let n = try tabs.index(for: flow)
+                if n == tabs.selected { return }
+                action = .select(n)
+            }
+            if try await sendBrowser(action, from: state) { return }
+        }
+        guard let before = accessibleTabs() else {
             throw WorkflowFailure("tab_strip", "Couldn’t read the tabs in this window.")
         }
         try checkWindow()
-        var expected = before.count, target: Int?, acknowledged = true
+        var expected = before.count, target: Int?
         switch flow {
         case .newTab:
             expected += 1
             try key(.character("t"))
         case .close:
-            guard before.count > 1 else { throw WorkflowFailure("last_tab", "Closing the last tab would close the window.") }
-            guard AX.bool(window, kAXEditedAttribute) != true,
-                  AX.children(window).allSatisfy({ AX.string($0, kAXRoleAttribute) != kAXSheetRole }) else {
-                throw WorkflowFailure("pending_edits", "This window has pending changes.")
-            }
+            try allowClose(before)
             expected -= 1
             try key(.character("w"))
         case .reopen:
@@ -132,13 +122,9 @@ extension BrowserEditTask {
             let n = try before.index(for: flow)
             if n == before.selected { return }
             target = n
-            if before.scripted {
-                acknowledged = await Tabs.select(app, n)
-            } else {
-                let buttons = Self.tabButtons(pid: pid)
-                guard buttons.count == before.count, AX.press(buttons[n - 1]) else {
-                    throw WorkflowFailure("tab_switch", "Couldn’t select the tab.")
-                }
+            let buttons = Self.tabButtons(pid: pid)
+            guard buttons.count == before.count, AX.press(buttons[n - 1]) else {
+                throw WorkflowFailure("tab_switch", "Couldn’t select the tab.")
             }
         }
         let readback = DestinationCheck { [self, expected, target] deadline in
@@ -146,7 +132,7 @@ extension BrowserEditTask {
                   await InputFocus.acquire(app, prior: InputFocus(window: window, keyboard: nil),
                                            page: false, enabled: enabled) != nil,
                   (try? checkWindow()) != nil, Mono.now() < deadline else { return false }
-            let after = before.scripted ? await Tabs.read(app, limit: min(2, deadline - Mono.now())) : accessibleTabs()
+            let after = accessibleTabs()
             guard let after, after.count == expected, (try? checkWindow()) != nil else { return false }
             if let target { return after.selected == target }
             if flow == .newTab { return after.selected != before.selected }
@@ -154,10 +140,10 @@ extension BrowserEditTask {
             return true
         }
         let end = Mono.now() + 1.5
-        while acknowledged && Mono.now() < end {
+        while Mono.now() < end {
             try await Task.sleep(for: .milliseconds(45))
             do { try checkWindow() } catch is WorkflowFailure { break }
-            let after = before.scripted ? await Tabs.read(app) : accessibleTabs()
+            let after = accessibleTabs()
             guard let after, after.count == expected else { continue }
             if let target, after.selected != target { continue }
             if flow == .newTab, after.selected == before.selected { continue }
@@ -169,8 +155,8 @@ extension BrowserEditTask {
 
     func visit(_ url: URL) async throws {
         guard let valid = BrowserEditWorkflow(id: "web.visit", slots: ["domain": url.absoluteString]),
-              valid == .visit(url), let host = url.host else { throw WorkflowFailure("address", "Invalid web address.") }
-        if try await !Tabs.navigate(app, to: url) {
+              valid == .visit(url), url.host != nil else { throw WorkflowFailure("address", "Invalid web address.") }
+        try await navigatePage(.visit(url)) {
             try key(.character("l"))
             try await verify("address_focus", "Couldn’t focus the address bar.") {
                 guard let info = AX.focusedField(pid: pid) else { return false }
@@ -180,12 +166,6 @@ extension BrowserEditTask {
             try await insert(url.absoluteString, in: field, replace: true)
             guard focused(field) else { throw WorkflowFailure("address_focus", "The address bar changed.") }
             try key(.named(.return), [])
-        }
-        try await verify("host", "Couldn’t verify the destination.", timeout: 3) {
-            guard let address = Browser.documentURL(pid: pid), let page = URL(string: address),
-                  let destination = page.host?.lowercased() else { return false }
-            return (destination == host.lowercased() || destination == "www." + host.lowercased())
-                && (url.path.isEmpty || url.path == page.path) && (url.query == nil || url.query == page.query)
         }
     }
 }

@@ -67,7 +67,8 @@ struct BrowserEditTask: @unchecked Sendable {
             try await visit(url)
             return .url
         case .copyURL:
-            guard let url = Browser.documentURL(pid: pid) ?? Browser.currentURL(pid: pid),
+            let browser = try await browserState()
+            guard let url = browser?.address ?? Browser.documentURL(pid: pid) ?? Browser.currentURL(pid: pid),
                   URL(string: url)?.host != nil else { throw WorkflowFailure("address", "No page address was available.") }
             try checkWindow()
             let board = NSPasteboard.general

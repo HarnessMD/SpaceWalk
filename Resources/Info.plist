@@ -29,7 +29,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>SpaceWalk uses voice commands to control Spotify, Notes, Reminders, Calendar and Mail.</string>
+    <string>SpaceWalk uses voice commands to control Spotify, Notes, Reminders, Calendar and Mail, and to control tabs and addresses in Chrome and Safari.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>SpaceWalk finds upcoming meetings and creates events you request.</string>
     <key>NSContactsUsageDescription</key>
