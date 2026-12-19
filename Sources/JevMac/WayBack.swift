@@ -119,15 +119,16 @@ public actor WayBack: ActionHistory {
     }
 
     enum Motion: Equatable {
-        case lines(Int), page(up: Bool, edge: Bool)
+        case lines(Int), page(up: Bool), edge
 
         init?(_ action: Action) {
             switch action {
             case .scroll(let direction, let amount):
-                let lines = amount == .little ? 6 : amount == .page ? 18 : 400
+                guard amount != .end else { self = .edge; return }
+                let lines = amount == .little ? 6 : 18
                 self = .lines(direction == .up ? -lines : lines)
-            case .workflow(.scroll(let direction)): self = .page(up: direction == .up, edge: false)
-            case .workflow(.edge(let edge)): self = .page(up: edge == .top, edge: true)
+            case .workflow(.scroll(let direction)): self = .page(up: direction == .up)
+            case .workflow(.edge): self = .edge
             default: return nil
             }
         }
@@ -135,7 +136,8 @@ public actor WayBack: ActionHistory {
         var opposite: Self {
             switch self {
             case .lines(let n): .lines(-n)
-            case .page(let up, let edge): .page(up: !up, edge: edge)
+            case .page(let up): .page(up: !up)
+            case .edge: .edge
             }
         }
     }
@@ -357,7 +359,11 @@ public actor WayBack: ActionHistory {
         default: break
         }
         if let motion = Motion(action), a.tab == b.tab, a.page == b.page {
-            if let old = a.scroll, let now = b.scroll, old.bar == now.bar, old.value == now.value { return .unavailable }
+            if let old = a.scroll, let now = b.scroll {
+                guard old.bar == now.bar, old.value != now.value else { return .unavailable }
+            } else if motion == .edge {
+                return .unavailable
+            }
             return .scroll(motion)
         }
         return .unavailable

@@ -80,15 +80,16 @@ extension WayBack {
                     return true
                 }
             }
-            guard now.field == from.field, enabled() else { return false }
+            guard motion != .edge, now.field == from.field, enabled() else { return false }
             approximate = true
             switch redo ? motion : motion.opposite {
             case .lines(let n):
                 guard let frame = now.frame else { return false }
                 Keys.scroll(lines: n, at: CGPoint(x: frame.center.x, y: frame.y + frame.height * 0.45))
                 return true
-            case .page(let up, let edge):
-                let key: NamedKey = edge ? (up ? .home : .end) : (up ? .pageUp : .pageDown)
+            case .edge: return false
+            case .page(let up):
+                let key: NamedKey = up ? .pageUp : .pageDown
                 return (try? SystemTask(app: now.app, enabled: enabled).key(.named(key), [], pid: pid)) != nil
             }
         case .frame:
