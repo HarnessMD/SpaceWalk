@@ -29,6 +29,7 @@ public final class HandsFree: ObservableObject {
         if mode == .off { await setOn(false) }
         else {
             if !isOn { await setOn(true) }
+            sleep(false)
             setMuted(false)
         }
         apply()
@@ -36,7 +37,17 @@ public final class HandsFree: ObservableObject {
 
     /// Hands-free, rather than press and hold.
     @Published public private(set) var isOn: Bool
-    /// The person muted it: the button, the talk key, the mouse corner or "stop listening". Saved, so someone who
+    private static let sleepKey = "handsFreeSleeping"
+    @Published public private(set) var sleeping = false
+    public func sleep(_ on: Bool) {
+        guard sleeping != on else { return }
+        sleeping = on
+        UserDefaults.standard.set(on, forKey: Self.sleepKey)
+        loop.sleep(on)
+        apply()
+    }
+
+    /// The person muted it with the button or key. Saved, so someone who
     /// muted it isn't listened to again after a restart or an update.
     @Published public private(set) var muted: Bool { didSet { UserDefaults.standard.set(muted, forKey: Self.mutedKey) } }
     static let mutedKey = "handsFreeMuted"
@@ -64,16 +75,19 @@ public final class HandsFree: ObservableObject {
     public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> MicrophoneUse.App? = MicrophoneUse.byAnotherApp) {
         self.isOn = isOn; self.loop = loop; self.startup = startup; self.log = log; findOtherApp = otherApp
         muted = UserDefaults.standard.bool(forKey: Self.mutedKey)
+        sleeping = UserDefaults.standard.bool(forKey: Self.sleepKey)
+        loop.sleep(sleeping)
     }
 
     public var listening: Bool { isOn && started && mayListen }
     private var available: Bool { !muted && !otherAppHasMic && away.isEmpty && !shut }
-    private var mayListen: Bool { available && (mode != .always || !screenPaused) }
+    private var mayListen: Bool { available && (sleeping || mode != .always || !screenPaused) }
 
     /// What the app says about listening, in one line.
     public var line: String {
         if !isOn { return "Hold \(startup.shortcut.display) to talk" }
         if muted { return "Muted" }
+        if sleeping { return "Asleep. Say “SpaceWalk, wake up”" }
         if otherAppHasMic { return "\(otherApp?.name ?? "Another app") is using the microphone" }
         if mode == .always && screenPaused { return "Always on paused" }
         return listening ? "Listening. Say what you want, or start with “SpaceWalk”" : "Getting ready to listen"
@@ -154,7 +168,7 @@ public final class HandsFree: ObservableObject {
     /// The timer calls this too, so the microphone always ends up where the flags say. What SpaceWalk is doing
     /// goes on: muting is not "stop", and a task that opens a call must not end itself.
     private func apply() {
-        let watch = mode == .always && available && timer != nil
+        let watch = mode == .always && !sleeping && available && timer != nil
         if let perception, watch || watching {
             if watch != watching { revision += 1; watching = watch }
             let mine = revision

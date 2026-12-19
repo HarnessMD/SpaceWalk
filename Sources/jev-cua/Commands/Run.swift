@@ -238,13 +238,16 @@ enum Run {
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
             onRequest: args.flag("panel") ? toLive : nil,
-            onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
+            onMute: { Task { @MainActor in handsFreeRef.value?.sleep(true) } },
             needsName: {
                 guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
                 let state = await runner.state
-                guard state == .paused || state == .stopped else { return false }
-                return true
+                return state == .paused || state == .stopped
             },
+            onWake: { Task { @MainActor in
+                handsFreeRef.value?.sleep(false)
+                ui.apply(.notice("I’m listening"))
+            } },
             pick: { words in
                 let picker = await MainActor.run { typedRef.value?.picker }
                 return try? picker?.pick(words)
@@ -409,9 +412,9 @@ enum Run {
             }
             // Always on: the feed runs all the time, on changes.
             let follow = handsFree?.objectWillChange.sink { [weak handsFree] _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { feed.setContinuous(handsFree?.mode == .always) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { feed.setContinuous(handsFree?.mode == .always && handsFree?.sleeping != true) } }
             }
-            feed.setContinuous(handsFree?.mode == .always)
+            feed.setContinuous(handsFree?.mode == .always && handsFree?.sleeping != true)
             Run.liveMode = (feed, live, follow)
         }
         stopper.handsFree = handsFree
@@ -536,7 +539,7 @@ final class Stopper: @unchecked Sendable {
     /// Live mode: the talk key went down (a hold starts) or came up. Screen reading starts at the first.
     var onHoldBegan: (@Sendable () -> Void)?
     var onHoldEnded: (@Sendable () -> Void)?
-    /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
+    /// Hands-free listening, with the panel: the key mutes it and the corner cancels the task, and it closes while nobody is here.
     @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
     @MainActor lazy var functionShortcut = FunctionShortcut()
@@ -580,7 +583,7 @@ final class Stopper: @unchecked Sendable {
             let p = NSEvent.mouseLocation
             let inCorner = NSScreen.screens.contains { s in p.x <= s.frame.minX + 2 && p.y >= s.frame.maxY - 2 }
             if inCorner {
-                if let since = cornerSince, Mono.now() - since >= 0.3 { cornerSince = nil; Task { await self.panic() } }
+                if let since = cornerSince, Mono.now() - since >= 0.3 { cornerSince = .infinity; Task { await self.panic() } }
                 else if cornerSince == nil { cornerSince = Mono.now() }
             } else { cornerSince = nil }
         }
@@ -852,8 +855,7 @@ final class Stopper: @unchecked Sendable {
         guard !loop.isPaused else { await typed?.stopIfActing(); return }
         speaker.stop()
         await session.cancelAll(.mouseCorner)   // stops the panel's task too, through the shared lock
-        await MainActor.run { handsFree?.setMuted(true) }
-        await loop.setPaused(true)
+        if await handsFree?.isOn != true { await loop.setPaused(true) }
         speaker.say("Stopped")
     }
 }

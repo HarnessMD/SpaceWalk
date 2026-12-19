@@ -31,6 +31,9 @@ public final class SFSpeechProvider: SpeechProvider, @unchecked Sendable {
         (events, eventCont) = AsyncStream<SpeechEvent>.makeStream(bufferingPolicy: .unbounded)
     }
 
+    /// The running app consumes individual segments and never needs room speech history.
+    public func discardHistory() { state.withLockUnchecked { $0.acc.keepHistory = false } }
+
     public func start() async throws {
         let status = await Permissions.requestSpeech()
         guard status == .authorized else { throw SpeechProviderError.notAuthorized(status.rawValue) }

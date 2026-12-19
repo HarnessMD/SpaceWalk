@@ -202,7 +202,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
         var color: NSColor = .systemYellow
         var busy = false
         action = nil
-        if model.pending != nil {
+        if handsFree?.sleeping == true && model.listening {
+            text = "Asleep. Say “SpaceWalk, wake up”"
+        } else if model.pending != nil {
             text = "Waiting for your Yes"
             glyph = "●"
             color = .systemOrange
