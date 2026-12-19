@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 import Combine
+import CrashSignal
 import Foundation
 import JevCore
 import JevMac
@@ -14,6 +15,52 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    #if AUDIO_FEED
+    static let testAudio = CommandLine.arguments.contains { $0 == "--audio-feed" || $0.hasPrefix("--audio-feed=") }
+    #endif
+    /// EOF (including Force Quit) is terminal. Only a crash signal requests a restart.
+    @MainActor private static var monitor: Process?
+    @MainActor private static var quitPipe: Pipe?
+    @MainActor private static func monitorExit(log: RunLog) {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
+        guard monitor == nil else { return }
+        let helper = Process(), pipe = Pipe()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = ["-c", """
+            IFS= read -r reason && [ "$reason" = crash ] || exit 0
+            now=$(/bin/date +%s) || exit 1
+            if [ -d "$2" ]; then
+                last=$(/usr/bin/stat -f %m "$2") || exit 1
+                [ "$((now - last))" -ge 600 ] || exit 0
+                /bin/rmdir "$2" || exit 1
+            fi
+            /bin/mkdir -m 700 "$2" || exit 1
+            /bin/sleep 5
+            /usr/bin/open "$1"
+            """, "SpaceWalk", Bundle.main.bundlePath,
+            URL.applicationSupportDirectory.appending(path: "SpaceWalk.last-restart").path]
+        helper.standardInput = pipe
+        helper.environment = [:]
+        do { try helper.run() }
+        catch { log.log("restart_monitor_failed", [:]); return }
+        monitor = helper
+        quitPipe = pipe
+        monitorCrashes(pipe.fileHandleForWriting.fileDescriptor)
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { stopMonitor() }
+        }
+    }
+
+    @MainActor private static func stopMonitor() {
+        guard let pipe = quitPipe else { return }
+        monitorCrashes(-1)
+        quitPipe = nil
+        try? pipe.fileHandleForWriting.close()
+    }
+
     @MainActor static var handsFree: HandsFree?
     @MainActor static var permissions: (gate: PermissionGate, onboarding: OnboardingWindow)?
 
@@ -127,8 +174,10 @@ enum Run {
         // testing must not open the microphone of whoever sits at this Mac.
         Env.loadDotEnv()
         let staysDry = args.flag("dry-run") || LiveInput.staysDryRun()
-        let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool ?? true
-        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || savedHold))
+        func holdSelected() -> Bool {
+            let saved = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool ?? true
+            return args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || saved))
+        }
 
         // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
         // Preserve fail-closed `EosDeciderConfig.effectiveCaptureMode == nil` whenever always-listening is
@@ -139,7 +188,7 @@ enum Run {
         // The panel's requests are typed, held, or let through by `SpokenCommand` (`VoiceLoop`), so every one of them
         // is a request already. Room speech never reaches the decider.
         let eosConfig = EosDeciderConfig(
-            captureMode: hold || args.flag("panel") ? .pushToTalk : .alwaysListening,
+            captureMode: holdSelected() || args.flag("panel") ? .pushToTalk : .alwaysListening,
             experimentalAlwaysListeningEnabled: experimentalAlwaysListening
         )
         let eosDecider = EosDecider(backend: eosBackend, config: eosConfig)
@@ -165,6 +214,15 @@ enum Run {
         let dryRun = executor.mode == .dryRun
 
         let audio = AudioInput()
+        #if AUDIO_FEED
+        if Run.testAudio {
+            guard let path = args.string("audio-feed"), !path.isEmpty, args.flag("panel"),
+                  !args.flag("no-overlay"), (args.string("ui") ?? "notch") == "notch" else {
+                throw UsageError("Test audio requires a private folder and the notch panel.")
+            }
+            try audio.useTestAudio(folder: URL(fileURLWithPath: path), log: log)
+        }
+        #endif
         let speakEnabled = args.flag("no-speak") ? false : (args.flag("speak") ? true : Speaker.enabledByDefault)
         let speaker = Speaker(audio: audio, enabled: speakEnabled)
         let style: RunUI.Style = args.flag("no-overlay") ? .none : (RunUI.Style(rawValue: args.string("ui") ?? "notch") ?? .notch)
@@ -184,12 +242,15 @@ enum Run {
             Task { @MainActor in ui.apply(ev) }
         }
 
-        let provider: any SpeechProvider
-        switch args.string("provider") ?? "dictation" {
-        case "sfspeech": provider = try SFSpeechProvider(audio: audio)
-        case "transcriber": provider = SpeechTranscriberProvider(audio: audio, module: .transcriber(fast: false))
-        default: provider = SpeechTranscriberProvider(audio: audio, module: .dictation)
+        let kind = args.string("provider") ?? "dictation"
+        let makeProvider: @Sendable (AudioInput) throws -> any SpeechProvider = { audio in
+            switch kind {
+            case "sfspeech": return try SFSpeechProvider(audio: audio)
+            case "transcriber": return SpeechTranscriberProvider(audio: audio, module: .transcriber(fast: false))
+            default: return SpeechTranscriberProvider(audio: audio, module: .dictation)
+            }
         }
+        let provider = try makeProvider(audio)
         // With the panel, what is said in one hold is a request for it, like a typed one. A spoken "stop"
         // still goes to the session, which stops the panel's task through the shared lock (#69).
         let typedRef = TypedPanelRef()
@@ -247,15 +308,23 @@ enum Run {
                 }
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
+            replacement: makeProvider,
             onRequest: args.flag("panel") ? toLive : nil,
-            onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
+            onMute: { Task { @MainActor in handsFreeRef.value?.sleep(true) } },
             needsName: {
                 guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
                 let state = await runner.state
-                guard state == .paused || state == .stopped else { return false }
-                await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
-                return true
+                return state == .paused || state == .stopped
             },
+            onWake: { Task { @MainActor in
+                handsFreeRef.value?.sleep(false)
+                ui.apply(.notice("I’m listening"))
+            } },
+            pick: { words in
+                let picker = await MainActor.run { typedRef.value?.picker }
+                return try? picker?.pick(words)
+            },
+            notice: { message in Task { @MainActor in ui.apply(.notice(message)) } },
             onNo: { Task { @MainActor in typedRef.value?.cards.decline() } }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).
@@ -322,6 +391,7 @@ enum Run {
             firstSetUp = await permissions.onboarding.run(settings: settingsHost)
             if !staysDry { await SpotifyAutomation.setup() }
         }
+        let hold = holdSelected()
         let settingsWindow = DecisionSettingsWindow(host: settingsHost)
         ui.onShowDecisionSettings = { choice in settingsWindow.show(selecting: choice) }
         ui.attach(
@@ -387,6 +457,7 @@ enum Run {
                 keysHeld: { talkHeld.withLock { $0 } },
                 mayStart: {
                     // After a takeover or a stop, hands-free words must name SpaceWalk first: nothing starts early then.
+                    if await MainActor.run(body: { handsFreeRef.value?.sleeping == true || handsFreeRef.value?.otherAppHasMic == true }) { return false }
                     guard !hold, let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return true }
                     let state = await runner.state
                     return state != .paused && state != .stopped
@@ -418,9 +489,9 @@ enum Run {
             }
             // Always on: the feed runs all the time, on changes.
             let follow = handsFree?.objectWillChange.sink { [weak handsFree] _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { feed.setContinuous(handsFree?.mode == .always) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { feed.setContinuous(handsFree?.mode == .always && handsFree?.sleeping != true) } }
             }
-            feed.setContinuous(handsFree?.mode == .always)
+            feed.setContinuous(handsFree?.mode == .always && handsFree?.sleeping != true)
             Run.liveMode = (feed, live, follow)
         }
         stopper.handsFree = handsFree
@@ -505,6 +576,9 @@ enum Run {
         }
         if let handsFree {
             await startupHost.refreshDeciderSelection()
+            if permissions != nil, !staysDry, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
+                monitorExit(log: log)
+            }
             handsFree.start()
         }
 
@@ -513,6 +587,7 @@ enum Run {
         // notch that stays up looks like an app that did not quit. After 2 s it quits whatever is left.
         ui.onQuit = {
             ui.onQuit = {}
+            stopMonitor()
             permissions?.gate.onChange = nil; permissions?.onboarding.hide()
             handsFree?.stop(); ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
             stopper.functionShortcut.stop(); watcher.stop(); speaker.stop()
@@ -545,7 +620,7 @@ final class Stopper: @unchecked Sendable {
     /// Live mode: the talk key went down (a hold starts) or came up. Screen reading starts at the first.
     var onHoldBegan: (@Sendable () -> Void)?
     var onHoldEnded: (@Sendable () -> Void)?
-    /// Hands-free listening, with the panel: the key and the corner mute it, and it closes while nobody is here.
+    /// Hands-free listening, with the panel: the key mutes it and the corner cancels the task, and it closes while nobody is here.
     @MainActor weak var handsFree: HandsFree?
     private var eventHandlerRef: EventHandlerRef?
     @MainActor lazy var functionShortcut = FunctionShortcut()
@@ -589,7 +664,7 @@ final class Stopper: @unchecked Sendable {
             let p = NSEvent.mouseLocation
             let inCorner = NSScreen.screens.contains { s in p.x <= s.frame.minX + 2 && p.y >= s.frame.maxY - 2 }
             if inCorner {
-                if let since = cornerSince, Mono.now() - since >= 0.3 { cornerSince = nil; Task { await self.panic() } }
+                if let since = cornerSince, Mono.now() - since >= 0.3 { cornerSince = .infinity; Task { await self.panic() } }
                 else if cornerSince == nil { cornerSince = Mono.now() }
             } else { cornerSince = nil }
         }
@@ -864,8 +939,7 @@ final class Stopper: @unchecked Sendable {
         guard !loop.isPaused else { await typed?.stopIfActing(); return }
         speaker.stop()
         await session.cancelAll(.mouseCorner)   // stops the panel's task too, through the shared lock
-        await MainActor.run { handsFree?.setMuted(true) }
-        await loop.setPaused(true)
+        if await handsFree?.isOn != true { await loop.setPaused(true) }
         speaker.say("Stopped")
     }
 }
@@ -1029,6 +1103,7 @@ final class RunUI: NSObject {
     /// the request's first stage takes over. Nothing may follow (only noise was heard), so it lapses by itself.
     func heard(keyUp up: TimeInterval) {
         guard !closed, !suspended, let notch = renderer as? NotchWindow else { return }
+        speechEnd = up
         notch.heard = true
         let ms = (Mono.now() - up) * 1000
         RequestTimeline.heard(keyUp: up, ms: ms)
@@ -1054,7 +1129,26 @@ final class RunUI: NSObject {
         default: nil
         }
         notch.checklist = notch.task == nil ? nil : plan?.line
-        if was != nil, activity == .ready { notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
+        if let task = notch.checklist ?? notch.task {
+            if task != lastStage {
+                if was == nil { speechEnd = lastLoud ?? speechEnd }
+                recordNotch(task, state: "working", code: "step")
+            }
+            lastStage = task
+        } else {
+            lastStage = nil
+        }
+        if was != nil, activity == .ready {
+            loop?.answered()
+            notch.finish(host.notice, unverified: host.hasUnverifiedStep)
+            if let notice = host.notice {
+                if notice != model.notice { recordNotice(notice) }
+            } else {
+                recordNotch(host.hasUnverifiedStep ? "Not checked" : "Done",
+                            state: host.hasUnverifiedStep ? "not_checked" : "done", code: "finished")
+            }
+            speechEnd = nil
+        }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
@@ -1078,6 +1172,7 @@ final class RunUI: NSObject {
 
     func apply(_ st: VoiceLoop.Status) {
         guard !closed else { return }
+        if !st.holdToTalk { lastLoud = st.lastLoudAt }
         model.rawText = st.text; model.listening = st.listening; model.micLoud = st.micLoud; model.level = st.level
         model.holdToTalk = st.holdToTalk
         if st.forMe { model.engaged = true }
@@ -1148,7 +1243,33 @@ final class RunUI: NSObject {
         }
     }
 
+    private var lastLoud: TimeInterval?
+    private var speechEnd: TimeInterval?
+    private var lastStage: String?
+
+    // Emit only constants from this list. Dynamic steps and details never cross the log boundary.
+    private func recordNotch(_ text: String, state: String, code: String) {
+        guard !suspended, !closed, renderer is NotchWindow else { return }
+        let fixed = ["Thinking…", "Looking…", "Checking…", "Trying a better plan", "Working",
+                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Not checked", "Not checked.", "Done"]
+        var fields: [String: JSONValue] = ["state": .string(state)]
+        if let sentence = fixed.first(where: { $0 == text }) { fields["text"] = .string(sentence) }
+        else { fields["code"] = .string(code) }
+        if let end = RequestTimeline.current?.origin ?? speechEnd ?? lastLoud {
+            fields["ms"] = .number(max(0, (Mono.now() - end) * 1000).rounded())
+        }
+        trace?("notch", fields)
+    }
+
+    private func recordNotice(_ text: String) {
+        let failed = text.hasPrefix("Failed") || text == "Say SpaceWalk first"
+        let unchecked = text.hasPrefix("Not checked") || text.hasPrefix("Done, not checked")
+        let state = failed ? "failed" : unchecked ? "not_checked" : text == "Got it" ? "working" : "done"
+        recordNotch(text, state: state, code: failed ? "failure_detail" : "notice")
+    }
+
     private func show(notice text: String) {
+        recordNotice(text)
         model.notice = text
         noticeClear?.cancel()
         noticeClear = Task { [weak self] in
@@ -1194,7 +1315,11 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        #if AUDIO_FEED
+        if !Run.testAudio { menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() }) }
+        #else
         menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() })
+        #endif
         _ = add("Live actions", #selector(toggleLive), tag: 13)
         _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
         add("Switch decision model", nil, tag: 12).submenu = NSMenu()
@@ -1269,7 +1394,13 @@ final class RunUI: NSObject {
     @objc private func undoLast() { Task { [weak self] in await self?.session?.undoLast() } }
     @objc private func toggleSpeak() { speaker.enabled.toggle() }
     @objc private func toggleSounds() { speaker.soundsEnabled.toggle() }
-    @objc private func toggleOverlay() { guard let r = renderer, !suspended, handsFree?.mode != .always else { return }; r.isVisible ? r.hide() : r.show() }
+    @objc private func toggleOverlay() {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
+        guard let r = renderer, !suspended, handsFree?.mode != .always else { return }
+        r.isVisible ? r.hide() : r.show()
+    }
     @objc private func toggleShowAll() {
         showAllSpeech.toggle()
         UserDefaults.standard.set(showAllSpeech, forKey: Self.showAllSpeechKey)

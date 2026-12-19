@@ -99,7 +99,7 @@ public actor TypedLoop {
     private var destination: DestinationCheck?
 
     /// Recheck only the destination, before selecting or executing a dependent step.
-    private func waitForDestination(_ next: @autoclosure () -> String, _ mine: Int, _ mark: Int) async -> End? {
+    private func waitForDestination(_ next: @autoclosure () -> String?, _ mine: Int, _ mark: Int) async -> End? {
         guard let check = destination else { return nil }
         let deadline = Mono.now() + 3
         while Mono.now() < deadline {
@@ -117,7 +117,7 @@ public actor TypedLoop {
             do { try await Task.sleep(for: .milliseconds(45)) } catch { return .cancelled }
         }
         guard await isCurrent(mine, mark) else { return .cancelled }
-        return because("destination_unchecked", .skipped(next()))
+        return because("destination_unchecked", next().map(End.skipped) ?? .notChecked)
     }
 
     private func run(_ pick: Pick) async -> ExecutionOutcome {
@@ -139,11 +139,20 @@ public actor TypedLoop {
         }
         guard hardPlanner != nil else { return outcome }
         let seen = pick.observation
-        protected = protected || seen.localOnly || ContextStore.blocked(seen.app.bundleId)
+        // Launching an app uses no content from the outgoing window. HARD checks
+        // the fresh front and tree below. Never release an earlier private interaction.
+        let privateOrigin = seen.localOnly || ContextStore.blocked(seen.app.bundleId)
+        if privateOrigin {
+            switch pick.candidate.action {
+            case .openApp, .pim(.inbox): break
+            case .pim(.compose(let plan)) where plan.opensMail: break
+            default: protected = true
+            }
+        }
         let failed = outcome.verification.outcome == .failed
         let result = failed ? "verification_failed:" + outcome.verification.evidence.rawValue
             : outcome.result.status == .failed ? "step_failed" : outcome.verification.outcome.rawValue
-        let step = HardContext.Step(id: pick.candidate.action.kind, target: pick.candidate.targetElementId, result: result)
+        let step = HardContext.Step(id: pick.candidate.action.kind, target: privateOrigin ? nil : pick.candidate.targetElementId, result: result)
         dispatched.insert(Self.replayKey(pick.candidate, on: seen))
         if Self.irreversible(pick.candidate, on: seen) { dispatched.insert("irreversible") }
         pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
@@ -719,7 +728,7 @@ public actor TypedLoop {
         }
         var since = input
         while true {
-            if let stop = await waitForDestination(workflow?.label ?? "the next step", mine, mark) { return stop }
+            if let stop = await waitForDestination(workflow?.label, mine, mark) { return stop }
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
@@ -1449,7 +1458,7 @@ extension TypedLoop {
                     await perception.invalidate()
                     let seen = await perception.observe(app: await app())
                     reasonCode = "hard_observation_withheld"
-                    guard !seen.localOnly, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
+                    guard !seen.localOnly, ContextStore.withheld(seen) == nil, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if let previous = pendingReadback, let last = history.last, last.result == "unknown",
                        miss == nil || miss?.result == "unchanged", !previous.sameScreen(as: seen) {
@@ -1610,7 +1619,7 @@ extension TypedLoop {
         if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
         if outcome.verification.outcome == .unknown {
             if destination != nil {
-                if let stop = await waitForDestination("the next step", mine, mark) {
+                if let stop = await waitForDestination(nil, mine, mark) {
                     return stop == .cancelled ? .stop : .missed(why: "not_checked")
                 }
                 return .verified(app: nil, host: nil)
