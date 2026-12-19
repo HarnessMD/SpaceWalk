@@ -6,6 +6,7 @@ import Synchronization
 ///
 /// The panel's host builds the runner, so the runner is attached afterwards, before the first request.
 public actor TypedSession: Replanning {
+    private nonisolated let lastAnswer = Mutex<String?>(nil)
     private let history: (any ActionHistory)?
     private let perception: any Perceiving
     private let decider: any Decider
@@ -44,7 +45,10 @@ public actor TypedSession: Replanning {
 
     public nonisolated func attach(_ runner: ActionRunner) {
         let onEvent = onEvent, mode = mode, log = log, history = history
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner, hardPlanner: hardPlanner) { pick in
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { [weak self] message in
+            if !message.hasPrefix("Failed:") { self?.lastAnswer.withLock { $0 = message } }
+            onEvent(.notice(message))
+        }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner, hardPlanner: hardPlanner) { pick in
             let id = Ident.make("d"), at = Mono.now(), timeline = RequestTimeline.current
             // Named the moment it is picked: the runner's own look and the cursor's travel come after.
             onEvent(.stage(pick.candidate.plainWords))
@@ -108,9 +112,16 @@ public actor TypedSession: Replanning {
                 await runner.interruptForRecovery()
             }
             let mark = await runner.mark
-            await begin(input) { [mode, onEvent] _ in
+            await begin(input) { [weak self, mode, onEvent] loop in
                 if mode.isDryRun { return .shown([command.dryRunLabel]) }
                 guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
+                switch command {
+                case .showAgain:
+                    onEvent(.notice(self?.lastAnswer.withLock { $0 } ?? "No answer to show yet."))
+                    return .done
+                case .retry, .carryOn, .more: return await loop.followUp(command, input: input)
+                default: break
+                }
                 let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark)
                 onEvent(.notice(message))
                 return .done

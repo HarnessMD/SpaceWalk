@@ -86,11 +86,42 @@ public actor TypedLoop {
     private var history: [HardContext.Step] = []
     private var miss: HardContext.Step?
     private var protected = false
+    private var recovery = RecoveryState()
+
+    func followUp(_ command: RecoveryCommand, input: Double) async -> End {
+        switch command {
+        case .more:
+            guard let action = recovery.more else {
+                notice("There’s no scroll or volume change to repeat.")
+                return .done
+            }
+            let mine = epoch, before = await mark()
+            let seen = await perception.observe(app: await app())
+            let candidate = Candidate(id: "more", snapshotId: seen.snapshotId, action: action,
+                                      expectedPostcondition: "Repeat one step")
+            return await localStep(candidate, on: seen, tier: "local_shortcut", steps: ["More"],
+                                   mine, dryRun(), before)
+        case .retry, .carryOn:
+            guard let request = recovery.take(command) else {
+                notice(command == .retry ? "No failed request I can safely retry." : "No stopped steps left to run.")
+                return .done
+            }
+            return await start(request, input: input)
+        default: return .cancelled
+        }
+    }
+
     private var dispatched: Set<String> = []
 
     private func run(_ pick: Pick) async -> ExecutionOutcome {
         let mine = epoch
+        if !dryRun() {
+            recovery.attempt(pick.candidate.action, irreversible: Self.irreversible(pick.candidate, on: pick.observation))
+        }
         let outcome = await execute(pick)
+        if mine == epoch, !dryRun(), outcome.result.status != .failed {
+            recovery.remember(pick.candidate.action)
+        }
         guard mine == epoch, hardPlanner != nil else { return outcome }
         let seen = pick.observation
         protected = protected || seen.localOnly || ContextStore.blocked(seen.app.bundleId)
@@ -149,6 +180,7 @@ public actor TypedLoop {
 
     /// Ends the request that is running. Its step in flight is the runner's to stop.
     public func stop() async {
+        if running > 0, !dryRun() { recovery.finish(.cancelled) }
         pending?.cancel()
         epoch += 1
         await perception.readText(false)
@@ -177,6 +209,7 @@ public actor TypedLoop {
         epoch += 1
         guard let raw = RequestGuard.resolved(transcript) else { words = nil; return .cancelled }
         words = raw
+        recovery.begin(raw)
         shown = []
         history = []; miss = nil; protected = false; dispatched = []
         let mine = epoch, dry = dryRun()
@@ -203,6 +236,7 @@ public actor TypedLoop {
         if end == .cancelled {
             RequestTimeline.current?.note(why: mine != epoch ? "superseded" : SpeechTiming.current?.cancelled == true ? "kept_speaking" : Task.isCancelled ? "task_cancelled" : "interrupted")
         }
+        if !dry, mine == epoch { recovery.finish(end) }
         running -= 1
         if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, end != .tooSlow, end != .timedOut, !shown.isEmpty else { return end }
@@ -454,12 +488,15 @@ public actor TypedLoop {
         var end = End.stuck
         // A planner that is more than the rules may plan the whole request at once.
         if multiple, decider is EverydayDecider, !(planner is RulePlanner), let planned = await planWhole(goal, mine, dry, mark) { return planned }
-        for clause in multiple ? clauses : [goal] {
+        let sequence = multiple ? clauses : [goal]
+        for (index, clause) in sequence.enumerated() {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            recovery.stage(sequence[index...])
             end = await go(clause, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress)
             // A dry run shows each clause in turn: nothing ran, so the next clause has nothing to wait on.
             let shownStep = if dry, case .shown = end { true } else { false }
             guard end == .done || end == .alreadyOpen || shownStep else { return end }
+            if mine == epoch { recovery.stage(sequence[(index + 1)...]) }
         }
         return progress.count > 0 ? .done : end
     }
@@ -1146,8 +1183,9 @@ extension TypedLoop {
     private func runLocal(_ parts: [String], _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
         var progress = Progress()
         var end = End.stuck
-        for part in parts {
+        for (index, part) in parts.enumerated() {
             guard await isCurrent(mine, mark) else { return .cancelled }
+            recovery.stage(parts[index...])
             if let title = Playback.title(part) {
                 end = await play(title, mine, dry, Mono.now(), mark)
             } else if MailRoute.takesWhole(part), let route = MailRoute.match(part) {
@@ -1158,6 +1196,7 @@ extension TypedLoop {
             }
             if dry, case .shown = end { continue }
             guard end == .done || end == .alreadyOpen else { return end }
+            if mine == epoch { recovery.stage(parts[(index + 1)...]) }
         }
         return end
     }

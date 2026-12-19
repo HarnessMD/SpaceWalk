@@ -2,10 +2,15 @@ import Foundation
 
 /// Whole phrases only. Never interpret a quoted suffix of a typing or search request.
 public enum RecoveryCommand: Equatable, Sendable {
+    case more, showAgain, retry, carryOn
     case undo(Int), redo, back, close, explain, stop
 
     var dryRunLabel: String {
         switch self {
+        case .more: "Repeat the last scroll or volume change"
+        case .showAgain: "Show the last answer"
+        case .retry: "Retry the last failed request"
+        case .carryOn: "Continue the stopped request"
         case .undo(let n): "Undo \(n) step\(n == 1 ? "" : "s")"
         case .redo: "Redo"
         case .back: "Go back"
@@ -27,6 +32,13 @@ public enum RecoveryCommand: Equatable, Sendable {
         if words.first == "please" { words.removeFirst() }
         if words.last == "please" { words.removeLast() }
         switch words.joined(separator: " ") {
+        case "more", "a bit more", "a little more", "some more", "thoda aur", "aur", "aur karo": return .more
+        case "show that again", "show it again", "show me that again", "say that again",
+             "phir se dikhao", "dobara dikhao", "wapas dikhao": return .showAgain
+        case "try again", "try that again", "retry", "give it another try", "phir se try karo",
+             "dobara try karo", "phir se koshish karo": return .retry
+        case "carry on", "continue", "keep going", "go on", "continue that", "aage badho",
+             "jaari rakho", "continue karo": return .carryOn
         case "undo", "un do", "undo that", "undo it", "undo this", "undo last", "undo the last action",
              "take that back", "put it back", "put that back", "no not that", "no not this", "that's wrong",
              "thats wrong", "that is wrong", "reverse that", "undo karo", "undo kar do", "galat ho gaya": return .undo(1)
