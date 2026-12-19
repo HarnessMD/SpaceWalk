@@ -281,12 +281,66 @@ public actor TypedLoop {
         return await localStep(flow.candidate(on: seen), on: seen, tier: tier, steps: steps, mine, dry, mark)
     }
 
+    private func play(_ title: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        let seen = await perception.observe(app: await app())
+        guard !seen.unavailable, !seen.unreadable, !seen.blackedOut, seen.focusedField?.secure != true else { return noMatch() }
+        let player: Player
+        if let front = Player.front(seen) { player = front }
+        else { player = await (perception as? any PlayerResolving)?.backgroundPlayer() ?? .youtube }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        if player == .youtube || player == .spotify {
+            var progress = Progress()
+            let target = player == .youtube ? "youtube" : "spotify"
+            return await go("play \(title) on \(target)", mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+        }
+        guard let term = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return noMatch() }
+        let search: Action
+        switch player {
+        case .music: search = .appleMusicSearch(query: title)
+        case .musicWeb: search = .openSite(url: "https://music.apple.com/search?term=" + term, label: "Apple Music")
+        case .spotifyWeb: search = .openSite(url: "https://open.spotify.com/search/" + term, label: "Spotify")
+        default: return noMatch()
+        }
+        let candidate = Candidate(id: "music_search", snapshotId: seen.snapshotId, action: search,
+                                  expectedPostcondition: "Music search results")
+        let result = await localStep(candidate, on: seen, tier: "local_shortcut", steps: [candidate.plainWords, "Play result"], mine, dry, mark)
+        guard !dry, result == .done || result == .unchanged else { return result }
+        // Never press global Resume or a similarly named control on another page.
+        let wanted = Set(StepCandidates.tokens(title)).subtracting(["by", "the", "feat"])
+        for _ in 0..<12 {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return .cancelled }
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            await perception.invalidate()
+            let page = await perception.observe(app: await app())
+            guard !page.localOnly, !page.unavailable, Player.front(page) == player else { continue }
+            guard !wanted.isEmpty, let hit = page.elements.first(where: {
+                guard $0.role == "button", !$0.secure, $0.fromPixels != true, $0.hasTwin != true, !Config.isDenied(text: $0.text) else { return false }
+                let words = StepCandidates.tokens($0.text)
+                return words.first == "play" && wanted.isSubset(of: words.dropFirst())
+            }) else { continue }
+            let click = Candidate(id: "music_hit", snapshotId: page.snapshotId, action: .clickElement(elementId: hit.id),
+                                  targetElementId: hit.id, expectedPostcondition: "Playback changed", label: hit.text)
+            return await localStep(click, on: page, tier: "local_shortcut", steps: ["Play result"], mine, dry, mark)
+        }
+        return .missingTarget("a matching Play button")
+    }
+
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
         if RequestGuard.inspect(goal) == .hard {
             if hardPlanner != nil { return escalate("hard") }
             let reason = "Add a model key to check that condition."
             notice("Failed: " + reason)
             return .failed(reason)
+        }
+        if decider is EverydayDecider {
+            let command = StepCandidates.tokens(SpokenCommand.shortcut(goal))
+            if Playback.game(command) { return noMatch() }
+            if command == ["play"] || command == ["play", "it"] {
+                let seen = await perception.observe(app: await app())
+                guard let resume = StepCandidates.music("play", on: seen)?.first else { return noMatch() }
+                return await localStep(resume, on: seen, tier: "local_shortcut", steps: ["Play"], mine, dry, mark)
+            }
+            if let title = Playback.title(goal) { return await play(title, mine, dry, input, mark) }
         }
         // A route head decides on the entire transcript, before local composition or clause splitting.
         if hardPlanner != nil, RequestTimeline.current?.source != .handsFree { stage("Thinking…") }
@@ -312,6 +366,9 @@ public actor TypedLoop {
             // A picker that could not load leaves the path a Mac without one takes.
             first = try? picker.pick(PickerPolicy.withoutFillers(goal))
             whole = exact && (first == nil || first?.routeHead != nil)
+        }
+        if !whole, let first, let title = Playback.title(goal, picked: first) {
+            return await play(title, mine, dry, input, mark)
         }
         if !whole, let first, let head = first.routeHead {
             switch head {

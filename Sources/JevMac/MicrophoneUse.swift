@@ -16,13 +16,24 @@ public enum MicrophoneUse {
     public struct App: Equatable, Sendable { public let name: String? }
 
     public static func byAnotherApp() -> App? {
+        guard let processes = processes() else { return App(name: nil) }
+        return processes.first { takesInput($0) && isAnotherApp($0) }.map { App(name: name($0)) }
+    }
+
+    static func outputBundles() -> [String] {
+        (processes() ?? []).compactMap {
+            number($0, kAudioProcessPropertyIsRunningOutput) == 1 ? bundleId($0) : nil
+        }
+    }
+
+    private static func processes() -> [AudioObjectID]? {
         var address = property(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return App(name: nil) }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
         var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return App(name: nil) }
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
         // The size is asked first, so the list can have shrunk since.
-        return processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).first { takesInput($0) && isAnotherApp($0) }.map { App(name: name($0)) }
+        return Array(processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     /// A browser or a call app often takes sound in a helper process: then the app it belongs to.

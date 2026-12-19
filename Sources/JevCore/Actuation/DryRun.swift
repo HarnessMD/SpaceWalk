@@ -92,6 +92,7 @@ extension Candidate {
         case .workflow(let flow): return flow.label
         case .pim(let flow): return flow.label
         case .systemWorkflow(let flow): return flow.label
+        case .appleMusicSearch(let name): return "Search Music for \(name)"
         case .spotifySearch(let name):
             switch spotifyControl {
             case .nowPlayingPlay: return "Play"
@@ -122,7 +123,7 @@ extension Action {
     /// After one of these the next step belongs to another screen, which a dry run never gets to.
     var leavesTheScreen: Bool {
         switch self {
-        case .workflow, .pim, .systemWorkflow, .openFolder, .openFile, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
+        case .workflow, .pim, .systemWorkflow, .openFolder, .openFile, .appleMusicSearch, .spotifySearch, .openApp, .openSite, .webSearch, .newNote, .goBack, .menuItem, .takePhoto: true
         case .typeText, .clickElement, .pressEnter, .pressEscape, .scroll: false
         case .closeApp: true
         }

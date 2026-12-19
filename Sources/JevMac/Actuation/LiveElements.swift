@@ -109,3 +109,9 @@ public final class LiveElements: Perceiving, SiteResolving, @unchecked Sendable 
         .live(targetPid: { [self] in targetPid }, resolve: { [self] id in await element(id) })
     }
 }
+
+extension LiveElements: PlayerResolving {
+    public func backgroundPlayer() async -> Player {
+        await (base as? MacPerception)?.backgroundPlayer() ?? .youtube
+    }
+}

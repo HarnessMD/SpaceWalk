@@ -199,6 +199,9 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         var result = PickerResult(bestId: schema.ids[best], confidence: Double(probs[best]), noneProbability: Double(probs[n]),
                             multi: Double(Self.floats(multi).first ?? 0), shortlist: order.compactMap { $0 < n ? schema.ids[$0] : nil },
                             slots: schema.spans(text: enc.text, offsets: enc.offsets, tagIds: tagIds), ms: (Mono.now() - start) * 1000)
+        for i in schema.ids.indices where ["yt.play", "spotify.play", "music.play"].contains(schema.ids[i]) {
+            result.playProbability += Double(probs[i])
+        }
         if let route = (out.featureValue(for: "route_probs") ?? out.featureValue(for: "route"))?.multiArrayValue {
             result.readRoute(Self.floats(route), hard: schema.hardThreshold, threshold: schema.threshold)
         }

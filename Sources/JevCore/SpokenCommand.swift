@@ -29,6 +29,8 @@ public enum SpokenCommand {
                 && !target.contains("from") && said.dropFirst().first != "the" { return nil }
             return rest(words[i...])
         }
+        if verb == "play" || said.starts(with: ["put", "on"]), let command = rest(words[i...]),
+           Playback.title(command) != nil || said.elementsEqual(["play", "it"]) { return command }
         if verb == "play", said.count > 1 {
             var playback = said
             if playback.last == "please" { playback = playback.dropLast() }

@@ -698,7 +698,7 @@ public final class EosDecider: Decider, Sendable {
                     score += namesFrontApp ? 90 : 70
                 }
             case .workflow, .pim, .systemWorkflow: break // Only the local matcher can offer a workflow.
-            case .spotifySearch(let name): score += 90 + matchScore(against: name)
+            case .appleMusicSearch(let name), .spotifySearch(let name): score += 90 + matchScore(against: name)
             case .openFolder(let name): score += 90 + matchScore(against: name)
             case .openFile(let name, _): score += 90 + matchScore(against: name)
             case .openApp(_, let appName):
