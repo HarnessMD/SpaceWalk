@@ -29,6 +29,19 @@ struct InputFocus: @unchecked Sendable {
         return true
     }
 
+    // An app-local hit test cannot see another app covering the control.
+    static func exposed(_ target: AXUIElement, frame: Frame) -> Bool {
+        let (x, y) = frame.center
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(x), Float(y), &hit) == .success else { return false }
+        for _ in 0..<32 {
+            guard let node = hit else { return false }
+            if CFEqual(node, target) { return true }
+            hit = AXHitTester.parent(node)
+        }
+        return false
+    }
+
     private static func owner(_ item: AXUIElement) -> AXUIElement? {
         AX.element(item, kAXWindowAttribute) ?? AX.element(item, kAXTopLevelUIElementAttribute)
     }
@@ -68,11 +81,10 @@ struct InputFocus: @unchecked Sendable {
                         page: Bool = true, settling: Bool = false, enabled: @Sendable () -> Bool) async -> InputFocus? {
         guard enabled(), !Task.isCancelled, app.pid > 0, app.pid != getpid(),
               let running = NSRunningApplication(processIdentifier: app.pid),
-              (running.bundleIdentifier ?? "") == app.bundleId, target == nil || target?.pid == app.pid else { return nil }
+              (running.bundleIdentifier ?? "") == app.bundleId, target == nil || (target?.pid == app.pid && target?.element.secure == false) else { return nil }
         let root = AX.app(app.pid)
         let requested = target.flatMap { owner($0.ref) } ?? prior?.window
         let browser = page && Browser.isBrowser(app.bundleId)
-        let chromeTarget = browser && target.map { ancestor($0.ref, roles: [kAXToolbarRole]) != nil } == true
         var raised: AXUIElement?, previous: InputFocus?, ready: InputFocus?
         let ok = await poll { deadline in
             guard enabled(), !running.isTerminated else { return false }
@@ -106,7 +118,21 @@ struct InputFocus: @unchecked Sendable {
             if overlay != nil, target != nil, !inOverlay { return false }
             if Blackout().covers(bundleId: app.bundleId, title: AX.string(window, kAXTitleAttribute)) { return false }
             if let keyboard, AX.string(keyboard, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return false }
-            if browser, !chromeTarget, overlay == nil, !modal(window),
+            // Both the panel and direct executor resolve the target before acquisition.
+            // A targeted press (including placing the caret) needs the window, not
+            // keyboard focus in the web area. Untargeted keystrokes still need it.
+            if let target {
+                guard AX.string(target.ref, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return false }
+                if let frame = AX.frame(target.ref), frame.width >= 1, frame.height >= 1,
+                   !exposed(target.ref, frame: frame) { return false }
+            }
+            if target != nil, overlay == nil, !modal(window) {
+                guard !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole })
+                else { return false }
+                ready = InputFocus(window: window, keyboard: keyboard)
+                return true
+            }
+            if browser, overlay == nil, !modal(window),
                keyboard.flatMap({ ancestor($0, roles: ["AXWebArea"]) }) == nil {
                 // Never click a guessed point or send a key to leave the address bar.
                 if let web = AX.find(in: window, maxNodes: 2000, maxDepth: 12, deadline: deadline,
