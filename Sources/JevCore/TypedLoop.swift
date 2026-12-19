@@ -327,6 +327,7 @@ public actor TypedLoop {
             notice("Failed: " + reason)
             return .failed(reason)
         }
+        if RequestGuard.ambiguousAction(goal) { return noMatch() }
         if decider is EverydayDecider {
             if let parts = localSequence(goal) {
                 return await runLocal(parts, mine, dry, input, mark)
@@ -1122,7 +1123,9 @@ extension TypedLoop {
             let part = parts[i]
             guard RequestGuard.inspect(part) == .proceed else { return nil }
             if parts.count > 1, wholeLocal(part) || Playback.title(part) != nil { continue }
-            guard !hasSecondCommand(part) else { return nil }
+            // A trailing determiner is an unfinished query, not an exact step.
+            guard !hasSecondCommand(part),
+                  part.range(of: #"(?i)\b(?:a|an|the|my|your|our|their)[.!?, ]*$"#, options: .regularExpression) == nil else { return nil }
             // An unqualified question uses the default search site. Leave searches
             // with a location, account or app to the existing scoped routes.
             if let intro = part.range(of: #"(?i)^search for (?=(?:what|why|how|where|when|who|which)\s)"#, options: .regularExpression),

@@ -131,6 +131,7 @@ enum Playback {
         }
         let words = StepCandidates.tokens(query)
         guard SlotResolver.hasContent(query), Questions.goalClauses(text).count == 1,
+              words.dropFirst().allSatisfy({ !RequestGuard.conditionWords.contains($0) }),
               !interrupted(words), !gameTarget(words), !otherRequest(query, words),
               Set(words).isDisjoint(with: ["youtube", "spotify", "video", "videos", "result", "results", "netflix", "soundcloud", "pandora"]),
               !["it", "this", "that", "some", "something", "again", "along", "next", "previous", "the first one", "the next song", "don t", "dont", "do not"].contains(words.joined(separator: " ")),

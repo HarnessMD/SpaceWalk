@@ -10,19 +10,17 @@ enum RequestGuard {
         func ends(_ pattern: String) -> Bool {
             prefix.range(of: #"\b(?:"# + pattern + #")$"#, options: .regularExpression) != nil
         }
+        if ends("(?:name|call) (?:my |a |the )?new (?:reminders )?(?:note|list|file|document|album)") { return true }
         let name = "(?:name|title|phrase|words?|exact text|the text)"
         if ends("named|called|titled|saying|that (?:says|reads)|reading|(?:the |with |of )?\(name)(?: is| as)?") { return true }
-        if ends("search(?:ing)?|google|look up|look for|find|locate|spotlight|play|type|dictate") { return true }
+        if ends("search(?:ing)?|google|look up|look for|find|locate|spotlight|type|dictate") { return true }
         if ends("(?:search|google|look|find|scan|check|matches|results) (?:[a-z0-9]+ ){0,5}(?:for|of|matching)")
             || ends("(?:find|search) (?:this(?: one)?|me|(?:in|from) .+)|matching") { return true }
         if ends("(?:replace|change|swap|substitute)(?: .+)? (?:with|to|by|into|for)|(?:enter|write|type) (?:out|exactly|the text)") { return true }
         if prefix.contains("draft"), ends("text|write|put|like") { return true }
-        let noun = "(?:file|note|album|song|track|(?:google )?doc(?:ument)?|(?:reminders )?list)"
-        if ends("(?:open|launch|show|pull up|bring up|switch to|go to|name|call|new) (?:my |the |a )?(?:new |photos )?\(noun)")
-            || ends("\(noun) (?:open|kholo|named|called|titled)(?: please)?") { return true }
         if ends("(?:mein|par|pe|ko)"),
            suffix.range(of: #"\b(?:search|khojo|dhund\w*|dhundo|badlo|naam)\b"#, options: .regularExpression) != nil { return true }
-        return ends("open|open up|bring up|pull up|put|use|substitute|open my|jump to my") &&
+        return ends("open|open up|bring up|pull up|put|use|substitute|open my|open the|show the|jump to my") &&
             suffix.range(of: #"\b(?:(?:in|into|as|for) (?:google docs|notes|spotlight|the selection|a new note title)|file|document|tab|album|doc)$"#, options: .regularExpression) != nil
     }
 
@@ -40,73 +38,82 @@ enum RequestGuard {
         }
     }
 
+    private static let payload = #"(?i)\b(?:text|tell|message|email|reply|note|remind|type|write|add|dictate|slack(?=\s+\S)|saying|that says|that reads|send|draft)\b"#
+
+    private static let strong = #"(?i)\b(?:no[, ]+wait|actually[, ]+no|scratch that|i mean|forget it|never\s*mind|cancel that)\b"#
+
+    // Unknown prefixes may introduce dictated content. Only a bounded class
+    // of commands without a message body can be repaired.
+    private static func repairable(_ before: String) -> Bool {
+        let words = StepCandidates.tokens(before)
+        if words.isEmpty { return true }
+        guard before.range(of: payload, options: .regularExpression) == nil else { return false }
+        return before.range(of: #"(?i)^\s*(?:please )?(?:open|launch|switch to|go to|close|quit|delete|play|pause|mute|unmute|turn|set|lock|minimize|maximize)\b"#, options: .regularExpression) != nil
+    }
+
+    // A picker can select just the command inside a message even when inspect
+    // preserves the whole transcript. Decline ambiguous input before any split,
+    // early action or prediction. A genuine repair has already been resolved.
+    static func ambiguousAction(_ text: String) -> Bool {
+        let weak = #"(?i)\b(?:no|wait|sorry|actually|instead|hold on|make that|i meant)\b"#
+        for pattern in [strong, weak] {
+            guard let marker = text.range(of: pattern, options: .regularExpression) else { continue }
+            let before = text[..<marker.lowerBound]
+            let after = StepCandidates.tokens(String(text[marker.upperBound...]))
+            if before.range(of: payload, options: .regularExpression) != nil || (pattern == strong && !repairable(String(before))) {
+                if after.indices.contains(where: { startsAction(Array(after[$0...].prefix(2))) }) { return true }
+            } else if pattern == weak, startsAction(after),
+                      before.range(of: #"(?i)\b(?:close|quit|delete|remove|submit|post|ask|say|dm|put|let)\b"#, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func startsAction(_ words: [String]) -> Bool {
+        SpokenCommand.startsCommand(words) || ["go", "call", "show", "find", "write", "draft", "text", "check", "take",
+            "make", "turn", "set", "new", "lock", "hide", "bring", "look", "get", "reopen", "restore",
+            "run", "change", "replace", "start", "reveal", "screenshot"].contains(words.first ?? "")
+    }
+
     static func inspect(_ text: String) -> Action {
         let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        // Do not let a false start become a short, valid command via the picker.
-        if text.range(of: #"(?i)\b(?:chhodo|i changed my mind|i take (?:it|that) back|don['’]?t bother|better not|let['’]?s not|oh leave it|hold it don['’]?t)\b"#, options: .regularExpression) != nil { return .cancel }
-        let withdrawn = #"(?i)\b(?:nah|hang on|(?:cancel|scratch|ignore|disregard|forget) (?:my |the )?(?:last |whole )?(?:request|thing|words?)|forget i said|leave it|i changed mind|i don['’]?t want)\b"#
-        if text.range(of: withdrawn, options: .regularExpression) != nil { return .cancel }
-        let markers = #"(?i)\b(?:never\s*mind|never mine|scratch that|no[, ]+wait|cancel that|forget (?:it|that)|i (?:mean|meant)|on second thought|change that to|make that|actually|sorry|correction|hold on|wait|no|nahi|instead(?=\s+\w))\b"#
-        guard let match = text.range(of: markers, options: .regularExpression) else {
-            let incomplete = #"(?i)\b(?:if|unless|when|until|till)(?: (?:i|we|he|she|they|the|a|an|my|your))?[.,!? ]*$"#
-            if text.range(of: incomplete, options: .regularExpression) != nil, conditional(text) == .hard { return .cancel }
-            let unfinished = #"(?i)^(?:play|search|google|put|make|set)\b.+\b(?:that (?:goes|says)|(?:what|why|how|where) (?:is|does|do) (?:my|the|your)|by how|(?:my|the|a|your) (?:this|that|these|those))[ .?!]*$"#
-            return text.range(of: unfinished, options: .regularExpression) == nil ? conditional(text) : .cancel
+        // Once dictation starts, even an apparent second command belongs to the
+        // payload. Only a trailing withdrawal can discard the entire request.
+        let withdrawal = #"(?i)\b(?:never\s*mind|scratch that|cancel that|forget it)(?:[, ]+(?:don['’]?t|do not) (?:send|post|submit)(?: it| that)?)?(?:[, ]+please)?[.!?, ]*$"#
+        let marker = text.range(of: strong, options: .regularExpression)
+        let before = marker.map { String(text[..<$0.lowerBound]) } ?? text
+        if before.range(of: payload, options: .regularExpression) != nil || (marker != nil && !repairable(before)) {
+            return text.range(of: withdrawal, options: .regularExpression) == nil ? conditional(text) : .cancel
         }
-        let marker = text[match].lowercased()
-        let before = String(text[..<match.lowerBound]).trimmingCharacters(in: trim)
-        let prefix = StepCandidates.tokens(before).joined(separator: " ")
-        let tail = String(text[match.upperBound...]).trimmingCharacters(in: trim)
-            .replacingOccurrences(of: #"(?i)[, ]+instead$"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)^(?:(?:please|just|only|no|sorry|hold on|cancel that)[, ]+)+"#, with: "", options: .regularExpression)
-        // The first word of a title or dictated payload is not a repair.
-        if prefix.range(of: #"^(?:please )?(?:play|search for|google|look up|type)$|\b(?:called|titled|named|saying|that says)$"#, options: .regularExpression) != nil
-            || prefix.range(of: #"^(?:please )?(?:dictate|take dictation)\b"#, options: .regularExpression) != nil {
-            return conditional(text)
-        }
-        if prefix.isEmpty && marker.range(of: #"^no[, ]+wait$"#, options: .regularExpression) == nil {
-            if marker == "no", text.lowercased().hasPrefix("no,") { return .cancel }
-            return conditional(text)
-        }
-        if ["no", "wait", "nahi"].contains(marker) {
-            if prefix.range(of: #"\b(?:with|having|say|if|when|unless)$"#, options: .regularExpression) != nil
-                || ["on", "to"].contains(prefix) || prefix.hasSuffix(" to") && marker == "wait"
-                || prefix.range(of: #"\b(?:saying|that says|that reads|named|called|titled)\b"#, options: .regularExpression) != nil {
+        if let marker {
+            let prefix = StepCandidates.tokens(before).joined(separator: " ")
+            if prefix.range(of: #"\b(?:play|search(?: for)?|google|look up|called|titled|named)$"#, options: .regularExpression) != nil {
                 return conditional(text)
             }
-            if marker == "nahi", tail.range(of: #"\btoh\b"#, options: .regularExpression) != nil { return .hard }
-        }
-        // "If there is no sound" is a prerequisite, not a change of mind.
-        let prerequisite = conditional(before) == .hard
-        if ["no", "wait", "sorry"].contains(marker), prerequisite,
-           tail.range(of: #"(?i)\b(?:don['’]?t|never mind|cancel|forget|instead|keep|leave)\b"#, options: .regularExpression) == nil {
-            return .hard
-        }
-        let words = StepCandidates.tokens(tail)
-        if words.isEmpty || tail.range(of: #"(?i)^(?:don['’]?t|do not|leave|keep|forget|never|stop it|cancel|ignore|disregard|skip|let (?:it|this|that)|let[’']s skip|nothing|not|i|we|let['’]?s not|no|need|wrong|that['’]?s)\b"#, options: .regularExpression) != nil {
+            let tail = String(text[marker.upperBound...]).trimmingCharacters(in: trim)
+                .replacingOccurrences(of: #"(?i)[, ]+instead$"#, with: "", options: .regularExpression)
+            if tail.isEmpty || text.range(of: withdrawal, options: .regularExpression) != nil { return .cancel }
+            // Never drop a prerequisite or inherit a destructive verb.
+            if conditional(before) == .hard { return .hard }
+            let words = StepCandidates.tokens(tail)
+            if startsAction(words) {
+                return .replace(tail)
+            }
+            if let verb = before.range(of: #"(?i)^(?:open|launch|switch to|go to|play|google|search for)\s+"#, options: .regularExpression),
+               !words.isEmpty, words.count <= 3,
+               tail.range(of: #"(?i)^(?:don['’]?t|do not|keep|leave|stop|no|not|cancel)\b"#, options: .regularExpression) == nil {
+                return .replace(String(before[verb]) + tail)
+            }
             return .cancel
         }
-        // Never remove a prerequisite or turn words inside a dictated message into a command.
-        if tail.range(of: #"(?i)\b(?:don['’]?t|do not|forget it|never mind|leave it|no change|not now|mat|chhodo)\b"#, options: .regularExpression) != nil { return .cancel }
-        if prerequisite { return .cancel }
-        if words.count == 1 && ["change", "instead", "later"].contains(words[0]) { return .cancel }
-        let action = SpokenCommand.startsCommand(words) || tail.range(of: #"(?i)^(?:go|show|find|write|draft|text|check|take|make|turn|set|new|lock|hide|bring|look|get|reopen|restore|run|change|replace|start|full screen|reveal|screenshot|what|let[’']s)\b"#, options: .regularExpression) != nil
-        // Speech can also put the verb after the target ("Safari open", "Firefox kholo").
-        let reversed = words.indices.dropFirst().contains { i in
-            SpokenCommand.startsCommand(Array(words[i...].prefix(2))) || ["show", "find", "lock", "hide", "kholo", "karo", "batao", "screenshot"].contains(words[i])
-        }
-        if action || reversed {
-            if prefix.range(of: #"\b(?:type|text|tell|message|saying|search|google|play|email|write)\b"#, options: .regularExpression) != nil,
-               tail.range(of: #"(?i)\b(?:send|delete|close|quit|remove|submit|post|email|message|text|tell)\b"#, options: .regularExpression) != nil { return .cancel }
-            return .replace(tail)
-        }
-        // Inherit only an unambiguous, non-destructive verb, never a send/delete/close.
-        if let verb = before.range(of: #"(?i)^(?:open|launch|switch to|go to|play|google|search for)\s+"#, options: .regularExpression),
-           words.count <= 3, ["no", "sorry", "actually", "i mean", "i meant", "make that", "no wait"].contains(marker) {
-            return .replace(String(before[verb]) + tail)
-        }
-        return .cancel
+        // Negation may withdraw an action. It cannot introduce a replacement.
+        if conditional(text) == .hard { return .hard }
+        let withdrawn = #"(?i)\b(?:i changed my mind|i take (?:it|that) back|don['’]?t bother|better not|let['’]?s not|leave it|chhodo|(?:no|actually|wait|sorry)[, ]+(?:don['’]?t|do not|keep|forget|leave|do nothing|not now|no$))\b"#
+        return text.range(of: withdrawn, options: .regularExpression) == nil ? .proceed : .cancel
     }
+
+    static let conditionWords: Set<String> = ["if", "unless", "when", "once", "whenever", "provided", "assuming", "until", "till"]
 
     private static func conditional(_ text: String) -> Action {
         // Conditions of several words. Nothing here waits for an event, so the planner has to look first.
@@ -122,8 +129,7 @@ enum RequestGuard {
         let predicate = #"\b(?:(?:above|below|over|under) \w+|empty|not there) "# + imperative + #"\b"#
         if !lowered.hasPrefix("type "), !lowered.hasPrefix("dictate "),
            lowered.range(of: prerequisite + "|" + predicate, options: .regularExpression) != nil { return .hard }
-        let markers: Set<String> = ["if", "unless", "when", "once", "whenever", "provided", "assuming", "until", "till"]
-        for i in words.indices where markers.contains(words[i]) {
+        for i in words.indices where conditionWords.contains(words[i]) {
             let prefix = words[..<i].joined(separator: " ")
             if words[i] == "once", i == words.count - 1, i > 0 { continue }
 
@@ -131,47 +137,28 @@ enum RequestGuard {
             let clause = prefix.components(separatedBy: " then ").last ?? prefix
             let boundary = clause.hasSuffix(" only") ? String(clause.dropLast(5)) : clause
             let suffix = words[i...].joined(separator: " ")
-            let literalStart = startsLiteral(boundary, suffix: suffix)
-            if clause.range(of: #"\band (?:then )?(?:send|delete|close|quit|submit|post|open|play|google|search)\b"#, options: .regularExpression) != nil,
-               !literalStart { return .hard }
-            if clause.range(of: #"(?:^|\band )(?:please )?(?:send|delete|close|quit|remove|submit|post)\b"#, options: .regularExpression) != nil,
-               clause.range(of: #"\b(?:saying|that says|that reads)\b"#, options: .regularExpression) == nil { return .hard }
-            if literalStart, !(clause.hasSuffix(" only") && boundary.hasSuffix("play")) { continue }
-            if suffix.range(of: #"\b(?:mein|pe|wala|wale|wali)\b.*\b(?:search|khojo|dhund\w*|dhundo|kholo|jao|banao)\b"#, options: .regularExpression) != nil,
-               clause.isEmpty || clause.hasSuffix(" mein") || clause.hasSuffix(" pe") { continue }
-            if prefix.hasSuffix("only") || prefix.hasSuffix("even") { return .hard }
-            let literal = #"\b(?:search(?: (?:google|youtube|the web))?+(?: for)?+|google|look up|play|click the|type|dictate|called|titled|named|saying|that says|subject|(?:text|tell|message|email|slack|send a message to|send a text to) (?:to )?+(?:my )?+\w+) (.+)$"#
-            if clause.range(of: #"\b(?:about|regarding)$"#,
-                            options: .regularExpression) != nil { continue }
-            // Dictation stays on this Mac, unless the words go on to a send or another action that the condition is for.
-            if clause.range(of: #"^(?:please )?(?:type|dictate)\b"#, options: .regularExpression) != nil {
-                let acts = #"\band (?:then )?(?:(?:send|submit|post|press|hit)(?: (?:it|this|that|enter|return|send))?$|(?:text|message|email|tell|call|delete|lock|turn|quit|close) (?!me\b|us\b))"#
-                if clause.range(of: acts, options: .regularExpression) != nil { return .hard }
-                continue
-            }
-            guard let match = try? NSRegularExpression(pattern: literal).firstMatch(in: clause, range: NSRange(clause.startIndex..., in: clause)),
-                  let range = Range(match.range(at: 1), in: clause) else { return .hard }
-            let content = String(clause[range])
-            // "text mom and dad if", "message the design team if" and "text John Smith if" hold only names: no message has
-            // started, so the words after are a condition. A message has a pronoun, a verb or an explicit "saying".
-            if match.range(at: 0).length > 0, let verb = Range(match.range(at: 0), in: clause),
-               clause[verb].range(of: #"^(?:text|tell|message|email|slack|send a)\b"#, options: .regularExpression) != nil,
-               clause.range(of: #"\b(?:saying|that says|about|regarding)\b"#, options: .regularExpression) == nil {
-                let said = content.split(separator: " ").map(String.init)
-                let subjects: Set<String> = ["i", "im", "ill", "we", "you", "he", "she", "they", "it", "its", "is", "are", "was", "can", "could", "should", "please", "dont"]
-                // "text Mia call back when free": a bare verb starts a message only right after a name, not in "text the help desk".
-                let verbs: Set<String> = ["call", "come", "leave", "go", "stop", "wait", "run", "help", "reply", "yes", "no"]
-                let group = clause[verb].range(of: #"^(?:text|tell|message|email|slack|send a (?:message|text) to) (?:to )?(?:the|our|a|my)\b"#, options: .regularExpression) != nil
-                guard !Set(said).isDisjoint(with: subjects) || (!group && said.first.map(verbs.contains) == true) else { return .hard }
-                // "text mom I'm late if my flight is delayed" states a fact that holds only under the condition. Not sending is the safe side.
-                if content.range(of: #"\b(?:i m|i am|im|we re|we are)\b"#, options: .regularExpression) != nil,
-                   content.range(of: #"\b(?:ll|will|can|could|should|would|might|call|let|ask|please|know|sure|unsure|wondering|checking|asking|seeing|ok|okay|good|fine|happy|glad|free)\b"#,
-                                 options: .regularExpression) == nil { return .hard }
-            }
-            if ["for", "the", "a", "saying", "that", "to", "on slack", "on whatsapp", "in messages"].contains(content)
-                || content.range(of: #"\band (?:then )?(?:send|open|close|quit|text|tell|message|email|call|click|play|launch|delete|lock|turn|reply)\b"#, options: .regularExpression) != nil {
+            // A condition can gate another step on either side of the slot.
+            let second = #"\band (?:then )?(?:send|delete|close|quit|submit|post|press|hit|open|play|google|search|text|tell|message|email|lock|turn)\b"#
+            if clause.range(of: second, options: .regularExpression) != nil ||
+                suffix.range(of: second, options: .regularExpression) != nil { return .hard }
+
+            // Only direct address distinguishes message content from a prerequisite
+            // on delivery. A name or a statement alone is ambiguous.
+            let message = #"\b(?:text|tell|message|email|slack|send)\b"#
+            if clause.range(of: message, options: .regularExpression) != nil,
+               clause.range(of: #"\b(?:draft|search|find|replace|type|dictate)\b"#, options: .regularExpression) == nil {
+                let address = #"\b(?:text|tell|message|email|slack|send) .+ \b(?:call|ring|tell|let|ask|text|message|notify) me(?: know| back)?$"#
+                if clause.range(of: address, options: .regularExpression) != nil,
+                   suffix.range(of: #"^\w+ (?:you|your|free|ready|available)\b"#, options: .regularExpression) != nil { continue }
                 return .hard
             }
+            if clause.range(of: #"^(?:please )?(?:delete|close|quit|remove|submit|post)\b"#, options: .regularExpression) != nil { return .hard }
+            if startsLiteral(boundary, suffix: suffix) { continue }
+            if clause.range(of: #"^(?:please )?(?:type|dictate)\b"#, options: .regularExpression) != nil { continue }
+            // A question inside a search is content. A completed query followed
+            // by a condition ("search flights if prices drop") is ambiguous.
+            if clause.range(of: #"\b(?:search(?: for)?|google|look up|find) (?:what|why|where|how|who|which)\b"#, options: .regularExpression) != nil { continue }
+            return .hard
         }
         return .proceed
     }
