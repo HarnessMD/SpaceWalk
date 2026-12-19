@@ -89,9 +89,8 @@ public actor MacExecutor: Executing {
                 let evidence = try await task.perform(flow)
                 switch flow {
                 case .newTab, .cycle, .number, .title, .reopen, .close:
-                    let focus = await InputFocus.acquire(observation.app, settling: true, enabled: task.enabled)
+                    // The next input acquires its own focus in prepareInput.
                     await (resolver as? MacPerception)?.changedWindow()
-                    guard focus != nil else { throw WorkflowFailure("focus", "The tab changed but didn’t take focus.") }
                 default: break
                 }
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
@@ -335,11 +334,8 @@ public actor MacExecutor: Executing {
         let before = Apps.frontmost()
         let (front, wasRunning) = await bringToFront(bundleId: bundleId, name: name)
         if let front {
-            let focus = await InputFocus.acquire(front, settling: true, enabled: { self.mode == .live })
+            // Frontmost proves activation. Keyboard readiness belongs to the next input.
             await (resolver as? MacPerception)?.changedWindow()
-            guard focus != nil else {
-                return outcome(c, t0, .failed, "Opened \(name) but couldn’t focus its window.", .failed, .frontmostApp, front.name, "re-observe")
-            }
             return outcome(c, t0, .acknowledged, wasRunning ? "activated" : "launched", .verified, .frontmostApp, front.name, "")
         }
         if Apps.url(bundleId: bundleId, name: name) == nil {
