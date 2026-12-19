@@ -13,9 +13,12 @@ enum BrainFacts {
         return o.blackedOut ? nil : o
     }
 
-    static func screen(_ o: Observation, title: String?, before: Observation? = nil) -> [String: JSONValue] {
+    static func screen(_ o: Observation, front: LiveFront, before: Observation? = nil) -> [String: JSONValue] {
         var out: [String: JSONValue] = ["app": .string(o.app.name)]
-        if let title, !title.isEmpty { out["window"] = .string(clip(title, 100)) }
+        if !front.openApps.isEmpty { out["open_apps"] = .array(front.openApps.prefix(40).map(JSONValue.string)) }
+        if !front.tabs.isEmpty { out["tabs"] = .array(front.tabs.map { .string(clip($0, 100)) }) }
+        if let selection = front.selection, !selection.isEmpty { out["selected_text"] = .string(selection) }
+        if let title = front.windowTitle, !title.isEmpty { out["window"] = .string(clip(title, 100)) }
         if let host = o.pageHost { out["site"] = .string(host) }
         if let field = o.focusedField {
             out["focused_field"] = .string(clip(field.label ?? field.placeholder ?? field.role, 60))

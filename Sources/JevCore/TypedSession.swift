@@ -159,14 +159,18 @@ public actor TypedSession: Replanning {
         running = request
         defer { if running == request { running = nil } }
         let task = Task { [onEvent, log, dry = mode.isDryRun] in
+            let answer = BrainDisplay.AnswerFlag()
             let end = await RequestTimeline.$current.withValue(timeline) {
-                await HistoryScope.$request.withValue(request) { await work(loop) }
+                await BrainDisplay.$answered.withValue(answer) {
+                    await HistoryScope.$request.withValue(request) { await work(loop) }
+                }
             }
             let token = Self.token(for: end), why = Self.why(for: end, noted: timeline.why)
             log?.log("request_end", ["end": .string(token), "why": why.map(JSONValue.string) ?? .null])
             log?.log("timeline", timeline.fields(end: token, why: why, dryRun: dry))
             // A request that a newer one replaced says nothing: its "Stopped." would stay on the new one.
             if case .cancelled = end, self.requests != mine { return }
+            if end == .notChecked, answer.shown { return }
             if let sentence = Self.sentence(for: end) {
                 switch end {
                 case .shown, .alreadyOpen, .notChecked, .skipped, .cancelled: onEvent(.notice(sentence))

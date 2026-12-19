@@ -22,8 +22,11 @@ public struct LiveFront: Sendable, Equatable {
     public var windowTitle: String?
     /// Local only. A browser title may change while the same window loads.
     public var browserWindow: UUID?
+    public var openApps: [String] = []
+    public var tabs: [String] = []
+    public var selection: String?
 
-    func sameWindow(as other: LiveFront) -> Bool {
+    public func sameWindow(as other: LiveFront) -> Bool {
         guard app.isSame(as: other.app), ContextStore.withheld(self) == nil,
               ContextStore.withheld(other) == nil else { return false }
         if let browserWindow, let current = other.browserWindow { return browserWindow == current }

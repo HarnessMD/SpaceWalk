@@ -244,7 +244,7 @@ private struct ModelPage: View {
                     if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking key") }
                     if valid { Label("Key works", systemImage: "checkmark.circle.fill") }
                 }
-                Text("Pasting checks your key with \(model.provider). Continue saves it in Keychain. Your requests and the text in the window it’s using go to \(model == .jev ? "TypeSafe, Jev’s maker" : "OpenAI"). No pictures. Other talk is dropped on this Mac.")
+                Text("Pasting checks your key with \(model.provider). Continue saves it in Keychain. Your requests and the text in the window it’s using go to \(model == .jev ? "TypeSafe, Jev’s maker" : "OpenAI"). With an OpenAI or Gemini key, Live brain handles requests beyond simple Mac commands. It shares open app names, open tab titles, selected text, the active window picture and what you say while holding the talk key. Turn off Vision or Live brain in Settings. Other talk stays on this Mac.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("The model runs here. The first start can take a few minutes.")

@@ -408,8 +408,15 @@ public actor ActionRunner {
             return .refused(Self.cantRead(pinnedApp?.name ?? observation.app.name))
         }
         // The same element under the id this look gave it. Not found, or not for certain: refused below.
-        let target = step.action.elementId.flatMap { id in
+        var target = step.action.elementId.flatMap { id in
             step.decided.map { ElementTracker.find($0, from: step.decidedOn?.elements ?? [], in: observation.elements, texts: (step.decidedOn?.texts ?? [], observation.texts)) } ?? observation.element(id: id)
+        }
+        if case .gesture(.point(let p, _)) = step.origin?.brainInput {
+            guard let previous = step.decidedOn, previous.sameScreen(as: observation),
+                  !observation.localOnly, ContextStore.withheld(observation) == nil,
+                  !observation.truncated, !observation.withheld.contains(where: \.secure) else { return .refused(Self.notFound) }
+            target = Element(id: "picture", role: "button", text: "", where: "", editable: false, secure: false,
+                             frame: Frame(x: p.x - 0.5, y: p.y - 0.5, width: 1, height: 1))
         }
         if let target { step.action = step.action.retargeted(to: target.id) }
         let plain = Self.plainLabel(step.action, target: target, focused: observation.focusedField)
@@ -447,7 +454,7 @@ public actor ActionRunner {
         note(.gate(action: label, verdict: verdict))
         let fresh = observation
         if case .deny(let why) = verdict { RequestTimeline.current?.note(why: "gate_denied"); return .refused(why) }
-        if case .type(let text, _) = step.action, step.span == nil, step.origin != nil || text.contains(where: { $0.isNewline }) { return .refused(Self.notYourWords) }
+        if case .type(let text, _) = step.action, step.span == nil, step.origin?.brainInput != .writing, step.origin != nil || text.contains(where: { $0.isNewline }) { return .refused(Self.notYourWords) }
 
         guard epoch == started, state == .running else { return .cancelled(cutBefore) }
 
@@ -491,6 +498,21 @@ public actor ActionRunner {
         default: break
         }
 
+        if case .gesture(var gesture) = step.origin?.brainInput {
+            guard let target, !target.secure, !fresh.localOnly, ContextStore.withheld(fresh) == nil else { return .refused(Self.notFound) }
+            if case .drag(let destination) = gesture {
+                guard let prior = step.decidedOn,
+                      let found = ElementTracker.find(destination, from: prior.elements, in: fresh.elements, texts: (prior.texts, fresh.texts)),
+                      !found.secure, await perception.isSame(destination.id, in: prior.snapshotId, as: found.id, in: fresh.snapshotId)
+                else { return .refused(Self.notFound) }
+                gesture = .drag(to: found)
+            }
+            let point = ScreenPoint(target.frame)
+            let plan = EventPlanner.Plan(groups: [[.gesture(gesture, at: point, on: target.id)]], point: point, movesPointer: false)
+            if case .outcome(let result) = await act(plan, check: check, label: label, plain: plain, target: target,
+                                                     app: fresh.app.name, started: started, pace: .atOnce, typing: false) { return result }
+            return .refused(Self.notFound)
+        }
         let target2 = step.action.elementId.flatMap { fresh.element(id: $0) }
         if let t = target2, t.isRecognisedText {
             return await clickText(step, t, on: fresh, pointerOnly: needsPointer, check: check, label: label, plain: plain, started: started)
@@ -1120,6 +1142,7 @@ public struct GatedExecutor: Executing {
             s.decidedOn = seen
             return s
         }
+        if case .shortcut(let combo) = c.brainInput { return [step(.key(combo))] }
         let times = c.action.repeatable ? max(1, c.repeats) : 1
         switch c.action {
         case .clickElement(let id): return [step(.click(elementId: id))]

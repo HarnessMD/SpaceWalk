@@ -15,7 +15,7 @@ public struct DryRunSink: EventSink {
     }
     public func post(_ event: InputEvent) async throws {
         switch event {
-        case .press, .clickInApp, .clickWithPointer, .mouseDown, .keyDown, .scroll: await sleep(showMs)
+        case .press, .gesture, .clickInApp, .clickWithPointer, .mouseDown, .keyDown, .scroll: await sleep(showMs)
         case .text, .mouseMove, .mouseUp, .keyUp: break
         }
     }
@@ -87,6 +87,15 @@ extension Candidate {
     /// The step in a person's words: "Click New Note", "Type “buy milk” in Title". The typed words are the
     /// user's own; the names come from the control, never from a model.
     public var plainWords: String {
+        if case .shortcut(let combo) = brainInput { return "Press " + combo.label }
+        if case .gesture(let gesture) = brainInput {
+            switch gesture {
+            case .point: return "Click in the front window"
+            case .drag: return "Drag " + (label ?? "item")
+            case .doubleClick: return "Double-click " + (label ?? "item")
+            case .rightClick: return "Right-click " + (label ?? "item")
+            }
+        }
         let name = label.flatMap { $0.isEmpty ? nil : $0.count > AgentCursorState.labelLimit ? String($0.prefix(AgentCursorState.labelLimit - 1)) + "…" : $0 }
         switch action {
         case .workflow(let flow): return flow.label

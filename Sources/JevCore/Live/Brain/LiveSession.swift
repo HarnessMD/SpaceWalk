@@ -141,6 +141,10 @@ public actor LiveSession: LiveBrain {
         try? await open()
     }
 
+    public func hasKey() async -> Bool {
+        (try? await choose()) != nil
+    }
+
     public func ready() async -> Bool {
         guard enabled() else { return false }
         guessed = false
@@ -190,9 +194,11 @@ public actor LiveSession: LiveBrain {
         } catch {
             let why = error as? BrainFailure ?? .network
             failure = why
+            if let wire { failedBackend = wire.backend }
             hangUp()
             if why != .missingKey {
-                notBefore = Mono.now() + (why == .invalidKey || why == .billing ? 30 : delay)
+                notBefore = Mono.now() + 0.3
+                hearAfter = max(hearAfter, Mono.now() + delay)
                 delay = min(30, delay * 2)
             }
             log?.log("brain_open", ["failed": .string(why.rawValue), "ms": .number(((Mono.now() - start) * 1000).rounded())])
@@ -200,8 +206,16 @@ public actor LiveSession: LiveBrain {
         }
     }
 
+    private var failedBackend: DeciderBackendID?
+
     private func choose() async throws -> (any LiveWire)? {
-        for wire in try wires() where await store.hasKey(for: wire.backend) { return wire }
+        let choices = try wires()
+        for wire in choices where wire.backend != failedBackend {
+            if await store.hasKey(for: wire.backend) { return wire }
+        }
+        for wire in choices where wire.backend == failedBackend {
+            if await store.hasKey(for: wire.backend) { return wire }
+        }
         return nil
     }
 
@@ -382,7 +396,7 @@ public actor LiveSession: LiveBrain {
         let stream = out
         out = nil
         // Calls were open: that point cannot be taken up again.
-        if state == .running { handle = nil }
+        if state == .running { handle = nil; failedBackend = wire?.backend }
         hangUp(why)
         stream?.yield(.lost(why)); stream?.finish()
     }
@@ -436,6 +450,7 @@ public actor LiveSession: LiveBrain {
 extension LiveSession {
     /// Closes the connection and forgets its context and the requests before.
     public func reset() {
+        failedBackend = nil
         guard state != .opening else { return }
         hangUp()
         handle = nil; past = []; context = 2500
