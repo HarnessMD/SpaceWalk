@@ -122,7 +122,14 @@ public actor TypedSession: Replanning {
                 case .retry, .carryOn, .more: return await loop.followUp(command, input: input)
                 default: break
                 }
-                let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark)
+                guard let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark) else {
+                    guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
+                    switch command {
+                    case .undo(1): return await loop.start("undo", input: input)
+                    case .back: return await loop.start("go back", input: input)
+                    default: return .cancelled
+                    }
+                }
                 onEvent(.notice(message))
                 return .done
             }

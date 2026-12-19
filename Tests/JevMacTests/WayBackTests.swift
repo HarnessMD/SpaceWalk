@@ -53,3 +53,15 @@ extension WayBackTests {
         #expect(!WayBack.records(.failed))
     }
 }
+
+extension WayBackTests {
+    @Test func frontAppFallback() {
+        #expect(WayBack.route(.undo(1), last: nil, matches: true, browser: false) == .frontApp)
+        #expect(WayBack.route(.undo(1), last: .unavailable, matches: true, browser: false) == .history)
+        #expect(WayBack.route(.back, last: nil, matches: true, browser: false) == .frontApp)
+        #expect(WayBack.route(.back, last: .edit, matches: true, browser: false) == .frontApp)
+        #expect(WayBack.route(.back, last: .activate, matches: true, browser: false) == .history)
+        #expect(WayBack.route(.back, last: .edit, matches: false, browser: false) == .blocked)
+        #expect(WayBack.route(.back, last: .unavailable, matches: true, browser: true) == .blocked)
+    }
+}

@@ -2,7 +2,24 @@ import AppKit
 import JevCore
 
 extension WayBack {
-    public func recover(_ command: RecoveryCommand, interrupted: UUID?, runner: ActionRunner, mark: Int) async -> String {
+    enum Route { case history, frontApp, blocked }
+
+    static func route(_ command: RecoveryCommand, last: Reverse?, matches: Bool, browser: Bool) -> Route {
+        switch command {
+        case .undo(1): return last == nil ? .frontApp : .history
+        case .back:
+            if case .unavailable = last { return .blocked }
+            guard matches else { return .blocked }
+            if browser { return .history }
+            switch last {
+            case .quit, .activate, .selectTab: return .history
+            default: return .frontApp
+            }
+        default: return .history
+        }
+    }
+
+    public func recover(_ command: RecoveryCommand, interrupted: UUID?, runner: ActionRunner, mark: Int) async -> String? {
         switch command {
         case .stop: return "Stopped."
         case .explain:
@@ -10,7 +27,16 @@ extension WayBack {
             return "Last action in \(last.after.app.name): \(last.label)."
         case .back:
             let now = Context(manual.value)
-            if Browser.isBrowser(now.app.bundleId) {
+            let browser = Browser.isBrowser(now.app.bundleId)
+            let matches = past.last.map { $0.after.matches(now, for: $0.reverse) } ?? true
+            switch Self.route(command, last: past.last?.reverse, matches: matches, browser: browser) {
+            case .blocked:
+                if let last = past.last, case .unavailable = last.reverse { return "I can’t undo \(last.label)." }
+                return "The window, tab or field changed. I stopped there."
+            case .frontApp: return nil
+            case .history: break
+            }
+            if browser {
                 guard now.safe, let window = now.window, InputFocus.isKey(window, pid: now.app.pid),
                       LiveInput.isAllowed(), await runner.mark == mark else { return "The browser window changed." }
                 let task = SystemTask(app: now.app, enabled: { [manual, generation = now.generation] in
@@ -25,7 +51,7 @@ extension WayBack {
                     return "Back requested."
                 } catch { return "I couldn’t go back." }
             }
-            guard let last = past.last else { return "No previous window." }
+            guard let last = past.last else { return nil }
             switch last.reverse {
             case .activate, .selectTab: break
             case .quit:
@@ -34,7 +60,7 @@ extension WayBack {
                 past.removeLast()
                 future.append(switchBack)
                 return "Requested the previous window."
-            default: return "No previous window."
+            default: return nil
             }
         case .close:
             guard let index = past.lastIndex(where: { entry in
@@ -60,6 +86,9 @@ extension WayBack {
         let redo = command == .redo
         var count = 1
         if case .undo(let n) = command {
+            if interrupted == nil, Self.route(command, last: past.last?.reverse, matches: true, browser: false) == .frontApp {
+                return nil
+            }
             count = n
             if let interrupted, n == 1 { count = past.reversed().prefix { $0.request == interrupted }.count }
         }
@@ -72,9 +101,7 @@ extension WayBack {
             if case .unavailable = entry.reverse {
                 let reason = "I can’t undo \(entry.label)."
                 if !reasons.contains(reason) { reasons.append(reason) }
-                if redo { break }
-                past.removeLast()
-                continue
+                break
             }
             if case .reopenWindow = entry.reverse, !redo {
                 if await apply(entry, redo: false) {
@@ -82,6 +109,7 @@ extension WayBack {
                     try? await Task.sleep(for: .milliseconds(120))
                 } else {
                     reasons.append("I couldn’t reopen the closed window.")
+                    break
                 }
                 past.removeLast()
                 continue
