@@ -452,12 +452,13 @@ public actor TypedLoop {
                 let end = await go("close this tab", mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
                 return end == .done && destination != nil ? .notChecked : end
             }
-            if let verb = command.first, ["quit", "close", "quick", "quite", "quiet", "clothes"].contains(verb),
+            if let verb = command.first, ["quit", "close", "quick", "quite", "clothes"].contains(verb),
                command.count > 1, !hasSecondCommand(goal) {
                 let seen = await perception.observeApp(await app())
                 let exact = verb == "quit" || verb == "close"
                 // Repair sound-alikes only after voice admission, for the full name of
                 // the running front app. Never infer an app from a partial name or room talk.
+                // "quiet" is left out: "quiet music" asks for less sound.
                 let voice = RequestTimeline.current?.source
                 let repair = (voice == .handsFree || voice == .hold) && seen.app.pid > 0
                     && command.dropFirst().elementsEqual(StepCandidates.tokens(seen.app.name))
