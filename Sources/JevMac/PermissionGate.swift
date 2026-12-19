@@ -108,6 +108,11 @@ public final class PermissionGate: ObservableObject {
     public func reopen() {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
+        #if AUDIO_FEED
+        if CommandLine.arguments.contains("--audio-feed") {
+            config.arguments = Array(CommandLine.arguments.dropFirst())
+        }
+        #endif
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { app, _ in
             guard app != nil else { return }
             Task { @MainActor in NSApplication.shared.terminate(nil) }
