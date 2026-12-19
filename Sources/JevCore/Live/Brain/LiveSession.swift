@@ -51,8 +51,8 @@ final class URLLiveSocket: LiveSocket {
 
 /// The live brain over one provider's socket.
 ///
-/// The socket opens when the talk key goes down (or the first words for SpaceWalk are heard), so it is ready by the
-/// time they are final. It stays open between requests and closes after `idle` seconds: Gemini ends a session itself
+/// The socket opens when the talk key goes down or, hands-free, when this Mac first makes out words, whoever they are
+/// for, so it is ready by the time a sentence is accepted. It stays open between requests and closes after `idle` seconds: Gemini ends a session itself
 /// after 120 s without a message and asks clients not to hold idle ones. The next one takes the context up again by
 /// its handle, or is told the last requests in words.
 public actor LiveSession: LiveBrain {
@@ -89,12 +89,20 @@ public actor LiveSession: LiveBrain {
     private var out: AsyncStream<BrainEvent>.Continuation?
     private var watchdog: Task<Void, Never>?
     private var idler: Task<Void, Never>?
-    private var handle: (backend: DeciderBackendID, value: String)?
+    private var handle: (model: String, value: String)?
     private var closing = false
+    /// Calls the model waits on. Google's docs do not rule out a `turnComplete` before their answer: it ends nothing.
+    private var owed = false
     /// Counts `cancel`: a request that was waiting for the socket sends nothing after one.
     private var stops = 0
     private var failure = BrainFailure.network
     private var notBefore = 0.0, delay = 0.3
+    /// This connection was opened for speech that may not be for SpaceWalk, and no request has used it yet.
+    private var guessed = false
+    /// Such connections in a row that nothing came of, and when speech may open one again.
+    private var wasted = 0, hearAfter = 0.0
+    /// The last cold opening, and what the last request waited for its connection. Zero when it was ready.
+    public private(set) var openMs = 0.0, waitedMs = 0.0
     private var reserved: (day: String, usd: Double)?
     private var context = 2500
     private var asked: Double?
@@ -117,7 +125,8 @@ public actor LiveSession: LiveBrain {
     static func wires() throws -> [any LiveWire] {
         let table = try HardModels.load()
         guard table.valid else { throw BrainFailure.protocolError }
-        let gemini = GeminiWire(model: table.gemini.live ?? HardModels.liveGemini, system: BrainPrompt.system, tools: BrainTools.all)
+        let hidden = UserDefaults.standard.string(forKey: LiveBrainSettings.gemini).flatMap { GeminiWire.models.contains($0) ? $0 : nil }
+        let gemini = GeminiWire(model: hidden ?? table.gemini.live ?? HardModels.liveGemini, system: BrainPrompt.system, tools: BrainTools.all)
         let openAI = OpenAIWire(model: table.openAI.live ?? HardModels.liveOpenAI, system: BrainPrompt.system, tools: BrainTools.all)
         return UserDefaults.standard.string(forKey: HardModels.provider) == DeciderBackendID.gpt6Luna.rawValue ? [openAI, gemini] : [gemini, openAI]
     }
@@ -127,7 +136,23 @@ public actor LiveSession: LiveBrain {
     // MARK: Opening
 
     public func warm() async {
-        guard enabled(), state == .closed else { return }
+        guard enabled(), state == .closed || state == .opening else { return }
+        guessed = false
+        try? await open()
+    }
+
+    public func ready() async -> Bool {
+        guard enabled() else { return false }
+        guessed = false
+        try? await open()
+        return state == .idle || state == .draining
+    }
+
+    /// A television or a meeting must not hold a connection open all day. After one that was not used, speech opens the
+    /// next after a minute, then two, four, and so on to half an hour. A request or the talk key is never held back.
+    public func hear() async {
+        guard enabled(), state == .closed, opening == nil, Mono.now() >= max(hearAfter, notBefore) else { return }
+        guessed = true
         try? await open()
     }
 
@@ -150,7 +175,7 @@ public actor LiveSession: LiveBrain {
         do {
             guard var wire = try await choose() else { throw BrainFailure.missingKey }
             guard let key = try? await store.load(for: wire.backend), !key.isEmpty else { throw BrainFailure.missingKey }
-            let resume = wire.resumes && handle?.backend == wire.backend ? handle?.value : nil
+            let resume = wire.resumes && handle?.model == wire.model ? handle?.value : nil
             do { try await handshake(&wire, key, resume) } catch where resume != nil {
                 // A handle that is too old fails the whole set-up.
                 handle = nil
@@ -160,7 +185,8 @@ public actor LiveSession: LiveBrain {
             delay = 0.3; notBefore = 0; closing = false
             state = .idle
             rest()
-            log?.log("brain_open", ["backend": .string(wire.backend.rawValue), "resumed": .bool(!fresh), "ms": .number(((Mono.now() - start) * 1000).rounded())])
+            openMs = ((Mono.now() - start) * 1000).rounded()
+            log?.log("brain_open", ["model": .string(wire.model), "resumed": .bool(!fresh), "guessed": .bool(guessed), "ms": .number(openMs)])
         } catch {
             let why = error as? BrainFailure ?? .network
             failure = why
@@ -214,6 +240,7 @@ public actor LiveSession: LiveBrain {
     public func begin(_ turn: BrainTurn) async throws -> AsyncStream<BrainEvent> {
         guard enabled() else { throw BrainFailure.off }
         out?.finish(); out = nil
+        let asked = Mono.now(), cold = state != .idle
         if state == .draining {
             // The end of the last answer is nearly out. Anything it still says must not end this request.
             let limit = Mono.now() + timing.drain
@@ -221,6 +248,7 @@ public actor LiveSession: LiveBrain {
         }
         if state == .draining || state == .running || closing { hangUp() }
         let mine = stops
+        guessed = false; wasted = 0; hearAfter = 0
         if state != .idle {
             let task = Task { try await self.open() }
             // Not awaited: a stop must not wait for a slow network.
@@ -232,11 +260,13 @@ public actor LiveSession: LiveBrain {
         }
         guard mine == stops, !Task.isCancelled else { throw CancellationError() }
         guard state == .idle, wire != nil else { throw failure }
+        waitedMs = cold ? ((Mono.now() - asked) * 1000).rounded() : 0
+        log?.log("brain_begin", ["waited_ms": .number(waitedMs)])
         var turn = turn
         if fresh, !past.isEmpty { turn.text = WireJSON.text(["earlier_requests": past.map(WireJSON.plain)]) + "\n" + turn.text }
         let (stream, continuation) = AsyncStream<BrainEvent>.makeStream()
         out = continuation
-        state = .running
+        state = .running; owed = false
         idler?.cancel()
         try await reserve(bytes: turn.text.utf8.count, voice: turn.voice?.count ?? 0, picture: turn.picture != nil)
         guard mine == stops else { throw CancellationError() }
@@ -251,6 +281,7 @@ public actor LiveSession: LiveBrain {
         let bytes = results.reduce(0) { $0 + WireJSON.text(WireJSON.plain($1.body)).utf8.count }
         try await reserve(bytes: bytes, voice: 0, picture: results.contains { $0.picture != nil })
         guard state == .running else { throw BrainFailure.network }
+        owed = false
         try await send(wire?.answer(results) ?? [])
     }
 
@@ -261,7 +292,7 @@ public actor LiveSession: LiveBrain {
         watchdog?.cancel()
         guard state == .running else { return }
         if last.isEmpty { state = .idle } else {
-            state = .draining
+            state = wire?.trails == true ? .draining : .idle
             do { for m in wire?.close(last) ?? [] { try await socket?.send(m) } } catch { hangUp() }
             let mine = connection, limit = timing.drain
             Task { [weak self] in
@@ -300,7 +331,7 @@ public actor LiveSession: LiveBrain {
             guard mine == connection else { return }
             switch event {
             case .ready: ready?.resume(); ready = nil
-            case .handle(let value): handle = (wire.backend, value)
+            case .handle(let value): handle = (wire.model, value)
             case .closing: closing = true; if state == .idle { hangUp() }
             case .usage(let usage): await settle(usage, wire.prices)
             case .send(let message): try? await socket?.send(message)
@@ -308,11 +339,11 @@ public actor LiveSession: LiveBrain {
             case .text(let words): if state == .running { heard(); watch(); out?.yield(.text(words)) }
             case .calls(let calls):
                 // The steps run on this Mac now, at their own pace.
-                if state == .running { heard(); watchdog?.cancel(); out?.yield(.calls(calls)) }
+                if state == .running { heard(); watchdog?.cancel(); owed = true; out?.yield(.calls(calls)) }
             case .cancelled(let ids): if state == .running { out?.yield(.cancelled(ids)) }
             case .done:
                 if state == .draining { state = .idle; continue }
-                guard state == .running else { continue }
+                guard state == .running, !owed else { continue }
                 heard(); watchdog?.cancel()
                 out?.yield(.done)
             }
@@ -358,6 +389,11 @@ public actor LiveSession: LiveBrain {
 
     private func hangUp(_ why: BrainFailure = .network) {
         drop()
+        if guessed {
+            guessed = false
+            wasted += 1
+            hearAfter = Mono.now() + min(1800, 60 * pow(2, Double(min(wasted, 6) - 1)))
+        }
         connection += 1
         state = .closed; closing = false
         watchdog?.cancel(); idler?.cancel()
@@ -398,9 +434,28 @@ public actor LiveSession: LiveBrain {
 }
 
 extension LiveSession {
+    /// Closes the connection and forgets its context and the requests before.
+    public func reset() {
+        guard state != .opening else { return }
+        hangUp()
+        handle = nil; past = []; context = 2500
+    }
+
+    public static var trialModels: [String] { GeminiWire.models + [HardModels.liveOpenAI] }
+    public static func backend(of model: String) -> DeciderBackendID { GeminiWire.models.contains(model) ? .geminiDecision2 : .gpt6Luna }
+
+    /// One named model on the person's key, whatever the settings say. For `brain-trial`, which asks for it by name and
+    /// shows it made-up screens only.
+    public static func trial(model: String, store: any CredentialStoring, costs: HostedCostTracker) -> LiveSession {
+        LiveSession(store: store, costs: costs, log: nil, timing: Timing(), enabled: { true }, wires: {
+            backend(of: model) == .geminiDecision2 ? [GeminiWire(model: model, system: BrainPrompt.system, tools: BrainTools.all)]
+                : [OpenAIWire(model: model, system: BrainPrompt.system, tools: BrainTools.all)]
+        }, dial: { URLLiveSocket($0) })
+    }
+
     /// The same session against a fake model on this Mac, for `brain-check`. Only a loopback port can be given, so
     /// nothing in here can reach a provider.
-    public static func rehearsal(port: UInt16, openAI: Bool, costs: HostedCostTracker, idle: Double = 110, log: RunLog? = nil) -> LiveSession {
+    public static func rehearsal(port: UInt16, openAI: Bool, costs: HostedCostTracker, model: String? = nil, idle: Double = 110, log: RunLog? = nil) -> LiveSession {
         var timing = Timing()
         timing.open = 2; timing.answer = 3; timing.idle = idle
         let url = URL(string: "ws://127.0.0.1:\(port)/")!
@@ -411,7 +466,7 @@ extension LiveSession {
                 wire.url = url
                 return [wire]
             }
-            var wire = GeminiWire(model: HardModels.liveGemini, system: BrainPrompt.system, tools: BrainTools.all)
+            var wire = GeminiWire(model: model ?? HardModels.liveGemini, system: BrainPrompt.system, tools: BrainTools.all)
             wire.url = url
             return [wire]
         }, dial: { URLLiveSocket($0) })

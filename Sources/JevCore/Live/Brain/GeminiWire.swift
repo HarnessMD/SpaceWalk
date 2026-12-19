@@ -10,8 +10,10 @@ import Foundation
 struct GeminiWire: LiveWire {
     static let host = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     let backend = DeciderBackendID.geminiDecision2
-    let prices = BrainPrices(textIn: 0.75, audioIn: 3, imageIn: 1, cachedIn: 0.75, textOut: 4.5, audioOut: 12)
-    let resumes = true
+    /// List prices are the same for both. Only `gemini-live-1` has a lower one for cached input ($0.0375 for text).
+    static let models = ["gemini-4-live", "gemini-live-1"]
+    var prices: BrainPrices { BrainPrices(textIn: 0.75, audioIn: 3, imageIn: 1, cachedIn: model == "gemini-live-1" ? 0.0375 : 0.75, textOut: 4.5, audioOut: 12) }
+    let resumes = true, trails = true
     let model: String
     let system: String
     let tools: [BrainTool]
@@ -105,7 +107,10 @@ struct GeminiWire: LiveWire {
         let into = split("promptTokensDetails"), out = split("responseTokensDetails")
         var r = BrainUsage()
         r.audioIn = into["AUDIO"] ?? 0; r.imageIn = (into["IMAGE"] ?? 0) + (into["VIDEO"] ?? 0)
-        r.textIn = max(0, (u["promptTokenCount"] as? Int ?? 0) - r.audioIn - r.imageIn)
+        let text = max(0, (u["promptTokenCount"] as? Int ?? 0) - r.audioIn - r.imageIn)
+        // Cached sound and pictures stay at the full price: rather too much than too little.
+        r.cachedIn = min(text, split("cacheTokensDetails")["TEXT"] ?? 0)
+        r.textIn = text - r.cachedIn
         r.textOut = (out["TEXT"] ?? 0) + (u["thoughtsTokenCount"] as? Int ?? 0)
         // What no detail explains is counted at the dearer price.
         r.audioOut = max(0, (u["responseTokenCount"] as? Int ?? 0) - (out["TEXT"] ?? 0))

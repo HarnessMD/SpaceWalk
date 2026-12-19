@@ -6,7 +6,7 @@ import Foundation
 struct OpenAIWire: LiveWire {
     let backend = DeciderBackendID.gpt6Luna
     let prices = BrainPrices(textIn: 4, audioIn: 32, imageIn: 5, cachedIn: 0.4, textOut: 24, audioOut: 64)
-    let resumes = false
+    let resumes = false, trails = false
     let model: String
     let system: String
     let tools: [BrainTool]

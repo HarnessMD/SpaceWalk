@@ -8,6 +8,10 @@ public protocol LiveBrain: Sendable {
     var isOn: Bool { get }
     /// Opens the socket ahead of the words. Sends the instructions and the tools, nothing of the person's or the screen's.
     func warm() async
+    /// Someone is speaking near the Mac, perhaps not to it. Opens the socket too, but less often when nothing comes of it.
+    func hear() async
+    /// Opens the socket if need be, and says whether a request can be given to it now.
+    func ready() async -> Bool
     /// Starts one request. The stream ends with the request, with `cancel`, or after `.lost`.
     func begin(_ turn: BrainTurn) async throws -> AsyncStream<BrainEvent>
     /// The results of one `.calls` event, in its order.
@@ -22,6 +26,8 @@ public enum LiveBrainSettings {
     /// Off until the gate passes.
     public static let enabled = "live.brain"
     public static var isOn: Bool { UserDefaults.standard.bool(forKey: enabled) }
+    /// Not shown in Settings: which Gemini model, for comparing them. Anything but a name in `GeminiWire.models` is ignored.
+    public static let gemini = "live.brain.gemini"
 }
 
 /// What a request starts with. `text` is JSON: the words, the screen, and what was done before.
@@ -130,9 +136,12 @@ enum WireEvent: Sendable {
 /// One provider's messages. It holds what one connection needs and nothing more: `setup` starts it again.
 protocol LiveWire: Sendable {
     var backend: DeciderBackendID { get }
+    var model: String { get }
     var prices: BrainPrices { get }
     /// The server keeps the context for a `handle`. Without it a new connection starts empty.
     var resumes: Bool { get }
+    /// The model may still say something after the last results of a request.
+    var trails: Bool { get }
     func request(key: String) -> URLRequest
     mutating func setup(handle: String?) -> [String]
     mutating func begin(_ turn: BrainTurn) -> [String]

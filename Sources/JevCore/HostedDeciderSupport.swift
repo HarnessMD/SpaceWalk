@@ -73,7 +73,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .jev, .gpt6Luna:
             "Each step sends \(providerName) the text from the screen and accessibility tree (secure fields masked), plus your words and custom instructions. No screenshots."
         case .geminiDecision2:
-            "Each step sends Google the text from the screen and accessibility tree (secure fields masked, withheld controls excluded), plus your words and custom instructions. No screenshots. Use a billing-enabled (paid tier) Gemini key so submitted text is not used to improve Google products."
+            "Each step sends Google the text from the screen and accessibility tree (secure fields masked, withheld controls excluded), plus your words and custom instructions. No screenshots. With a free Google key, Google may use this to improve its products, and SpaceWalk can’t tell a free key from a paid one."
         }
     }
 }

@@ -19,6 +19,8 @@ public final class VoiceLoop: @unchecked Sendable {
         public var holdToTalk = false
         /// Hands-free: the words are a request for SpaceWalk. `text` stays empty for everything else it hears.
         public var forMe = false
+        /// It has made out words, whoever they are for. Never which.
+        public var hearing = false
     }
 
     private let apps: [Config.AppEntry]
@@ -430,5 +432,5 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
     }
 
-    private func publish() { onStatus(state.withLockUnchecked { $0.status }) }
+    private func publish() { onStatus(state.withLockUnchecked { $0.status.hearing = !$0.assembler.text.isEmpty; return $0.status }) }
 }
