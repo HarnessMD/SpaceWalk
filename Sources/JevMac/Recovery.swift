@@ -2,22 +2,6 @@ import AppKit
 import JevCore
 
 extension WayBack {
-    enum Route { case history, frontApp }
-
-    static func route(_ command: RecoveryCommand, last: Reverse?, matches: Bool, browser: Bool) -> Route {
-        switch command {
-        case .undo(1): return last == nil ? .frontApp : .history
-        case .back:
-            if browser { return .history }
-            guard matches else { return .frontApp }
-            switch last {
-            case .quit, .activate, .selectTab: return .history
-            default: return .frontApp
-            }
-        default: return .history
-        }
-    }
-
     public func recover(_ command: RecoveryCommand, interrupted: UUID?, runner: ActionRunner, mark: Int) async -> String? {
         if command != .stop { await waitForSettlement() }
         guard !Task.isCancelled, await runner.mark == mark else { return "Stopped." }
@@ -29,10 +13,6 @@ extension WayBack {
         case .back:
             let now = Context(manual.value)
             let browser = Browser.isBrowser(now.app.bundleId)
-            let matches = past.last.map { $0.after.matches(now, for: $0.reverse) } ?? true
-            guard Self.route(command, last: past.last?.reverse, matches: matches, browser: browser) == .history else {
-                return nil
-            }
             if browser {
                 guard now.safe, let window = now.window, InputFocus.isKey(window, pid: now.app.pid),
                       LiveInput.isAllowed(), await runner.mark == mark else { return "The browser window changed." }
@@ -48,7 +28,7 @@ extension WayBack {
                     return "Back requested."
                 } catch { return "I couldn’t go back." }
             }
-            guard let last = past.last else { return nil }
+            guard let last = past.last, last.after.matches(now, for: last.reverse) else { return nil }
             switch last.reverse {
             case .activate, .selectTab: break
             case .quit:
@@ -83,8 +63,9 @@ extension WayBack {
         let redo = command == .redo
         var count = 1
         if case .undo(let n) = command {
-            if interrupted == nil, Self.route(command, last: past.last?.reverse, matches: true, browser: false) == .frontApp {
-                return nil
+            if interrupted == nil, n == 1 {
+                guard let last = past.last, last.after.generation == manual.value,
+                      last.after.app.isSame(as: Apps.frontmost()) else { return nil }
             }
             count = n
             if let interrupted, n == 1 { count = past.reversed().prefix { $0.request == interrupted }.count }
