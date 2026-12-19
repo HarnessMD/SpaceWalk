@@ -114,13 +114,18 @@ extension BrowserEditTask {
         let up = flow == .scroll(.up) || flow == .edge(.top)
         let edge = flow == .edge(.top) || flow == .edge(.bottom)
         try key(.named(edge ? (up ? .home : .end) : (up ? .pageUp : .pageDown)), [])
-        try await verify("scroll", "Couldn’t verify scrolling.") {
+        func moved() -> Bool {
             if let before, let after = AX.scrollPosition(window: window, at: point) {
                 if edge { return up ? after <= 0.001 : after >= 0.999 }
-                return up ? after < before : after > before
+                return up ? after < before || after <= 0.001 : after > before || after >= 0.999
             }
             guard let anchor, let y, let after = AX.frame(anchor)?.y else { return false }
             return up ? after > y : after < y
+        }
+        do {
+            try await verify("scroll", "Scroll position unavailable.", moved)
+        } catch is WorkflowFailure {
+            throw UncheckedInput()
         }
     }
 }

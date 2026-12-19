@@ -21,7 +21,7 @@ public final class AudioInput: @unchecked Sendable {
     private var wanted: @Sendable () -> Bool = { true }
     private let levelContinuation: AsyncStream<AudioLevel>.Continuation
     public let levels: AsyncStream<AudioLevel>
-    private let mutedFlag = OSAllocatedUnfairLock(initialState: false)
+    private let mutedFlag: OSAllocatedUnfairLock<Bool>
 
     /// While muted the tap drops its buffers and reports silence, so spoken feedback and other
     /// output from this process never reach the recognizer (plan Phase 3).
@@ -30,7 +30,8 @@ public final class AudioInput: @unchecked Sendable {
         set { mutedFlag.withLock { $0 = newValue } }
     }
 
-    public init() {
+    public init(sharingMuteWith previous: AudioInput? = nil) {
+        mutedFlag = previous?.mutedFlag ?? OSAllocatedUnfairLock(initialState: false)
         (levels, levelContinuation) = AsyncStream<AudioLevel>.makeStream(bufferingPolicy: .bufferingNewest(256))
     }
 

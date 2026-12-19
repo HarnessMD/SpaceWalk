@@ -35,6 +35,16 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var watching = false
     private var protected = false
     private var lastWindow: AXUIElement?
+    private var hardBrowserWindow: AXUIElement?
+    private var hardBrowserID = UUID()
+
+    func browserIdentity(_ window: AXUIElement) -> UUID {
+        if hardBrowserWindow != window {
+            hardBrowserWindow = window
+            hardBrowserID = UUID()
+        }
+        return hardBrowserID
+    }
     private var lastTitle: String?
     private var history = RecentScreen()
     private var lastRead = -Double.infinity

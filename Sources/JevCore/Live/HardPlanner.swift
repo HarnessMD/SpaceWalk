@@ -31,6 +31,7 @@ struct HardContext: Encodable, Sendable {
         let id: String
         let target: String?
         let result: String
+        var canFinish: Bool { result == "verified" || result == "changed" }
     }
     struct Screen: Encodable, Sendable {
         let app, bundleID: String

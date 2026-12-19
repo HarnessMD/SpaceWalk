@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 /// The gate owns permission state and polling. The host owns the window, the
@@ -8,6 +9,8 @@ public struct OnboardingView: View {
     private let settings: DecisionSettingsHost
     private let permissionsOnly: Bool
     private let onFinish: () -> Void
+    @State private var always = false
+    @State private var login = true
     @State private var reviewing = false
     @State private var requesting = false
     @State private var advance = false
@@ -28,10 +31,15 @@ public struct OnboardingView: View {
                                reopen: gate.mayNeedReopen, returning: permissionsOnly,
                                requesting: requesting, proceed: proceed, restart: gate.reopen)
             } else {
-                ModelPage(settings: settings, cap: settings.dailyCapCents,
+                ModelPage(settings: settings, always: $always, login: $login, cap: settings.dailyCapCents,
                           back: { reviewing = true }, finish: {
                     gate.refresh()
-                    if gate.isOpen { onFinish() }
+                    guard gate.isOpen else { return }
+                    HandsFree.setup(always: always)
+                    if login && SMAppService.mainApp.status == .notRegistered {
+                        try? SMAppService.mainApp.register()
+                    }
+                    onFinish()
                 })
             }
         }
@@ -80,7 +88,7 @@ private struct SetupScreen<Content: View, Footer: View>: View {
                 .controlSize(.large).frame(height: 32)
         }
         .padding(.horizontal, 24).padding(.top, 38).padding(.bottom, 20)
-        .frame(width: 480, height: 360, alignment: .topLeading)
+        .frame(width: 480, height: 410, alignment: .topLeading)
         .background(.background)
         .ignoresSafeArea()
     }
@@ -181,6 +189,8 @@ private struct PermissionPage: View {
 
 private struct ModelPage: View {
     let settings: any DecisionSettingsCommands
+    @Binding var always: Bool
+    @Binding var login: Bool
     let cap: Int
     let back: () -> Void
     let finish: () -> Void
@@ -240,6 +250,11 @@ private struct ModelPage: View {
                 Text("The model runs here. The first start can take a few minutes.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            HStack(spacing: 24) {
+                Toggle("Always on", isOn: $always)
+                    .help("Keep listening and reading the screen for requests.")
+                Toggle("Open at login", isOn: $login)
+            }.toggleStyle(.switch).controlSize(.small).disabled(saving)
             if let error { Text(error).font(.callout).foregroundStyle(.primary) }
         } footer: {
             Button("Back", action: back)
