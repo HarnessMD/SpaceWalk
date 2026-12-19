@@ -1,0 +1,292 @@
+import Foundation
+
+/// What the run needs of the typed loop: its eyes, its guarded hands and its stop.
+struct BrainBody: Sendable {
+    var goal: String
+    var dry: Bool
+    var limit: Int
+    var apps: [Config.AppEntry]
+    var isCurrent: @Sendable () async -> Bool
+    var front: @Sendable () async -> LiveFront?
+    /// A new look, past the cache.
+    var look: @Sendable () async -> Observation
+    var fingerprint: @Sendable () async -> Int?
+    /// Nil with the Vision switch off.
+    var picture: @Sendable (LiveFront) async -> Data?
+    var voice: @Sendable () -> Data?
+    /// Through the same runner, gate and checks as every other step. Nil: a stop, or the person is still talking.
+    var act: @Sendable (Candidate, Range<Int>?, Observation) async -> ExecutionOutcome?
+    var stage: @Sendable (String) -> Void
+    /// Ids and tokens of ours, never a name or a word.
+    var timed: @Sendable (_ tool: String, _ attempt: Int, _ result: String, _ ms: Double) -> Void
+}
+
+enum BrainEnd: Sendable, Equatable {
+    /// `checked` is false when the last step could not be seen to work: that is said, and is no failure.
+    case done(checked: Bool, say: String?)
+    case failed(String)
+    case privateScreen
+    case tooManySteps
+    case cancelled
+    /// The brain could not be reached or had nothing. Today's path goes on from what was done.
+    case handOver(String)
+}
+
+/// Carries one request through: the words and the screen out, steps in, each step's truth back, until it is over.
+struct BrainRun: Sendable {
+    let brain: any LiveBrain
+    let body: BrainBody
+
+    private struct State {
+        var seen: Observation
+        var steps = 0
+        var calls = 0
+        /// Misses since the last step that worked. Two: the model is told to change its way. Three: the request has failed.
+        var misses = 0
+        /// What the last miss was, until a step or a new look overtakes it.
+        var missed: String?
+        var checked = true
+        var did: [JSONValue] = []
+        /// The last step's name and the screen it ran on. The same step on the same screen never runs twice.
+        var last: (key: String, on: Observation)?
+    }
+
+    func run() async -> BrainEnd {
+        guard let (seen, front) = await see() else { return await body.isCurrent() ? .privateScreen : .cancelled }
+        var state = State(seen: seen), says = "", voice = body.voice(), tries = 0
+        var front0 = front
+        body.stage("Thinking…")
+        while await body.isCurrent() {
+            tries += 1
+            let events: AsyncStream<BrainEvent>
+            do {
+                let picture = await body.picture(front0)
+                events = try await brain.begin(BrainTurn(text: opening(state, front0), voice: voice, picture: picture))
+            } catch {
+                return await body.isCurrent() && !(error is CancellationError) ? .handOver((error as? BrainFailure ?? .network).rawValue) : .cancelled
+            }
+            var gone: Set<String> = []
+            says = ""
+            for await event in events {
+                guard await body.isCurrent() else { await brain.cancel(); return .cancelled }
+                switch event {
+                case .text(let more): if says.count < 400 { says += more }
+                case .cancelled(let ids): gone.formUnion(ids)
+                case .calls(let calls):
+                    switch await steps(calls.filter { !gone.contains($0.id) }, &state) {
+                    case .answer(let results):
+                        do { try await brain.answer(results) } catch {
+                            // The stream says so too, with `.lost`, unless the limit ended it.
+                            if error as? BrainFailure == .budget { return .handOver(BrainFailure.budget.rawValue) }
+                        }
+                    case .over(let end, let results):
+                        if end == .cancelled { await brain.cancel() } else { await brain.finish(words: body.goal, outcome: Self.outcome(end), last: results) }
+                        return end
+                    }
+                case .done:
+                    let end = settled(state, says)
+                    await brain.finish(words: body.goal, outcome: Self.outcome(end), last: [])
+                    return end
+                case .lost(let why):
+                    // Once more, told what was done. The voice is heard again only when nothing was.
+                    guard tries < 2, why == .network || why == .timeout || why == .refused else { return .handOver(why.rawValue) }
+                    if state.steps > 0 { voice = nil }
+                }
+            }
+            guard await body.isCurrent() else { return .cancelled }
+            guard tries < 2 else { return .handOver(BrainFailure.network.rawValue) }
+            guard let (now, at) = await see() else { return .privateScreen }
+            state.seen = now; front0 = at
+        }
+        await brain.cancel()
+        return .cancelled
+    }
+
+    /// It stopped without calling `finish`.
+    private func settled(_ state: State, _ says: String) -> BrainEnd {
+        let say = Self.line(says)
+        if state.steps == 0 { return say.map { .done(checked: true, say: $0) } ?? .handOver("no_action") }
+        if let missed = state.missed { return .failed(missed) }
+        return .done(checked: state.checked, say: say)
+    }
+
+    private static func outcome(_ end: BrainEnd) -> String {
+        switch end {
+        case .done(let checked, _): checked ? "done" : "done, not checked"
+        case .failed: "failed"
+        default: "stopped"
+        }
+    }
+
+    private func opening(_ state: State, _ front: LiveFront) -> String {
+        var json: [String: JSONValue] = ["person_said": .string(body.goal), "screen": .object(BrainFacts.screen(state.seen, title: front.windowTitle))]
+        if !state.did.isEmpty { json["already_done"] = .array(state.did) }
+        if body.dry { json["rehearsal"] = "Steps are shown to the person and not carried out, so the screen stays as it is. Take each one as done." }
+        return WireJSON.text(WireJSON.plain(json))
+    }
+
+    private func see() async -> (Observation, LiveFront)? {
+        let raw = await body.look(), front = await body.front()
+        guard let front, let safe = BrainFacts.safe(raw, front: front) else { return nil }
+        return (safe, front)
+    }
+
+    // MARK: Steps
+
+    private enum Turn { case answer([BrainResult]), over(BrainEnd, [BrainResult]) }
+
+    /// One batch, in order. Once a step fails, the ones after it were planned for a screen that is not there.
+    private func steps(_ calls: [BrainCall], _ state: inout State) async -> Turn {
+        var results: [BrainResult] = [], broken = false, picture: Data?
+        for call in calls {
+            guard await body.isCurrent() else { return .over(.cancelled, []) }
+            guard !broken else { results.append(BrainResult(call: call, body: ["result": "Not done, because the step before it failed."])); continue }
+            state.calls += 1
+            // Looks and unclear calls use no step, so they have an end of their own.
+            guard state.calls <= body.limit * 3 else { return .over(.tooManySteps, results) }
+            let start = Mono.now(), tool = BrainTools.all.contains { $0.name == call.name } ? call.name : "unknown"
+            func note(_ result: String) { body.timed(tool, state.misses + 1, result, (Mono.now() - start) * 1000) }
+            var missed: String?, stepped = false, said: [String: JSONValue] = [:]
+
+            switch BrainHands(goal: body.goal, apps: body.apps, seen: state.seen, dry: body.dry).move(call) {
+            case .finish(let done, let say):
+                results.append(BrainResult(call: call, body: ["result": "ok"]))
+                let end: BrainEnd
+                // The model says it is done; the results say whether it is.
+                if done { end = state.missed.map { .failed($0) } ?? .done(checked: state.checked, say: Self.line(say)) }
+                else { end = .failed(Self.line(say) ?? state.missed ?? "SpaceWalk couldn’t finish that request.") }
+                note(done ? "done" : "not_done")
+                return .over(end, results)
+            case .look(let wait):
+                let before = state.seen
+                if wait > 0 { await settle(quiet: 0.3, limit: wait, from: await body.fingerprint()) }
+                guard let (now, front) = await see() else { return await hidden() }
+                state.seen = now
+                // The screen may show that it is done after all, but no step showed it.
+                if state.missed != nil { state.missed = nil; state.checked = false }
+                said = ["result": "ok", "screen": .object(BrainFacts.screen(now, title: front.windowTitle, before: before))]
+                picture = await body.picture(front)
+                note("looked")
+            case .no(let why, let miss):
+                missed = miss
+                said["result"] = .string("Not done. " + why)
+                broken = true
+                note(miss == nil ? "unclear" : "no_target")
+            case .act(let candidate, let span):
+                guard state.steps < body.limit else { return .over(.tooManySteps, results) }
+                let key = candidate.action.kind + "|" + (TypedLoop.key(candidate, on: state.seen) ?? candidate.payload ?? candidate.action.kind)
+                if let last = state.last, last.key == key, last.on.sameScreen(as: state.seen), !Self.mayRepeat(candidate.action) {
+                    missed = "That step already ran on this screen."
+                    said["result"] = "Not done. That step already ran on this very screen. Try another way."
+                    broken = true
+                    note("repeat")
+                    break
+                }
+                let before = state.seen, sign = await body.fingerprint()
+                guard let outcome = await body.act(candidate, span, before) else { return .over(.cancelled, []) }
+                guard await body.isCurrent() else { return .over(.cancelled, []) }
+                state.steps += 1
+                stepped = true
+                state.last = (key, before)
+                guard outcome.result.status == .acknowledged else {
+                    missed = outcome.result.detail
+                    said["result"] = .string("Not done. " + BrainFacts.clip(outcome.result.detail, 160))
+                    broken = true
+                    note("not_sent")
+                    break
+                }
+                state.did.append(.string(candidate.plainWords))
+                if body.dry { said["result"] = "Shown to the person."; note("shown"); break }
+                let pace = Self.pace(candidate.action)
+                await settle(quiet: pace.quiet, limit: pace.limit, from: sign)
+                guard await body.isCurrent() else { return .over(.cancelled, []) }
+                guard let (now, front) = await see() else { return await hidden() }
+                state.seen = now
+                let moved = !before.sameScreen(as: now)
+                // Only evidence that it did not happen is a failure. Nothing to see is "not checked".
+                if outcome.verification.outcome == .failed {
+                    missed = "“\(candidate.plainWords)” didn’t happen."
+                    said["result"] = "It did not happen."
+                    broken = true
+                    note("failed:" + outcome.verification.evidence.rawValue)
+                } else if outcome.verification.outcome == .verified || moved {
+                    said["result"] = "Done."
+                    state.checked = true
+                    note("verified")
+                } else {
+                    said["result"] = "Sent, but nothing changed on the screen that SpaceWalk can see."
+                    state.checked = false
+                    // What comes next was planned for a screen that may not be there.
+                    broken = !Self.mayRepeat(candidate.action) && candidate.targetElementId != nil
+                    note("unseen")
+                }
+                said["screen"] = .object(BrainFacts.screen(now, title: front.windowTitle, before: before))
+                picture = await body.picture(front)
+            }
+
+            if let missed {
+                state.misses += 1
+                state.missed = missed
+                if state.misses >= 3 {
+                    results.append(BrainResult(call: call, body: said))
+                    return .over(.failed(Self.line(missed) ?? missed), [])
+                }
+                if state.misses == 2 { said["advice"] = "Two misses. Try a different way now." }
+            } else if !broken, stepped { state.misses = 0; state.missed = nil }
+            results.append(BrainResult(call: call, body: said))
+        }
+        // Only the last screen matters, and every token of it is billed again on each later turn.
+        if let last = results.lastIndex(where: { $0.body["screen"] != nil }) {
+            for i in results.indices where i != last { results[i].body["screen"] = nil }
+        }
+        if let picture, !results.isEmpty { results[results.count - 1].picture = picture }
+        return .answer(results)
+    }
+
+    private func hidden() async -> Turn {
+        let end: BrainEnd = await body.isCurrent() ? .privateScreen : .cancelled
+        return .over(end, [])
+    }
+
+    /// Scrolling, going back and Escape are asked for again on purpose. Enter is not: it may have sent something.
+    private static func mayRepeat(_ action: Action) -> Bool {
+        switch action {
+        case .scroll, .goBack, .pressEscape, .workflow, .openApp: true
+        default: false
+        }
+    }
+
+    // MARK: Waiting
+
+    /// How long the screen must rest after a change, and the most it gets. From Spacedive's Agent (MIT, see NOTICES.md).
+    private static func pace(_ action: Action) -> (quiet: Double, limit: Double) {
+        switch action {
+        case .pressEnter: (0.4, 1.5)
+        case .openApp, .openSite, .webSearch, .openFile, .openFolder, .spotifySearch, .appleMusicSearch: (0.5, 1.8)
+        case .goBack, .workflow: (0.35, 1.2)
+        case .clickElement, .typeText, .pressEscape, .menuItem: (0.2, 0.7)
+        default: (0.15, 0.35)
+        }
+    }
+
+    /// Until the screen has changed and then rested, or the limit.
+    private func settle(quiet: Double, limit: Double, from before: Int?) async {
+        let end = Mono.now() + limit
+        var last = before, since: Double?
+        while Mono.now() < end, await body.isCurrent() {
+            guard let was = last, let now = await body.fingerprint() else {
+                try? await Task.sleep(for: .seconds(min(quiet, max(0, end - Mono.now()))))
+                return
+            }
+            if now != was { last = now; since = Mono.now() }
+            else if let since, Mono.now() - since >= quiet { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// One short line for the notch.
+    static func line(_ text: String?) -> String? {
+        let one = (text ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return one.isEmpty ? nil : BrainFacts.clip(one, 120)
+    }
+}

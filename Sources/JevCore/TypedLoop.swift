@@ -151,6 +151,7 @@ public actor TypedLoop {
     public func stop() async {
         pending?.cancel()
         epoch += 1
+        await hardPlanner?.brain?.cancel()
         await perception.readText(false)
     }
 
@@ -190,6 +191,7 @@ public actor TypedLoop {
                 self.miss = .init(id: last.id, target: last.target, result: "unchanged")
             }
             guard self.miss != nil else { return end }
+            if let end = await self.live(raw, hardPlanner, mine, dry, requestMark) { return end }
             return await self.hard(raw, hardPlanner, mine, dry, requestMark)
         }
         let timer = Task {
@@ -1096,6 +1098,7 @@ extension TypedLoop {
 
     private func noMatch() -> End {
         if RequestTimeline.current?.source == .handsFree { return because("picker_none", .cancelled) }
+        if hardPlanner?.brain?.isOn == true { return escalate("picker_none") }
         let sentence = "SpaceWalk didn’t find anything it can do for that."
         notice("Failed: " + sentence)
         return because("picker_none", .failed(sentence))
@@ -1201,6 +1204,54 @@ extension TypedLoop {
         miss = .init(id: "plan", target: nil, result: reason)
         return .unchanged
     }
+
+    /// The live brain, when its setting is on. Nil: it could not be reached or had nothing, and `hard` goes on.
+    private func live(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
+        guard let brain = planner.brain, brain.isOn, RequestTimeline.current?.source != .early, !protected else { return nil }
+        let timeline = RequestTimeline.current, perception = perception, app = app, vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+        let body = BrainBody(goal: goal, dry: dry, limit: limits.steps, apps: apps,
+            isCurrent: { await self.isCurrent(mine, mark) }, front: { await planner.front() },
+            look: { await perception.invalidate(); return await perception.observe(app: await app()) },
+            fingerprint: { await perception.fingerprint(app: await app()) },
+            picture: { vision ? await planner.capture($0)?.jpeg : nil },
+            voice: { timeline.flatMap { $0.source == .typed ? nil : planner.tape?.take(endingAt: $0.origin, held: $0.source == .hold) } },
+            act: { candidate, span, seen in
+                if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return nil }
+                guard await self.isCurrent(mine, mark) else { return nil }
+                let outcome = await self.run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false, observation: seen, mark: mark, hard: true))
+                timeline?.stepRan()
+                if dry, outcome.result.status == .acknowledged { await self.show(candidate) }
+                return outcome
+            },
+            stage: stage, timed: { timeline?.planStep(id: $0, tier: "live", attempt: $1, result: $2, ms: $3) })
+        timeline?.decided(tier: "live")
+        let end = await withTaskCancellationHandler { await BrainRun(brain: brain, body: body).run() } onCancel: { Task { await brain.cancel() } }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        switch end {
+        case .done(let checked, let say):
+            miss = nil
+            if dry, !shown.isEmpty { return .shown(shown.map(\.words)) }
+            if !checked { timeline?.renote(why: "not_checked") }
+            if let line = checked ? say : "Done, but not checked." { notice(line) }
+            return .done
+        case .failed(let sentence):
+            timeline?.renote(why: "live_failed")
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        case .privateScreen:
+            let sentence = "SpaceWalk can’t share this screen."
+            timeline?.renote(why: "live_private")
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        case .tooManySteps: return .tooManySteps
+        case .cancelled: return .cancelled
+        case .handOver(let why):
+            timeline?.planStep(id: "live", tier: "live", attempt: 1, result: "handed_over:" + why, ms: 0)
+            return nil
+        }
+    }
+
+    private func show(_ candidate: Candidate) { shown.append((candidate.action, candidate.plainWords)) }
 
     /// One deadline (start's timer), attempt count and replay guard across local and hosted work.
     private func hard(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
