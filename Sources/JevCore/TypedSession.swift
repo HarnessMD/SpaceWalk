@@ -63,9 +63,12 @@ public actor TypedSession: Replanning {
             }
             defer { mode.stepEnds() }
             if !mode.isDryRun { await history?.prepare(pick.candidate.action, on: pick.observation) }
-            var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
-                .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
-            if !mode.isDryRun { await history?.finish(pick.candidate.action, result: outcome) }
+            let change = SettingChange()
+            var outcome = await SettingChange.$current.withValue(change) {
+                await GatedExecutor(runner: runner, span: { _ in pick.span })
+                    .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
+            }
+            if !mode.isDryRun { await history?.finish(pick.candidate.action, result: outcome, change: change) }
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             // `detail` is a sentence of ours. What was read back (`observed`) can hold the typed text, so it stays out.
             if pick.hard {

@@ -22,17 +22,64 @@ public actor WayBack: ActionHistory {
         let value: Int?
         let title: Int?
         let generation: Int
+        let frame: Frame?
+        let full: Bool?
+        let windows: [AXUIElement]
+        let page: Int?
+        let tab: AXUIElement?
+        let tabCount: Int
+        let scroll: (bar: AXUIElement, value: Double)?
+        let finderUndo: Int?
+        let safe: Bool
 
-        init(_ generation: Int) {
+        init(_ generation: Int, scrolling: Bool = false) {
             self.generation = generation
-            let front = Apps.frontmost()
+            let front = Apps.frontmost(), pid = front.pid
             app = front
-            window = front.pid > 0 ? AX.focusedWindow(AX.app(front.pid)) : nil
-            title = window.flatMap { AX.string($0, kAXTitleAttribute)?.hashValue }
-            let focused = front.pid > 0 ? AX.focusedElement(pid: front.pid) : nil
+            let win = pid > 0 ? AX.focusedWindow(AX.app(pid)) : nil
+            window = win
+            let name = win.flatMap { AX.string($0, kAXTitleAttribute) }
+            title = name?.hashValue
+            let allowed = pid > 0 && !Config.denyApps.contains(front.bundleId)
+                && !Blackout().covers(bundleId: front.bundleId, title: name)
+                && AX.focusedField(pid: pid)?.secure != true
+            safe = allowed
+            let focused = allowed ? AX.focusedElement(pid: pid) : nil
             field = focused
             value = focused.flatMap { AX.string($0, kAXValueAttribute)?.hashValue }
+            frame = win.flatMap(AX.frame)
+            full = win.flatMap { AX.bool($0, "AXFullScreen") }
+            windows = allowed ? AX.attr(AX.app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? [] : []
+            let browser = allowed && Browser.isBrowser(front.bundleId)
+            page = browser ? Browser.documentURL(pid: pid)?.hashValue : nil
+            let tabs = browser ? BrowserEditTask.tabButtons(pid: pid) : []
+            tabCount = tabs.count
+            tab = tabs.first { AX.bool($0, kAXValueAttribute) == true || AX.bool($0, kAXSelectedAttribute) == true }
+            if allowed, scrolling, let win, let frame {
+                scroll = AX.scrollBar(window: win, at: CGPoint(x: frame.center.x, y: frame.y + frame.height * 0.45))
+            } else { scroll = nil }
+            finderUndo = allowed && front.bundleId == "com.apple.finder" ? Self.finderCommand(pid, "Undo")?.hashValue : nil
         }
+
+        static func finderCommand(_ pid: pid_t, _ verb: String) -> String? {
+            guard let item = MenuBar.item(pid: pid, path: ["Edit", verb]), AX.bool(item, kAXEnabledAttribute) == true,
+                  let title = AX.string(item, kAXTitleAttribute),
+                  ["Move", "Rename", "Trash"].contains(where: { title.hasPrefix(verb + " " + $0) }) else { return nil }
+            return title
+        }
+
+        func matches(_ current: Context) -> Bool {
+            safe && current.safe && generation == current.generation && app.isSame(as: current.app)
+                && window == current.window && title == current.title && tab == current.tab
+                && tabCount == current.tabCount && page == current.page && field == current.field
+        }
+    }
+
+    enum Reverse {
+        case edit, finder, activate, quit, selectTab, closeTab, reopen, back, forward
+        case scroll, frame, minimize, full, closeWindow, dismiss
+        case setting(SystemWorkflow, SystemWorkflow)
+        case unavailable
     }
 
     struct Entry {
@@ -40,25 +87,84 @@ public actor WayBack: ActionHistory {
         let label: String
         let before: Context
         let after: Context
+        let reverse: Reverse
     }
     var past: [Entry] = []
     var future: [Entry] = []
     private var pending: Context?
-    private var active: UUID?
+    var active: UUID?
+    private var link = false
+    private var launched = false
+    private var scrolling = false
 
     public func prepare(_ action: Action, on screen: Observation) {
         active = HistoryScope.request
+        switch action {
+        case .scroll, .workflow(.scroll), .workflow(.edge): scrolling = true
+        default: scrolling = false
+        }
+        link = false
+        if case .clickElement(let id) = action { link = screen.elements.contains { $0.id == id && $0.role == "link" } }
+        launched = false
+        if case .openApp(let id, _) = action { launched = !id.isEmpty && Apps.running(bundleId: id) == nil }
         pending = screen.unavailable || screen.blackedOut || screen.focusedField?.secure == true
-            ? nil : Context(manual.value)
+            ? nil : Context(manual.value, scrolling: scrolling)
     }
 
-    public func finish(_ action: Action, result: ExecutionOutcome) {
+    public func finish(_ action: Action, result: ExecutionOutcome, change: SettingChange) {
         defer { pending = nil }
         guard result.result.status == .acknowledged else { return }
         future.removeAll()
         guard let before = pending, let active else { return }
-        let after = Context(manual.value)
-        past.append(Entry(request: active, label: action.kind, before: before, after: after))
+        let after = Context(manual.value, scrolling: scrolling)
+        let reverse = inverse(action, result.result.detail, before, after, change)
+        past.append(Entry(request: active, label: action.kind, before: before, after: after, reverse: reverse))
         if past.count > 50 { past.removeFirst() }
+    }
+
+    private func inverse(_ action: Action, _ detail: String, _ a: Context, _ b: Context, _ change: SettingChange) -> Reverse {
+        guard a.safe, b.safe, a.generation == b.generation else { return .unavailable }
+        if let (old, new) = change.values { return .setting(old, new) }
+        switch action {
+        case .openApp(let id, _) where id == b.app.bundleId && a.app.pid != b.app.pid:
+            return launched && detail == "launched" ? .quit : .activate
+        case .systemWorkflow(.previousApp), .systemWorkflow(.hide): return .activate
+        case .systemWorkflow(.minimize): return .minimize
+        default: break
+        }
+        guard a.app.isSame(as: b.app) else { return .unavailable }
+        if b.finderUndo != nil, b.finderUndo != a.finderUndo { return .finder }
+        if a.window != b.window, b.window != nil {
+            switch action {
+            case .systemWorkflow(.window), .systemWorkflow(.restore): return .activate
+            case .openFile, .openFolder, .menuItem, .clickElement:
+                if let win = b.window, !a.windows.contains(win), b.windows.count == a.windows.count + 1 { return .closeWindow }
+            default: break
+            }
+        }
+        if Browser.isBrowser(b.app.bundleId) {
+            if b.tabCount == a.tabCount + 1, b.tab != nil, b.tab != a.tab { return .closeTab }
+            if b.tabCount > 0, b.tabCount + 1 == a.tabCount { return .reopen }
+            switch action {
+            case .systemWorkflow(.close): return .reopen
+            case .workflow(.cycle), .workflow(.number), .workflow(.title):
+                if a.tab != nil, b.tab != nil, a.tab != b.tab { return .selectTab }
+            case .goBack, .workflow(.back): return .forward
+            case .workflow(.visit), .workflow(.link), .workflow(.forward): return .back
+            default:
+                if link || Undo.inverse(of: action, detail: detail) == .goBack { return .back }
+            }
+        }
+        guard a.window == b.window, b.window != nil else { return .unavailable }
+        switch action {
+        case .systemWorkflow(.tile), .systemWorkflow(.center): return .frame
+        case .systemWorkflow(.full), .systemWorkflow(.exit): return .full
+        case .workflow(.type), .workflow(.fill), .workflow(.dictate), .workflow(.paste),
+             .systemWorkflow(.plain), .systemWorkflow(.cut), .typeText:
+            if b.field != nil, b.value != nil, a.field != b.field || a.value != b.value { return .edit }
+        default: break
+        }
+        if scrolling, let old = a.scroll, let now = b.scroll, old.bar == now.bar, old.value != now.value { return .scroll }
+        return .unavailable
     }
 }

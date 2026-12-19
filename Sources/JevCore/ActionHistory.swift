@@ -7,5 +7,5 @@ public enum HistoryScope {
 
 public protocol ActionHistory: Sendable {
     func prepare(_ action: Action, on screen: Observation) async
-    func finish(_ action: Action, result: ExecutionOutcome) async
+    func finish(_ action: Action, result: ExecutionOutcome, change: SettingChange) async
 }
