@@ -31,7 +31,7 @@ struct GeminiWire: LiveWire {
     mutating func setup(handle: String?) -> [String] {
         let declared: [[String: Any]] = tools.map {
             ["name": $0.name, "description": $0.about, "parameters": $0.parameters,
-             "behavior": $0.name == BrainTools.finish ? "NON_BLOCKING" : "BLOCKING"]
+             "behavior": [BrainTools.finish, "answer"].contains($0.name) ? "NON_BLOCKING" : "BLOCKING"]
         }
         return [WireJSON.text(["setup": [
             "model": "models/" + model,
@@ -70,7 +70,7 @@ struct GeminiWire: LiveWire {
             var one: [String: Any] = ["id": r.call.id, "name": r.call.name, "response": WireJSON.plain(r.body)]
             // A frame on the video stream is not seen while a call is open, so a picture goes inside its answer.
             if let jpeg = r.picture { one["parts"] = [["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]] }
-            if silent, r.call.name == BrainTools.finish { one["scheduling"] = "SILENT" }
+            if silent, [BrainTools.finish, "answer"].contains(r.call.name) { one["scheduling"] = "SILENT" }
             return one
         }
         return [WireJSON.text(["toolResponse": ["functionResponses": responses]])]

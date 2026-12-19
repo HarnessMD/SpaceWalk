@@ -405,13 +405,13 @@ private struct HardSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var table = try? HardModels.load()
     @State private var provider = UserDefaults.standard.string(forKey: HardModels.provider) ?? ""
-    @State private var vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+    @State private var vision = LiveBrainSettings.vision
     @State private var live = LiveBrainSettings.isOn
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Advanced").font(.title2.bold())
-            Text("For complex requests and failed steps, SpaceWalk shares your words, step history, app, window title and visible controls and text with one provider.")
+            Text("Simple commands run on this Mac. Live brain handles other requests and failed steps. Your provider receives your words, recent results, open app names, open tab titles, selected text, window title, controls and screen text.")
             Picker("Provider", selection: $provider) {
                 Text("Current provider or fastest available").tag("")
                 Text("OpenAI").tag(DeciderBackendID.gpt6Luna.rawValue)
@@ -437,7 +437,7 @@ private struct HardSettings: View {
                 }
             } else { Text("The model list couldn’t be loaded.") }
             HStack {
-                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false; live = false }
+                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = true; live = true }
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {

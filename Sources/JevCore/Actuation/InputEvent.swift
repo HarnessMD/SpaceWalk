@@ -67,6 +67,7 @@ public enum InputEvent: Codable, Sendable, Equatable {
     case press(elementId: String, at: ScreenPoint)
     /// A click sent to the target app alone, at a point of its front window. It never touches the user's pointer
     /// either, but nothing says whether it arrived. It throws `EventSinkError.covered` when another window is on top.
+    case gesture(WindowGesture, at: ScreenPoint, on: String?)
     case clickInApp(at: ScreenPoint)
     /// One click with the user's own pointer, which is put back afterwards. It throws `EventSinkError.covered` when
     /// another window is on top, and `.pointerMoved`, with nothing clicked, when the user's hand was on the mouse.

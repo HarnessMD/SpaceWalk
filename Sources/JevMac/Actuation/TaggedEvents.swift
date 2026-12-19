@@ -114,7 +114,7 @@ public enum CGEventFactory {
         case .press:
             // Not an event: the sink presses through accessibility (AXPress).
             throw LiveInputError.couldNotCreate("a background press")
-        case .clickInApp, .clickWithPointer:
+        case .gesture, .clickInApp, .clickWithPointer:
             // More than one event: see `AppClick` and `PointerClick`.
             throw LiveInputError.couldNotCreate("a whole click")
         case .mouseMove(let p):
@@ -276,6 +276,17 @@ public struct CGEventSink: EventSink {
             if await presser(id) { return }
             throw EventSinkError.backgroundUnavailable("accessibility could not press the target")
         }
+        if case .gesture(let gesture, let p, let id) = event {
+            guard let pid = targetPid() else { throw EventSinkError.unreadable }
+            if case .point = gesture {} else { try await checkPoint(p, isOn: id) }
+            if case .drag(let end) = gesture { try await checkPoint(ScreenPoint(end.frame), isOn: end.id) }
+            try await MainActor.run {
+                let events = try AppClick.gesture(gesture, at: p, pid: pid)
+                guard allowed, targetPid() == pid, !Task.isCancelled else { throw LiveInputError.disabled }
+                for ev in events { poster(ev, pid) }
+            }
+            return
+        }
         if case .clickInApp(let p) = event {
             guard let pid = targetPid() else { throw EventSinkError.unreadable }
             let click = try AppClick.events(at: p, pid: pid)
@@ -293,7 +304,7 @@ public struct CGEventSink: EventSink {
         }
         let ev = try CGEventFactory.make(event)
         switch event {
-        case .press, .clickInApp, .clickWithPointer: return
+        case .press, .gesture, .clickInApp, .clickWithPointer: return
         case .mouseDown(_, let p, let id):
             try await checkPoint(p, isOn: id)
             poster(ev, nil)
@@ -314,6 +325,48 @@ public struct CGEventSink: EventSink {
 /// A click handed to one app with `CGEvent.postToPid`, a public call, so the user's pointer stays where it is.
 /// The app can ignore it, and nothing says so: whoever sends it looks at the screen afterwards.
 enum AppClick {
+    /// Prepare the complete gesture before posting so a failed check never leaves a button down.
+    @MainActor static func gesture(_ gesture: WindowGesture, at p: ScreenPoint, pid: pid_t) throws -> [CGEvent] {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let window = AX.focusedWindow(AX.app(pid)), let bounds = AX.frame(window),
+              AX.focusedField(pid: pid)?.secure != true else { throw EventSinkError.covered }
+        func inside(_ point: ScreenPoint) -> Bool {
+            point.x >= bounds.x && point.y >= bounds.y && point.x < bounds.x + bounds.width && point.y < bounds.y + bounds.height
+        }
+        guard inside(p), let top = ScreenCapture.topWindow(at: p), top.pid == pid, top.frame == bounds else { throw EventSinkError.covered }
+        var result: [CGEvent] = []
+        func add(_ kind: NSEvent.EventType, _ point: ScreenPoint, count: Int = 1) throws {
+            let pos = NSPoint(x: point.x - bounds.x, y: bounds.y + bounds.height - point.y)
+            guard let event = NSEvent.mouseEvent(with: kind, location: pos, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: Int(top.id), context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent else { throw EventSinkError.unreadable }
+            event.location = CGEventFactory.cg(point)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(top.id))
+            SpaceWalkEvent.tag(event)
+            result.append(event)
+        }
+        switch gesture {
+        case .point(let point, let frame):
+            guard point == p, frame == bounds, LiveBrainSettings.vision else { throw EventSinkError.unreadable }
+            let walk = AXWalker.walk(pid: pid, window: window)
+            guard !walk.hasSecureField, !walk.truncated, !walk.cutShort else { throw EventSinkError.unreadable }
+            try add(.leftMouseDown, p); try add(.leftMouseUp, p)
+        case .rightClick:
+            try add(.rightMouseDown, p); try add(.rightMouseUp, p)
+        case .doubleClick:
+            for n in 1...2 { try add(.leftMouseDown, p, count: n); try add(.leftMouseUp, p, count: n) }
+        case .drag(let element):
+            let end = ScreenPoint(element.frame)
+            guard inside(end), ScreenCapture.topWindow(at: end)?.id == top.id else { throw EventSinkError.covered }
+            try add(.leftMouseDown, p)
+            for i in 1...12 {
+                let t = Double(i) / 12
+                try add(.leftMouseDragged, ScreenPoint(x: p.x + (end.x - p.x) * t, y: p.y + (end.y - p.y) * t))
+            }
+            try add(.leftMouseUp, end)
+        }
+        return result
+    }
+
     /// Move, press and release. The window's number and the place inside it are in the events, since the system adds
     /// them only to events that come through the pointer.
     static func events(at p: ScreenPoint, pid: pid_t) throws -> (move: CGEvent, down: CGEvent, up: CGEvent) {

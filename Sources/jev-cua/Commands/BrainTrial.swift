@@ -26,8 +26,9 @@ enum BrainTrial {
         let costs = HostedCostTracker(dailyCapCents: Int(((limit - margin) * 100).rounded(.down)), now: { today })
         let store = KeychainCredentialStore()
         print(real ? "real run · stops before $\(String(format: "%.2f", limit)) in all" : "rehearsal · a fake model on this Mac, so the times and dollars mean nothing")
+        let jobs = real ? Job.actions : Job.questions + Job.actions
         var voices: [String: Data] = [:]
-        for job in Job.all { voices[job.words] = try speak(job.words) }
+        for job in jobs { voices[job.words] = try speak(job.words) }
 
         var problems: [String] = []
         for model in models {
@@ -38,7 +39,7 @@ enum BrainTrial {
             } else {
                 let openAI = LiveSession.backend(of: model) == .gpt6Luna
                 let fake = FakeModel(openAI: openAI, together: false, drop: false, slow: false, wrong: false,
-                                     scripts: Dictionary(uniqueKeysWithValues: Job.all.map { ($0.words, $0.script) }))
+                                     scripts: Dictionary(uniqueKeysWithValues: jobs.map { ($0.words, $0.script) }))
                 brain = LiveSession.rehearsal(port: try await fake.start(), openAI: openAI, costs: costs, model: model); server = fake
             }
             print("\n\(model)")
@@ -53,7 +54,7 @@ enum BrainTrial {
             guard !opens.isEmpty else { print("  it did not connect"); problems.append(model + " did not connect"); continue }
 
             var first: [Double] = [], steps: [Double] = [], finished = 0, falseDone = 0, falseFailed = 0, ran = 0, reached = 0, limited = false
-            for (i, job) in Job.all.enumerated() {
+            for (i, job) in jobs.enumerated() {
                 // A turn is refused once its estimate does not fit, so near the limit the next job would only fail.
                 if await costs.snapshot().dailySpendUSD > limit - margin - 0.05 { limited = true; break }
                 let world = World(job.start), callsBefore = server?.callsSent ?? 0
@@ -61,10 +62,15 @@ enum BrainTrial {
                                           front: { world.front }, capture: { _ in nil }, brain: brain, tape: tape(voices[job.words]))
                 let loop = TypedLoop(perception: world, decider: BrainCheck.NoDecider(), dryRun: false, notice: { _ in }, hardPlanner: planner, run: { world.act($0.candidate) })
                 let start = Mono.now(), timeline = RequestTimeline(origin: start, source: .hold)
-                let end = await RequestTimeline.$current.withValue(timeline) { await loop.start(job.words) }
+                let answer = Mutex("")
+                let end = await BrainDisplay.$update.withValue({ text, _, _ in answer.withLock { $0 = text } }) {
+                    await RequestTimeline.$current.withValue(timeline) { await loop.start(job.words) }
+                }
                 ran += 1
                 let ms = (Mono.now() - start) * 1000, acts = world.times
-                let right = world.facts.sorted() == job.facts.sorted(), done = end == .done
+                let expectedAnswer = job.script.first?.first?.args["text"]
+                let answered = !job.facts.isEmpty || answer.withLock({ $0 }) == expectedAnswer
+                let right = world.facts.sorted() == job.facts.sorted() && answered, done = end == .done
                 if right, done { finished += 1 }
                 if !right, done { falseDone += 1 }
                 if right, case .failed = end { falseFailed += 1 }
@@ -76,15 +82,15 @@ enum BrainTrial {
                 if !right { print("      \(job.words)\n      wanted \(job.facts), got \(world.facts)") }
             }
             let spent = await costs.snapshot().dailySpendUSD - before
-            print("  jobs finished  \(finished) of \(ran)" + (limited ? " (stopped by the dollar limit, \(Job.all.count - ran) not run)" : ""))
+            print("  jobs finished  \(finished) of \(ran)" + (limited ? " (stopped by the dollar limit, \(jobs.count - ran) not run)" : ""))
             print("  false Done \(falseDone) · false Failed \(falseFailed)")
             print("  first action   median \(middle(first, 0.5)) ms, 95% under \(middle(first, 0.95)) ms")
             print("  time per step  median \(middle(steps, 0.5)) ms, 95% under \(middle(steps, 0.95)) ms")
             print("  cold connection \(middle(opens, 0.5)) ms, median of \(opens.count). A request pays this only if its socket is not open yet")
             print(String(format: "  cost           $%.4f, $%.4f a job", spent, ran > 0 ? spent / Double(ran) : 0))
             if !real {
-                if finished < Job.all.count { problems.append("\(model): \(finished) of \(Job.all.count) finished") }
-                if reached < Job.all.count { problems.append("\(model): only \(reached) of \(Job.all.count) reached the model") }
+                if finished < jobs.count { problems.append("\(model): \(finished) of \(jobs.count) finished") }
+                if reached < jobs.count { problems.append("\(model): only \(reached) of \(jobs.count) reached the model") }
             }
             await brain.reset()
             if limited { break }
@@ -258,7 +264,27 @@ private struct Job: Sendable {
     private static func c(_ name: String) -> FakeModel.Call { .init("click", ["name": name]) }
     private static func w(_ text: String, _ into: String) -> FakeModel.Call { .init("type_text", ["text": text, "into": into]) }
 
-    static let all: [Job] = [
+    init(question: String, answer: String) {
+        words = question
+        start = "list"
+        facts = []
+        script = [[FakeModel.Call("answer", ["text": answer])]]
+    }
+
+    static let questions: [Job] = [
+        Job(question: "What is on my screen?", answer: "A shopping list."),
+        Job(question: "Summarise this page", answer: "Shopping list.\nEggs and bread are listed."),
+        Job(question: "Can I sort this list?", answer: "Yes, choose Sort."),
+        Job(question: "How do I add something?", answer: "Choose Add item."),
+        Job(question: "Is bread on the list?", answer: "Yes."),
+        Job(question: "Where do I share this?", answer: "Choose Share."),
+        Job(question: "What groceries can you see?", answer: "Eggs and bread."),
+        Job(question: "Are eggs listed?", answer: "Yes, eggs are listed."),
+        Job(question: "Which button adds groceries?", answer: "Add item."),
+        Job(question: "Read the first item", answer: "Eggs."),
+    ]
+
+    static let actions: [Job] = [
         Job("put oat milk on this shopping list and save it", "list", ["Item name = oat milk", "Save item"], [c("Add item"), w("oat milk", "Item name"), c("Save item")]),
         Job("get this list in order of name and then clear the done ones", "list", ["By name", "Clear done"], [c("Sort"), c("By name"), c("Clear done")]),
         Job("tick off the eggs and the bread here and let sam see the list", "list", ["Tick Eggs", "Tick Bread", "Sam"], [c("Tick Eggs"), c("Tick Bread"), c("Share"), c("Sam")]),

@@ -111,6 +111,7 @@ struct HardReply: Decodable, Sendable {
 
 /// The capture is in window pixels. Accessibility elements are in global points.
 public struct HardPicture: Sendable {
+    let capturedAt = Mono.now()
     let jpeg: Data
     let frame: Frame
     let width, height: Int

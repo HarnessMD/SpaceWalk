@@ -4,6 +4,7 @@ import Foundation
 /// controls, calls tools and is told what each one changed. `LiveSession` is the one implementation; the provider
 /// is a `LiveWire`.
 public protocol LiveBrain: Sendable {
+    func hasKey() async -> Bool
     /// The setting is on. No key or no network is found out on use, and today's path takes the request.
     var isOn: Bool { get }
     /// Opens the socket ahead of the words. Sends the instructions and the tools, nothing of the person's or the screen's.
@@ -22,10 +23,15 @@ public protocol LiveBrain: Sendable {
     func cancel() async
 }
 
+public enum BrainDisplay {
+    /// Cumulative answer, checklist and number of completed steps for this request.
+    @TaskLocal public static var update: (@Sendable (String, [String], Int) -> Void)?
+}
+
 public enum LiveBrainSettings {
-    /// Off until the gate passes.
+    public static var vision: Bool { UserDefaults.standard.object(forKey: HardModels.vision) as? Bool ?? true }
     public static let enabled = "live.brain"
-    public static var isOn: Bool { UserDefaults.standard.bool(forKey: enabled) }
+    public static var isOn: Bool { UserDefaults.standard.object(forKey: enabled) as? Bool ?? true }
     /// Not shown in Settings: which Gemini model, for comparing them. Anything but a name in `GeminiWire.models` is ignored.
     public static let gemini = "live.brain.gemini"
 }

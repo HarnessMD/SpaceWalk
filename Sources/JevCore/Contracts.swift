@@ -325,6 +325,7 @@ extension Candidate {
 }
 
 public struct Candidate: Codable, Sendable, Equatable {
+    var brainInput: BrainInput?
     public var id: String
     public var snapshotId: String
     public var action: Action
