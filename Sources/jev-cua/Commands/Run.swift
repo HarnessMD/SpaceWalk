@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 import Combine
+import CrashSignal
 import Foundation
 import JevCore
 import JevMac
@@ -14,8 +15,7 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
-    /// The bundled app keeps a pipe open. A clean quit writes a byte. On unexpected EOF
-    /// the helper reopens this same bundle once, with a delay to bound a crash loop.
+    /// EOF (including Force Quit) is terminal. Only a crash signal requests a restart.
     @MainActor private static var monitor: Process?
     @MainActor private static var quitPipe: Pipe?
     @MainActor private static func monitorExit(log: RunLog) {
@@ -23,17 +23,25 @@ enum Run {
         let helper = Process(), pipe = Pipe()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
         helper.arguments = ["-c", """
-            if ! IFS= read -r reason; then
-                /bin/sleep 5
-                /usr/bin/open "$1"
+            IFS= read -r reason && [ "$reason" = crash ] || exit 0
+            now=$(/bin/date +%s) || exit 1
+            if [ -d "$2" ]; then
+                last=$(/usr/bin/stat -f %m "$2") || exit 1
+                [ "$((now - last))" -ge 600 ] || exit 0
+                /bin/rmdir "$2" || exit 1
             fi
-            """, "SpaceWalk", Bundle.main.bundlePath]
+            /bin/mkdir -m 700 "$2" || exit 1
+            /bin/sleep 5
+            /usr/bin/open "$1"
+            """, "SpaceWalk", Bundle.main.bundlePath,
+            URL.applicationSupportDirectory.appending(path: "SpaceWalk.last-restart").path]
         helper.standardInput = pipe
         helper.environment = [:]
         do { try helper.run() }
         catch { log.log("restart_monitor_failed", [:]); return }
         monitor = helper
         quitPipe = pipe
+        monitorCrashes(pipe.fileHandleForWriting.fileDescriptor)
         _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                 object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { stopMonitor() }
@@ -42,8 +50,8 @@ enum Run {
 
     @MainActor private static func stopMonitor() {
         guard let pipe = quitPipe else { return }
+        monitorCrashes(-1)
         quitPipe = nil
-        if monitor?.isRunning == true { try? pipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8)) }
         try? pipe.fileHandleForWriting.close()
     }
 
@@ -160,8 +168,10 @@ enum Run {
         // testing must not open the microphone of whoever sits at this Mac.
         Env.loadDotEnv()
         let staysDry = args.flag("dry-run") || LiveInput.staysDryRun()
-        let savedHold = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool ?? true
-        let hold = args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || savedHold))
+        func holdSelected() -> Bool {
+            let saved = UserDefaults.standard.object(forKey: RunUI.holdToTalkKey) as? Bool ?? true
+            return args.flag("hold-to-talk") || (!args.flag("always-on") && (permissions == nil || staysDry || saved))
+        }
 
         // Local-first Eos 0.8B backend + SwappableDecider router (never opens mic or downloads at launch).
         // Preserve fail-closed `EosDeciderConfig.effectiveCaptureMode == nil` whenever always-listening is
@@ -172,7 +182,7 @@ enum Run {
         // The panel's requests are typed, held, or let through by `SpokenCommand` (`VoiceLoop`), so every one of them
         // is a request already. Room speech never reaches the decider.
         let eosConfig = EosDeciderConfig(
-            captureMode: hold || args.flag("panel") ? .pushToTalk : .alwaysListening,
+            captureMode: holdSelected() || args.flag("panel") ? .pushToTalk : .alwaysListening,
             experimentalAlwaysListeningEnabled: experimentalAlwaysListening
         )
         let eosDecider = EosDecider(backend: eosBackend, config: eosConfig)
@@ -356,6 +366,7 @@ enum Run {
             firstSetUp = await permissions.onboarding.run(settings: settingsHost)
             if !staysDry { await SpotifyAutomation.setup() }
         }
+        let hold = holdSelected()
         let settingsWindow = DecisionSettingsWindow(host: settingsHost)
         ui.onShowDecisionSettings = { choice in settingsWindow.show(selecting: choice) }
         ui.attach(
@@ -538,7 +549,6 @@ enum Run {
         if let handsFree {
             await startupHost.refreshDeciderSelection()
             if permissions != nil, !staysDry, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
-                handsFree.enableLoginDefault = true
                 monitorExit(log: log)
             }
             handsFree.start()

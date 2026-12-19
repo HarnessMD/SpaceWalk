@@ -3,7 +3,6 @@ import CoreAudio
 import CoreGraphics
 import Foundation
 import JevCore
-import ServiceManagement
 
 /// Hands-free listening: the microphone is on and `VoiceLoop` sends on only what `SpokenCommand`
 /// takes. This owns every reason for it to be off, so one of them ending never overrules another, and it is what
@@ -18,17 +17,11 @@ public final class HandsFree: ObservableObject {
     @Published public private(set) var screenPaused = true
     public var mode: Mode { !isOn || muted ? .off : always && perception != nil ? .always : .listening }
     public var perception: MacPerception?
-    public var enableLoginDefault = false
-    public static let loginChoice = "handsFreeLoginConfigured"
-
-    private func configureLogin() {
-        guard enableLoginDefault, mode == .always, !UserDefaults.standard.bool(forKey: Self.loginChoice) else { return }
-        // Only on first use. Respect later changes in either Settings window.
-        UserDefaults.standard.set(true, forKey: Self.loginChoice)
-        guard SMAppService.mainApp.status == .notRegistered else { return }
-        do { try SMAppService.mainApp.register() }
-        catch { log.log("login_registration_failed", [:]) }
+    public static func setup(always: Bool) {
+        UserDefaults.standard.set(always, forKey: watchKey)
+        UserDefaults.standard.set(!always, forKey: "holdToTalk")
     }
+
     private var revision = 0
     private var watching = false
 
@@ -210,7 +203,6 @@ public final class HandsFree: ObservableObject {
     /// The timer calls this too, so the microphone always ends up where the flags say. What SpaceWalk is doing
     /// goes on: muting is not "stop", and a task that opens a call must not end itself.
     private func apply() {
-        configureLogin()
         let watch = mode == .always && !sleeping && available && timer != nil
         if let perception, watch || watching {
             if watch != watching { revision += 1; watching = watch }

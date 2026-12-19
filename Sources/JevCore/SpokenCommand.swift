@@ -82,21 +82,32 @@ public enum SpokenCommand {
         return words.joined(separator: " ")
     }
 
-    /// Keep this separate from shortcut parsing. A name anywhere addresses the assistant,
-    /// but a name inside dictated text must survive an already recognized command.
+    public static func startsWithPlay(_ raw: String) -> Bool {
+        shortcut(raw).split(whereSeparator: \.isWhitespace).first.map { Transcript.normalizeToken(String($0)) } == "play"
+    }
+
+    /// Keep names in recognized dictation. For a later mention, never detach a
+    /// possible command from its surrounding conversation.
     public static func addressed(_ raw: String) -> (named: Bool, request: String?) {
-        let words = raw.split(whereSeparator: \.isWhitespace)
-        let plain = words.map { Transcript.normalizeToken(String($0)) }
         let parsed = request(in: raw)
-        for i in plain.indices {
-            guard let count = name(plain[i...]) else { continue }
+        if isNamed(raw) { return (true, parsed) }
+        if let remainder = removingMention(raw) {
             if let parsed { return (true, parsed) }
-            let end = i + count
-            let body = end == words.count ? words[..<i] : words[end...]
-            if body.allSatisfy({ fillers.contains(Transcript.normalizeToken(String($0))) }) { return (true, nil) }
-            return (true, rest(body.map(String.init)[...]))
+            if let command = request(in: remainder) { return (true, command) }
+            return (false, nil)
         }
         return (false, parsed)
+    }
+
+    public static func removingMention(_ raw: String) -> String? {
+        var words = raw.split(whereSeparator: \.isWhitespace)
+        let plain = words.map { Transcript.normalizeToken(String($0)) }
+        for i in plain.indices {
+            guard let count = name(plain[i...]) else { continue }
+            words.removeSubrange(i..<(i + count))
+            return words.joined(separator: " ")
+        }
+        return nil
     }
 
     /// Whether it starts with the name, apart from small words before it.
