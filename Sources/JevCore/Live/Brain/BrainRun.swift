@@ -352,7 +352,8 @@ struct BrainRun: Sendable {
                     let element = state.seen.element(id: id)
                     control = element.map { $0.role + "|" + BrainHands.fold($0.text) }
                     pressed = element?.frame
-                case .menuItem(_, let path): control = "menu|" + BrainHands.fold(path)
+                // Tab and the arrows are pressed several times on purpose.
+                case .menuItem(_, let path) where !candidate.repeatableKey: control = "menu|" + BrainHands.fold(path)
                 default: control = nil
                 }
                 let window = state.front
@@ -433,7 +434,10 @@ struct BrainRun: Sendable {
                         state.stray = true
                         said["also_changed"] = .array(others.prefix(5).map { .string(BrainFacts.clip($0, 80)) })
                     }
-                } else if Self.clears(call) { state.typed.removeAll() }
+                } else if final || candidate.action == .pressEnter || Self.clears(call) {
+                    // Sent or cleared, so the same words may go to the next person or field.
+                    state.typed.removeAll()
+                }
                 if case .gesture(.point(let point, _)) = candidate.brainInput {
                     let maySend = body.goal.range(of: #"(?i)\b(send|submit|post|publish|reply|forward)\b"#, options: .regularExpression) != nil
                     let uncertain = outcome.verification.outcome != .verified && !moved
