@@ -258,6 +258,11 @@ enum Run {
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
                 if let typed = typedRef.value {
+                    guard SpeechTiming.current?.cancelled != true else { return }
+                    if ui.controlAnswer(words) {
+                        SpeechTiming.current?.continued()
+                        return
+                    }
                     if RecoveryCommand.parse(words) == .close, typed.window.isVisible,
                        typed.window.isKeyWindow || !ui.hasNotch {
                         await typed.stopIfActing()
@@ -1091,11 +1096,20 @@ final class RunUI: NSObject {
         }
     }
 
+    func controlAnswer(_ words: String) -> Bool {
+        guard !closed, !suspended, let notch = renderer as? NotchWindow else { return false }
+        return notch.control(words)
+    }
+
     var hasNotch: Bool { renderer is NotchWindow }
 
     /// Connects the notch to the panel's task and to listening. Every button does what the panel's own does.
     func bindNotch(_ host: PanelHost, handsFree: HandsFree?) {
         guard let notch = renderer as? NotchWindow else { return }
+        host.onDisplay = { [weak notch] text, labels, count in
+            if let text { notch?.stream(text, labels, count) }
+            else { notch?.beginRequest() }
+        }
         notch.onStop = { host.stopAll() }
         notch.handsFree = handsFree
         notch.onMute = { handsFree?.setMuted(true) }
@@ -1140,6 +1154,7 @@ final class RunUI: NSObject {
         case .acting(let step), .showing(let step): step.isEmpty ? "Working" : step
         default: nil
         }
+        if let plan, notch.task != nil { notch.showPlan(plan) }
         notch.checklist = notch.task == nil ? nil : plan?.line
         if let task = notch.checklist ?? notch.task {
             if task != lastStage {
@@ -1161,7 +1176,10 @@ final class RunUI: NSObject {
             }
             speechEnd = nil
         }
-        if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
+        if case .stopped = activity {
+            if !notch.stopped { notch.finish("Stopped", unverified: false) }
+            notch.stopped = true
+        } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
 

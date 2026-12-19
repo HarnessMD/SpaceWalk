@@ -13,6 +13,14 @@ enum UIPreview {
         let style = RunUI.Style(rawValue: args.string("ui") ?? "notch") ?? .notch
         let out = URL(fileURLWithPath: args.string("out") ?? "runs/ui-preview", relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        if args.flag("answers") {
+            do { try answerPreviews(out) }
+            catch {
+                FileHandle.standardError.write(Data("Preview failed: \(error)\n".utf8))
+                exit(1)
+            }
+            exit(0)
+        }
         let hold = Double(args.string("hold") ?? "0.6") ?? 0.6
         let renderer: any OverlayRenderer = style == .pill ? PillWindow() : NotchWindow()
         let window = (renderer as? NotchWindow)?.debugPanel ?? (renderer as? PillWindow)?.debugPanel
@@ -97,9 +105,67 @@ enum UIPreview {
         return out.representation(using: .png, properties: [:])
     }
 
+    /// Synthetic, offscreen only. Never capture the desktop or send input.
+    @MainActor
+    private static func answerPreviews(_ out: URL) throws {
+        for dark in [false, true] {
+            let notch = NotchWindow()
+            let window = notch.debugPanel
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            notch.onStop = {}
+            notch.previewOffscreen()
+            func save(_ name: String) throws {
+                guard !window.isVisible, !window.canBecomeKey, !window.canBecomeMain,
+                      let data = capture(window, dark: dark) else {
+                    print("Could not render", name, window.frame, window.isVisible, window.canBecomeKey, window.canBecomeMain)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                try data.write(to: out.appending(path: (dark ? "dark-" : "light-") + name + ".png"))
+            }
+            var m = OverlayModel()
+            m.listening = true
+            m.engaged = true
+            notch.render(m)
+            try save("idle")
+            m.rawText = "What does the letter ask me to do?"
+            notch.render(m)
+            try save("heard")
+            m.rawText = ""
+            notch.render(m)
+            notch.task = "Reading the letter"
+            try save("working")
+            let steps = ["Find the letter", "Read the form", "Summarize the deadlines"]
+            notch.stream("", steps, 1)
+            try save("steps")
+            notch.task = "Summarizing the deadlines"
+            notch.stream("Send form B by Friday.", steps, 2)
+            try save("streaming")
+            notch.task = nil
+            notch.finish(nil, unverified: false)
+            try save("answer")
+            let text = "Send form B by Friday.\n\n" + (1...8).map { "Section \($0) covers the next part of the application.\n" }.joined(separator: "\n")
+            notch.stream(text, [], 0)
+            try save("long")
+            guard notch.control("read more") else { throw CocoaError(.fileReadUnknown) }
+            try save("more")
+            var copied = ""
+            guard notch.control("copy that", copy: { copied = $0; return true }), copied == text else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            try save("copied")
+            guard notch.control("close") else { throw CocoaError(.fileReadUnknown) }
+            try save("closed")
+            for (name, reason) in [("done", nil), ("unchecked", "Not checked."), ("stopped", "Stopped."), ("failed", "Failed: The letter could not be opened.")] {
+                notch.beginRequest()
+                notch.finish(reason, unverified: name == "unchecked")
+                try save(name)
+            }
+        }
+    }
+
     /// Renders the window's content view over a flat menu-bar-like background.
     @MainActor
-    static func capture(_ window: NSWindow) -> Data? {
+    static func capture(_ window: NSWindow, dark: Bool = false) -> Data? {
         guard let view = window.contentView else { return nil }
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
@@ -109,12 +175,19 @@ enum UIPreview {
         let size = NSSize(width: bounds.width + 2 * pad, height: bounds.height + pad)
         let img = NSImage(size: size)
         img.lockFocus()
-        NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
+        NSColor(calibratedWhite: dark ? 0.16 : 0.93, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
         // A menu-bar band across the top so the flares read correctly.
-        NSColor(calibratedWhite: 0.86, alpha: 1).setFill()
+        NSColor(calibratedWhite: dark ? 0.22 : 0.86, alpha: 1).setFill()
         NSRect(x: 0, y: size.height - 32, width: size.width, height: 32).fill()
-        rep.draw(in: NSRect(x: pad, y: size.height - bounds.height, width: bounds.width, height: bounds.height))
+        let target = NSRect(x: pad, y: size.height - bounds.height, width: bounds.width, height: bounds.height)
+        if let notch = view as? NotchShapeView {
+            // Offscreen bitmaps may be opaque outside the layer's rounded corners.
+            let r = notch.bottomRadius
+            NSBezierPath(roundedRect: target.insetBy(dx: 0, dy: -r / 2).offsetBy(dx: 0, dy: r / 2),
+                         xRadius: r, yRadius: r).addClip()
+        }
+        rep.draw(in: target)
         img.unlockFocus()
         guard let tiff = img.tiffRepresentation, let out = NSBitmapImageRep(data: tiff) else { return nil }
         return out.representation(using: .png, properties: [:])
