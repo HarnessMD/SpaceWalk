@@ -29,7 +29,9 @@ public enum SpokenCommand {
                 && !target.contains("from") && said.dropFirst().first != "the" { return nil }
             return rest(words[i...])
         }
-        if verb == "play" || said.starts(with: ["put", "on"]), let command = rest(words[i...]),
+        let reversed = ["play", "bajao", "chalao", "karo"].contains(said.last ?? "")
+        if verb == "play" || said.starts(with: ["put", "on"]) || reversed,
+           let command = rest(words[i...]),
            Playback.title(command) != nil || said.elementsEqual(["play", "it"]) { return command }
         if verb == "play", said.count > 1 {
             var playback = said
@@ -113,6 +115,10 @@ public enum SpokenCommand {
 
     private static let fillers: Set<String> = ["", "um", "uh", "er", "ok", "okay", "hey", "hi", "so", "now", "please", "and", "then", "alright"]
     private static let politeAsks: [[String]] = [["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"]]
+    static func startsCommand(_ words: [String]) -> Bool {
+        verbs.contains(words.first ?? "") || pairs.contains(words.prefix(2).joined(separator: " "))
+    }
+
     private static let verbs: Set<String> = [
         "open", "launch", "close", "quit", "search", "google", "click", "press", "tap", "select", "type", "scroll",
         "switch", "create", "delete", "remove", "send", "reply", "save", "copy", "paste", "undo", "redo", "zoom", "refresh",

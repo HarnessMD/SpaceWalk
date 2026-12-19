@@ -340,6 +340,13 @@ public actor TypedLoop {
                 guard let resume = StepCandidates.music("play", on: seen)?.first else { return noMatch() }
                 return await localStep(resume, on: seen, tier: "local_shortcut", steps: ["Play"], mine, dry, mark)
             }
+            if command.last == "chalao" {
+                let open = "open " + command.dropLast().joined(separator: " ")
+                if StepCandidates.openRequest(open, apps: apps) != nil {
+                    var progress = Progress()
+                    return await go(open, mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+                }
+            }
             if let title = Playback.title(goal) { return await play(title, mine, dry, input, mark) }
         }
         // A route head decides on the entire transcript, before local composition or clause splitting.

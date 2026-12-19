@@ -25,6 +25,11 @@ enum Playback {
         "roblox", "tennis", "football", "basketball", "soccer", "cards", "cricket", "scrabble",
     ]
 
+    private static let nonTitles: Set<String> = [
+        "auto", "hit", "push", "touch", "write", "enter", "dictate", "text", "find", "look", "show", "choose",
+        "i", "you", "we", "they", "let", "lets", "how", "what", "can", "will", "did", "why", "don", "never",
+    ]
+
     static func game(_ words: [String]) -> Bool {
         (words.first == "play" || words.starts(with: ["put", "on"]) || words.last == "play")
             && !games.isDisjoint(with: words) && explicitMedia.isDisjoint(with: words)
@@ -39,17 +44,21 @@ enum Playback {
         let query: String
         if let prefix = text.range(of: #"(?i)^(?:do\s+)?(?:play|put\s+on)\s+(?:me\s+)?(?:some\s+)?"#, options: .regularExpression) {
             query = String(text[prefix.upperBound...])
+        } else if let suffix = text.range(of: #"(?i)\s+(?:play(?:\s+karo)?|bajao|chalao)$"#, options: .regularExpression) {
+            query = String(text[..<suffix.lowerBound])
+            // A control, another command's payload or conversational speech isn't a song title.
+            let target = StepCandidates.tokens(query)
+            guard let first = target.first, !SpokenCommand.startsCommand(target),
+                  !nonTitles.contains(first), !target.contains("button") else { return nil }
         } else {
             guard let picked, picked.playProbability >= 0.5, picked.noneProbability <= picked.playProbability,
                   picked.confidence < 0.5 || ["music.play", "yt.play", "spotify.play"].contains(picked.bestId),
                   picked.routeHead != .hard, picked.routeHead != .plan,
                   picked.routeHead != nil || picked.multi <= PickerPolicy.multiThreshold else { return nil }
-            if let suffix = text.range(of: #"(?i)\s+play(?: karo)?$"#, options: .regularExpression) {
-                query = String(text[..<suffix.lowerBound])
-            } else if let slot = picked.slots["track"] ?? picked.slots["query"],
-                      let span = text.range(of: slot, options: .caseInsensitive),
-                      text[..<span.lowerBound].range(of: #"(?i)^(?:do |just |start |please |can |you |i want to |i wanna |let.s )*(?:play|put on|listen to|hear|playing)\s+(?:some |me )*$"#, options: .regularExpression) != nil,
-                      span.upperBound == text.endIndex {
+            if let slot = picked.slots["track"] ?? picked.slots["query"],
+               let span = text.range(of: slot, options: .caseInsensitive),
+               text[..<span.lowerBound].range(of: #"(?i)^(?:do |just |start |please |can |you |i want to |i wanna |let.s )*(?:play|put on|listen to|hear|playing)\s+(?:some |me )*$"#, options: .regularExpression) != nil,
+               span.upperBound == text.endIndex {
                 query = String(text[span])
             } else { return nil }
         }
