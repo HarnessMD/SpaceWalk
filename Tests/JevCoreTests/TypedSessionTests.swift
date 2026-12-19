@@ -71,7 +71,7 @@ struct TypedSessionTests {
         })
         held.withLock { $0 = runner }
         await session.replan("new note")
-        #expect(await sink.events.isEmpty && Self.results(box).isEmpty && Self.notices(box).isEmpty)
+        #expect(await sink.events.isEmpty && Self.results(box).isEmpty && Self.notices(box) == ["Stopped."])
         // The runner holds the same line by itself.
         let before = await runner.mark
         await runner.stop(); await runner.resume()
