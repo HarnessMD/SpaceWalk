@@ -71,7 +71,7 @@ extension ComposeTask {
             }
             try check()
             guard AX.press(control) else { throw WritingError.interrupted }
-        } else if gmail, try await gmailTab() {
+        } else if gmail, !privateOrigin, try await gmailTab() {
             if plan.id == "gmail.inbox" { return }
             guard let page, let compose = try button(page, "compose") else {
                 throw PIMFailure("compose", "Couldn’t identify Gmail’s Compose button.")
@@ -82,8 +82,9 @@ extension ComposeTask {
             // Only a fixed URL enters browser history. Fill the headers locally.
             let url = URL(string: plan.id == "gmail.inbox" ? "https://mail.google.com/mail/" : gmail ? "https://mail.google.com/mail/?view=cm&fs=1" :
                                           "https://outlook.office.com/mail/deeplink/compose")
+            // Compare only the web-area identity so the outgoing tab cannot be mistaken for the new draft.
             let previous = Browser.isBrowser(app.bundleId) ? Browser.webArea(pid: app.pid) : nil
-            try check()
+            try checkStart()
             let browser = app.bundleId == "com.google.Chrome" ? Apps.url(bundleId: app.bundleId, name: "") : nil
             guard let link = url, await Apps.open(url: link, inAppAt: browser) else { throw PIMFailure("launch", "Couldn’t open web mail.") }
             try await wait {

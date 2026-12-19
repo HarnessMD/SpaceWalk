@@ -140,7 +140,8 @@ public actor TypedLoop {
         let privateOrigin = seen.localOnly || ContextStore.blocked(seen.app.bundleId)
         if privateOrigin {
             switch pick.candidate.action {
-            case .openApp: break
+            case .openApp, .pim(.inbox): break
+            case .pim(.compose(let plan)) where plan.opensMail: break
             default: protected = true
             }
         }
