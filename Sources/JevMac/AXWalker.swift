@@ -24,6 +24,11 @@ public enum AXWalker {
         public var shields: [Frame] = []
         /// The walk ran out of nodes or time, so there may be fields it never saw.
         public var cutShort = false
+        public var cutReason: String?
+        public var firstPageControlMs: Double?
+        var pageRoot: Ref?
+        var targetMs: Double?
+        var continuedAfter: String?
         public var hasSecureField = false
         /// Controls without a name that `elements` left out as lookalikes. Only text read from the screen can tell
         /// them apart. Their references are in `refs`.
@@ -57,14 +62,55 @@ public enum AXWalker {
         AX.focusedWindow(AX.app(pid)).map { walk(pid: pid, window: $0, screen: screen) } ?? Result()
     }
 
-    public static func walk(pid: pid_t, window root: AXUIElement, screen: Frame? = nil) -> Result {
+    public static func walk(pid: pid_t, window root: AXUIElement, screen: Frame? = nil, cachedPage: AXUIElement? = nil) -> Result {
         let isBrowser = Browser.isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
-        return walk(LiveAXTree(), root: root, windowFrame: AX.frame(root), display: screen ?? displayFrame(), isBrowser: isBrowser)
+        let frame = AX.frame(root), display = screen ?? displayFrame()
+        let start = Mono.now()
+        var path: [AXUIElement] = []
+        if isBrowser, !PageHint(PageRead.request).tabs {
+            if let cachedPage, AX.string(cachedPage, kAXRoleAttribute) == "AXWebArea" {
+                path = focusedPath(cachedPage, window: root, until: start + 0.015)
+            }
+            if path.isEmpty, let focus = AX.focusedElement(pid: pid) {
+                path = focusedPath(focus, window: root, until: start + 0.015)
+            }
+        }
+        return walk(LiveAXTree(), root: root, windowFrame: frame, display: display, isBrowser: isBrowser,
+                    start: start, preferred: { child, depth in depth < path.count && path[depth] == child })
+    }
+
+    // A hint only. Follow the chain down through current, visible children so a stale
+    // focus cannot jump windows or bypass a hidden subtree or an editable field.
+    private static func focusedPath(_ initial: AXUIElement, window: AXUIElement, until deadline: Double) -> [AXUIElement] {
+        var item = initial
+        var path: [AXUIElement] = []
+        for _ in 0..<40 {
+            if item == window { return path.reversed() }
+            guard Mono.now() < deadline, let parent = AX.element(item, kAXParentAttribute) else { break }
+            path.append(item)
+            item = parent
+        }
+        return []
+    }
+
+    private struct Visit<Ref> {
+        let ref: Ref
+        var depth = 0
+        var parent = ""
+        var container: String?
+        var web = false
+        var dialog = false
     }
 
     /// The walk itself, over any source: the live tree, or a recorded one in tests.
-    public static func walk<S: AXTreeSource>(_ source: S, root: S.Ref, windowFrame: Frame?, display: Frame, isBrowser isBrowserWindow: Bool) -> Walk<S.Ref> {
-        let t0 = Mono.now()
+    public static func walk<S: AXTreeSource>(_ source: S, root: S.Ref, windowFrame: Frame?, display: Frame, isBrowser: Bool) -> Walk<S.Ref> {
+        walk(source, root: root, windowFrame: windowFrame, display: display, isBrowser: isBrowser,
+             start: Mono.now(), preferred: { _, _ in false })
+    }
+
+    static func walk<S: AXTreeSource>(_ source: S, root: S.Ref, windowFrame: Frame?, display: Frame,
+                                      isBrowser isBrowserWindow: Bool, start t0: Double,
+                                      preferred: (S.Ref, Int) -> Bool) -> Walk<S.Ref> {
         var result = Walk<S.Ref>()
         result.windowFrame = windowFrame
         let visible = windowFrame.map { intersect($0, display) } ?? display
@@ -73,23 +119,62 @@ public enum AXWalker {
 
         var found: [Found<S.Ref>] = []
         var offscreen: [Found<S.Ref>] = []
-        // Breadth first: toolbars and top-level controls are shallow, so they make the cut even
-        // when a deep web area or note body exhausts the node or time budget.
-        var queue: [(S.Ref, Int, String, String?, Bool)] = [(root, 0, "", nil, false)]   // element, depth, parent role, named container, inside web content
-        var head = 0
-        let deadline = t0 + Config.walkTimeCapSeconds
+        // Inspect window children before diving into a page so an attached sheet
+        // takes precedence. Walk page branches in document order so a wide row
+        // of sibling groups cannot hide the buttons inside the first group.
+        var queue = [Visit(ref: root)], page: [Visit<S.Ref>] = [], dialogs: [Visit<S.Ref>] = []
+        var toolbar: [Visit<S.Ref>] = []
+        var head = 0, dialogHead = 0, toolbarHead = 0
+        let hint = isBrowserWindow ? PageHint(PageRead.request) : PageHint(nil, label: nil)
+        var deadline = t0 + Config.walkTimeCapSeconds
+        var nodeCap = Config.walkNodeCap
 
-        while head < queue.count {
-            let (el, depth, parentRole, container, inWeb) = queue[head]; head += 1
-            if result.nodes >= Config.walkNodeCap || Mono.now() > deadline { result.truncated = true; result.cutShort = true; break }
+        while head < queue.count || !page.isEmpty || dialogHead < dialogs.count || toolbarHead < toolbar.count {
+            let now = Mono.now()
+            if result.nodes >= nodeCap || now >= deadline || Task.isCancelled ||
+                (result.continuedAfter != nil && result.targetMs != nil) {
+                let reason = Task.isCancelled ? "cancelled" : result.nodes >= nodeCap ? "nodes" : now >= deadline ? "time" : "target"
+                if !Task.isCancelled, result.continuedAfter == nil, hint.target != nil, result.targetMs == nil {
+                    // Continue the same queues. Never reread the prefix or restart the clock.
+                    result.continuedAfter = reason
+                    deadline = min(now, deadline) + Config.namedWalkExtraSeconds
+                    nodeCap = Config.namedWalkNodeCap
+                } else {
+                    result.cutReason = reason
+                    result.truncated = true; result.cutShort = true; break
+                }
+            }
+            let visit: Visit<S.Ref>
+            if dialogHead < dialogs.count {
+                visit = dialogs[dialogHead]; dialogHead += 1
+            } else if head < queue.count && queue[head].depth == 1 {
+                visit = queue[head]; head += 1
+            } else if hint.tabs && toolbarHead < toolbar.count {
+                visit = toolbar[toolbarHead]; toolbarHead += 1
+            } else if !hint.tabs && !page.isEmpty && now < deadline - 0.030 && result.nodes < nodeCap * 4 / 5 {
+                visit = page.removeLast()
+            } else if toolbarHead < toolbar.count && (!page.isEmpty || head == queue.count) {
+                visit = toolbar[toolbarHead]; toolbarHead += 1
+            } else if head < queue.count {
+                visit = queue[head]; head += 1
+            } else {
+                visit = page.removeLast()
+            }
+            let el = visit.ref, depth = visit.depth, parentRole = visit.parent
+            let container = visit.container, inWeb = visit.web
             result.nodes += 1
             guard let (raw, children) = source.read(el) else { continue }
             let node = raw.usable
+            let dialog = isBrowserWindow && (visit.dialog || node.role == kAXSheetRole ||
+                node.subrole == kAXDialogSubrole || node.subrole == kAXSystemDialogSubrole)
             if node.role == kAXMenuBarRole || (node.role == kAXMenuRole &&
                 ![kAXPopUpButtonRole, kAXComboBoxRole, kAXMenuButtonRole].contains(parentRole)) { continue }
             // A browser's tab strip: every tab is a page title, which is never sent (plan section 5).
             if parentRole == kAXTabGroupRole, node.role == kAXRadioButtonRole { continue }
             let onScreen = node.frame.map(isRowVisible) ?? true
+            if isBrowserWindow, onScreen, !dialog, !inWeb, node.role == "AXWebArea", result.pageRoot == nil {
+                result.pageRoot = el
+            }
             let tooSmall = node.frame.map { $0.width < 4 || $0.height < 4 } ?? false
             if node.subrole == "AXSecureTextField" { result.hasSecureField = true }
             let editable = textRoles.contains(node.role) || node.subrole == "AXSearchField" || node.subrole == "AXSecureTextField"
@@ -117,9 +202,14 @@ public enum AXWalker {
                                 secure: node.subrole == "AXSecureTextField", frame: frame, container: container)
                 if role == "checkbox" || role == "radio" { e.checked = node.value.map { $0 == "1" } }
                 // Page content outranks browser chrome when the element cap bites.
+                let matches = onScreen && !e.secure && hint.matches(e.text)
+                if matches, result.targetMs == nil { result.targetMs = (Mono.now() - t0) * 1000 }
                 let f = Found(element: e, ref: el, key: "\(role)|\(e.text)|\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width)),\(Int(frame.height))",
-                              priority: inWeb || !isBrowserWindow ? 0 : 1)
-                if onScreen { found.append(f) }
+                              priority: dialog ? -2 : matches ? -1 : (!isBrowserWindow || inWeb != hint.tabs ? 0 : 1))
+                if onScreen {
+                    if inWeb, !e.secure, result.firstPageControlMs == nil { result.firstPageControlMs = (Mono.now() - t0) * 1000 }
+                    found.append(f)
+                }
                 else if pressable, !text.isEmpty { offscreen.append(f) }
             }
             if node.role == kAXStaticTextRole, onScreen, !tooSmall, let frame = node.frame, let text = node.value ?? node.title, !text.isEmpty,
@@ -139,7 +229,16 @@ public enum AXWalker {
                    let name = (node.description ?? node.title)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 30 {
                     named = name
                 }
-                for c in children { queue.append((c, depth + 1, node.role, named, inWeb || node.role == "AXWebArea")) }
+                let web = inWeb || node.role == "AXWebArea"
+                let pageStart = page.count
+                for c in children {
+                    let child = Visit(ref: c, depth: depth + 1, parent: node.role, container: named, web: web, dialog: dialog)
+                    if dialog { dialogs.append(child) }
+                    else if isBrowserWindow && (web || (depth > 0 && preferred(c, depth))) { page.append(child) }
+                    else if isBrowserWindow && (node.role == kAXToolbarRole || node.role == kAXTabGroupRole) { toolbar.append(child) }
+                    else { queue.append(child) }
+                }
+                if page.count > pageStart + 1 { page[pageStart...].reverse() }
             }
         }
 
@@ -195,7 +294,7 @@ public enum AXWalker {
 
     /// Title, else description, else placeholder (fields), else adopted static text from shallow
     /// children, capped (plan section 5).
-    private static func label<S: AXTreeSource>(for node: AXNode, children: [S.Ref], in source: S) -> String {
+    static func label<S: AXTreeSource>(for node: AXNode, children: [S.Ref], in source: S) -> String {
         // Window controls carry no title; their subrole is the label.
         switch node.subrole {
         case "AXCloseButton": return Element.closeWindowLabel
