@@ -214,4 +214,6 @@ public enum Config {
     public static let maxOffscreenElements = 120
     public static let walkNodeCap = 4000
     public static let walkTimeCapSeconds = 0.15
+    public static let namedWalkExtraSeconds = 0.6
+    public static let namedWalkNodeCap = 5 * walkNodeCap
 }

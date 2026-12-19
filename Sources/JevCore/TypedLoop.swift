@@ -733,7 +733,7 @@ public actor TypedLoop {
             } else {
                 if previous == nil, progress.count == 0 { await perception.prepareFirstLook(app: front) }
                 else { await perception.invalidate() }
-                seen = await perception.observe(app: front)
+                seen = await PageRead.$request.withValue(raw) { await perception.observe(app: front) }
             }
             timeline?.mark(.walkEnd)
             lastSeen = seen
