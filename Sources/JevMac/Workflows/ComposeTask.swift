@@ -6,8 +6,9 @@ import JevCore
 @WritingActor
 final class ComposeTask {
     let plan: ComposeRequest
-    let deadline: Double
+    var deadline: Double
     let enabled: @Sendable () -> Bool
+    var privateOrigin = false
     var app: AppIdentity
     var window: AXUIElement?
     var editor: AXUIElement?
@@ -24,7 +25,7 @@ final class ComposeTask {
         self.plan = plan
         self.app = app
         self.enabled = enabled
-        deadline = Mono.now() + 4
+        deadline = Mono.now() + (plan.target == "Gmail" && plan.opensMail ? 5 : 4)
     }
 
     static func perform(_ plan: ComposeRequest, screen: Observation, writer: ComposeWriter?,
@@ -41,7 +42,9 @@ final class ComposeTask {
         }
         guard screen.app.isSame(as: Apps.frontmost()) else { throw WritingError.protect("front_changed") }
         let job = ComposeTask(plan, app: screen.app, enabled: enabled)
-        try job.check()
+        job.privateOrigin = plan.opensMail && (screen.unavailable || screen.localOnly ||
+            ContextStore.blocked(screen.app.bundleId) || AX.focusedWindow(AX.app(screen.app.pid)) == nil)
+        try job.checkStart()
         if let person = plan.recipient {
             let spoken = person.replacingOccurrences(of: #"(?i)\s+at\s+"#, with: "@", options: .regularExpression)
                 .replacingOccurrences(of: #"(?i)\s+dot\s+"#, with: ".", options: .regularExpression)
@@ -60,7 +63,7 @@ final class ComposeTask {
                   String(job.expected[range]) == value else { throw PIMFailure("selection", "Select editable text first.") }
             selection = value
         }
-        try job.check()
+        try job.checkStart()
         var replyText: String?
         if plan.needsReplyText {
             if plan.id == "mail.respond" {
@@ -72,10 +75,29 @@ final class ComposeTask {
             }
             try job.check()
         }
+        // No writer can start while a private origin is still in front.
+        let gmail = plan.target == "Gmail" && plan.id != "gmail.send"
+        let prepareFirst = job.privateOrigin || gmail
+        if prepareFirst {
+            do { try await job.prepare() }
+            catch WritingError.limit { throw PIMFailure("mail_load", "The mail editor wasn’t ready in time.") }
+            // The site, headers and editor are now checked. The provider and
+            // insertion share a fresh four seconds, including the final check.
+            job.deadline = Mono.now() + 4
+        }
         try await Composition.run(plan, writer: writer, selection: selection, replyText: replyText, deadline: job.deadline,
-                                  prepare: { if !plan.needsReplyText { try await job.prepare() } },
+                                  prepare: { if !prepareFirst && !plan.needsReplyText { try await job.prepare() } },
                                   insert: { try await job.insert($0) },
                                   finish: { try await job.finish() })
+    }
+
+    // Only before opening a fixed destination. No fields, window titles or tab list
+    // are read on a protected origin. The destination always goes through check().
+    func checkStart() throws {
+        if !privateOrigin { return try check() }
+        try Task.checkCancellation()
+        guard enabled(), !Apps.keyboardIsOurs, app.isSame(as: Apps.frontmost()),
+              Mono.now() < deadline else { throw WritingError.interrupted }
     }
 
     func check() throws {
@@ -134,7 +156,7 @@ final class ComposeTask {
     }
 
     func prepare() async throws {
-        try check()
+        try checkStart()
         switch plan.target {
         case "Gmail", "Outlook": try await webMail()
         case "Mail": try await appleMail()
