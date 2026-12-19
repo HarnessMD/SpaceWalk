@@ -46,7 +46,8 @@ extension WayBack {
             guard let entry = redo ? future.last : past.last else { break }
             guard !Task.isCancelled, await runner.mark == mark else { return "Stopped." }
             if case .unavailable = entry.reverse {
-                reasons.append("I can’t undo \(entry.label).")
+                let reason = "I can’t undo \(entry.label)."
+                if !reasons.contains(reason) { reasons.append(reason) }
                 if redo { break }
                 past.removeLast()
                 continue

@@ -93,6 +93,7 @@ public actor WayBack: ActionHistory {
     var future: [Entry] = []
     private var pending: Context?
     var active: UUID?
+    private var irreversible: String?
     private var link = false
     private var launched = false
     private var scrolling = false
@@ -103,8 +104,30 @@ public actor WayBack: ActionHistory {
         case .scroll, .workflow(.scroll), .workflow(.edge): scrolling = true
         default: scrolling = false
         }
+        irreversible = nil
         link = false
-        if case .clickElement(let id) = action { link = screen.elements.contains { $0.id == id && $0.role == "link" } }
+        var button = ""
+        switch action {
+        case .pim(.send): irreversible = "a sent email"
+        case .pim(.compose(let plan)) where plan.send || plan.id == "gmail.send":
+            irreversible = plan.mail ? "a sent email" : "a sent message"
+        case .clickElement(let id):
+            if let element = screen.elements.first(where: { $0.id == id }) {
+                link = element.role == "link"
+                if !link { button = element.text }
+            }
+        case .workflow(.button(let name)): button = name
+        case .menuItem(_, let path): button = path
+        default: break
+        }
+        for hit in LockedListGate.labelCategories(button) {
+            switch hit.category {
+            case .pay: irreversible = "a payment"
+            case .send: irreversible = "a sent message"
+            case .post: irreversible = "a published post"
+            default: break
+            }
+        }
         launched = false
         if case .openApp(let id, _) = action { launched = !id.isEmpty && Apps.running(bundleId: id) == nil }
         pending = screen.unavailable || screen.blackedOut || screen.focusedField?.secure == true
@@ -117,9 +140,25 @@ public actor WayBack: ActionHistory {
         future.removeAll()
         guard let before = pending, let active else { return }
         let after = Context(manual.value, scrolling: scrolling)
-        let reverse = inverse(action, result.result.detail, before, after, change)
-        past.append(Entry(request: active, label: action.kind, before: before, after: after, reverse: reverse))
+        let reverse = irreversible == nil ? inverse(action, result.result.detail, before, after, change) : .unavailable
+        past.append(Entry(request: active, label: irreversible ?? Self.label(action), before: before, after: after, reverse: reverse))
         if past.count > 50 { past.removeFirst() }
+    }
+
+    private static func label(_ action: Action) -> String {
+        switch action {
+        case .typeText: "typing"
+        case .workflow(.newTab): "opening a tab"
+        case .workflow(.close): "closing a tab"
+        case .workflow(.cycle), .workflow(.title), .workflow(.number): "switching tabs"
+        case .workflow(.visit), .openSite, .webSearch: "opening a page"
+        case .openApp: "opening an app"
+        case .clickElement: "a click"
+        case .scroll, .workflow(.scroll), .workflow(.edge): "scrolling"
+        case .menuItem: "a menu command"
+        case .systemWorkflow(.volume), .systemWorkflow(.adjust): "changing volume"
+        default: action.kind.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: ".", with: " ")
+        }
     }
 
     private func inverse(_ action: Action, _ detail: String, _ a: Context, _ b: Context, _ change: SettingChange) -> Reverse {
