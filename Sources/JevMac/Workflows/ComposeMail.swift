@@ -73,11 +73,22 @@ extension ComposeTask {
             guard AX.press(control) else { throw WritingError.interrupted }
         } else if gmail, !privateOrigin, try await gmailTab() {
             if plan.id == "gmail.inbox" { return }
-            guard let page, let compose = try button(page, "compose") else {
-                throw PIMFailure("compose", "Couldn’t identify Gmail’s Compose button.")
+            guard let page else { throw WritingError.interrupted }
+            var compose: AXUIElement?
+            deadline = Mono.now() + 5
+            do {
+                try await wait {
+                    try self.check()
+                    compose = try self.button(page, "compose")
+                    return compose != nil
+                }
+            } catch WritingError.limit {
+                throw PIMFailure("compose", "Gmail’s Compose button wasn’t ready.")
             }
             try check()
-            guard AX.press(compose) else { throw WritingError.interrupted }
+            guard let compose, AX.press(compose) else { throw WritingError.interrupted }
+            // Never press twice while the editor is opening.
+            deadline = Mono.now() + 5
         } else {
             // Only a fixed URL enters browser history. Fill the headers locally.
             let url = URL(string: plan.id == "gmail.inbox" ? "https://mail.google.com/mail/" : gmail ? "https://mail.google.com/mail/?view=cm&fs=1" :

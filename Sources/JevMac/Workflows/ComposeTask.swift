@@ -6,7 +6,7 @@ import JevCore
 @WritingActor
 final class ComposeTask {
     let plan: ComposeRequest
-    let deadline: Double
+    var deadline: Double
     let enabled: @Sendable () -> Bool
     var privateOrigin = false
     var app: AppIdentity
@@ -25,7 +25,7 @@ final class ComposeTask {
         self.plan = plan
         self.app = app
         self.enabled = enabled
-        deadline = Mono.now() + 4
+        deadline = Mono.now() + (plan.target == "Gmail" && plan.opensMail ? 5 : 4)
     }
 
     static func perform(_ plan: ComposeRequest, screen: Observation, writer: ComposeWriter?,
