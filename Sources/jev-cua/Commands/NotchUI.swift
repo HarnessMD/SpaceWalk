@@ -6,7 +6,9 @@ import JevMac
 /// The menu bar carries no transcript. All text and controls sit below the camera.
 @MainActor
 final class NotchWindow: NSObject, OverlayRenderer {
-    private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+    private let answer = NotchAnswer()
+    private var preview = false
+    private let panel = PassiveNotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
     private let shape = NotchShapeView()
     private let line = NSTextField(labelWithString: "")
@@ -87,6 +89,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
         super.init()
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         panel.isOpaque = false
+        panel.sharingType = .none
+        shape.addSubview(answer)
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
@@ -170,6 +174,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let completed = m.chips.last.flatMap { $0.state == .running ? nil : $0.label }
         let status = m.statusLine.isEmpty ? nil : OverlayText.compactEvidence(m.statusLine)
         let result = m.notice ?? m.help?.first ?? completed ?? status
+        if answer.hasAnswer { previous = result; update(); return }
         if m.paused || (!m.engaged && !m.rawText.isEmpty && m.chips.isEmpty && m.notice == nil && m.help == nil) {
             transient = nil
         } else if let result, result != previous, pauseReason == nil || m.notice != nil {
@@ -181,14 +186,72 @@ final class NotchWindow: NSObject, OverlayRenderer {
         update()
     }
 
-    /// The panel's request has ended: a tick, "Finished" when a step could not be checked, or why it was not done.
-    /// The window may be closed, so a reason stays longer.
+    func beginRequest() {
+        fold?.cancel()
+        transient = nil
+        done = nil
+        answer.reset()
+        update()
+    }
+
+    func stream(_ text: String, _ labels: [String], _ completed: Int) {
+        answer.stream(text, labels, completed)
+        update(animated: false)
+    }
+
+    func showPlan(_ plan: PlanChecklist) {
+        answer.plan(plan)
+        update()
+    }
+
+    func control(_ words: String, copy: (String) -> Bool = { text in
+        let board = NSPasteboard.general
+        board.clearContents()
+        return board.setString(text, forType: .string)
+    }) -> Bool {
+        guard enabled, pauseReason == nil, model.pending == nil, handsFree?.sleeping != true,
+              answer.control(words, dryRun: model.dryRun, copy: copy) else { return false }
+        heard = false
+        if !answer.hasAnswer { transient = nil; previous = model.notice }
+        update(animated: false)
+        return true
+    }
+
     func finish(_ notice: String?, unverified: Bool) {
         heard = false
-        transient = notice ?? (unverified ? "Not checked" : "Done")
-        done = notice != nil ? false : unverified ? nil : true
-        scheduleFold(seconds: notice == "Stopped" ? 2 : notice == nil ? 1.8 : 4)
+        answer.finish()
+        let message = notice ?? ""
+        if message.hasPrefix("Failed:") || message == "Stopped" || message == "Stopped." {
+            answer.reset()
+            if message.hasPrefix("Stopped") {
+                transient = "Stopped"
+            } else {
+                transient = "Failed"
+                answer.stream(String(message.dropFirst("Failed:".count)).trimmingCharacters(in: .whitespaces), [], 0)
+            }
+            done = false
+        } else if unverified || message.hasPrefix("Not checked") || message.hasPrefix("Done, not checked") {
+            transient = "Not checked"
+            let detail = message.replacingOccurrences(of: "Done, not checked. ", with: "")
+            if !detail.isEmpty && detail != "Not checked." && detail != "Not checked" && !answer.hasAnswer {
+                answer.stream(detail, [], 0)
+            }
+            done = nil
+        } else {
+            if !message.isEmpty && !answer.hasAnswer { answer.stream(message, [], 0) }
+            // Plain notices can also be refusals. Never put a success tick on one.
+            transient = message.isEmpty ? "Done" : message.hasPrefix("Dry run") ? "Dry run" : "Answer"
+            done = message.isEmpty ? true : nil
+        }
+        fold?.cancel()
+        if !answer.hasAnswer { scheduleFold(seconds: done == true ? 1.8 : 5) }
         update()
+    }
+
+    func previewOffscreen() {
+        preview = true
+        enabled = true
+        update(animated: false)
     }
 
     private func update(animated: Bool = true) {
@@ -210,7 +273,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
             color = .systemOrange
             label = "Show"
             action = onClick
-        } else if let notice = model.notice, transient == notice, task == nil {
+        } else if let notice = model.notice, transient == notice, task == nil, !answer.hasAnswer {
             text = notice
         } else if let pauseReason {
             if pauseExpanded || hovering {
@@ -223,9 +286,18 @@ final class NotchWindow: NSObject, OverlayRenderer {
             label = "Stop"
             action = onStop
         } else if let task {
-            text = checklist ?? task
+            text = task
             label = "Stop"
             action = onStop
+        } else if answer.hasAnswer && model.engaged && !model.rawText.isEmpty && model.rawText != model.consumed && model.micLoud {
+            hearing = true
+            text = model.rawText
+        } else if answer.hasAnswer {
+            text = transient ?? "Answer"
+            if done == true { glyph = "✓"; color = .systemGreen }
+            if done == false { glyph = "!" }
+            label = "Close"
+            action = { [weak self] in _ = self?.control("close") }
         } else if heard {
             hearing = !model.rawText.isEmpty   // the newest words stay in view
             text = model.rawText.isEmpty ? "Got it" : model.rawText
@@ -283,13 +355,15 @@ final class NotchWindow: NSObject, OverlayRenderer {
         // action away from the display where the user first saw it.
         if open && !expanded { display = nil }
         expanded = open
-        guard let screen = display ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current else { return }
+        let screen = preview ? nil : display ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? UserScreen.current
+        guard preview || screen != nil else { return }
+        let bounds = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         display = screen
-        let band = screen.safeAreaInsets.top
+        let band: CGFloat = screen?.safeAreaInsets.top ?? 32
         if off && band == 0 { panel.orderOut(nil); return }
-        let left = screen.auxiliaryTopLeftArea?.width ?? 0
-        let right = screen.auxiliaryTopRightArea?.width ?? 0
-        let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? screen.frame.width - left - right : 200)
+        let left = screen?.auxiliaryTopLeftArea?.width ?? 0
+        let right = screen?.auxiliaryTopRightArea?.width ?? 0
+        let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? bounds.width - left - right : 200)
         let paused = pauseReason != nil || callPaused
         // After a takeover it still listens for its name: yellow only when the microphone is off.
         let heard = model.listening
@@ -314,9 +388,13 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let actionWidth: CGFloat = action == nil ? 0 : max(48, button.intrinsicContentSize.width + 12)
         let trailing = actionWidth + modeWidth
         let leading: CGFloat = working || !glyph.isEmpty ? 34 : (hearing ? 40 : 14)
-        let width = open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
-        let height = band + (open ? 28 : off ? 0 : 6)
-        let frame = NSRect(x: screen.frame.midX - width / 2, y: screen.frame.maxY - height,
+        let details = answer.hasContent && (label == "Stop" || label == "Close")
+        answer.isHidden = !details
+        let width = details ? min(420, bounds.width) : open ? max(resting, min(360, ceil(line.intrinsicContentSize.width) + leading + trailing + 14)) : resting
+        let extra = details ? answer.fit(width: width) : 0
+        answer.frame.origin = NSPoint(x: 0, y: band + 28)
+        let height = band + (open ? 28 : off ? 0 : 6) + extra
+        let frame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - height,
                            width: width, height: height)
         shape.flare = 0
         shape.bottomRadius = open ? 14 : (band > 0 ? 11 : 4)
@@ -337,7 +415,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         if frame != lastFrame || !animated {
             lastFrame = frame
             trace?("notch", ["expanded": .bool(open), "width": .number(Double(width))])
-            if animated && !reduced && panel.isVisible {
+            if animated && !details && !reduced && panel.isVisible {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.16
                     context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -347,7 +425,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
                 panel.setFrame(frame, display: true)
             }
         }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        if !preview && !panel.isVisible { panel.orderFrontRegardless() }
     }
 }
 

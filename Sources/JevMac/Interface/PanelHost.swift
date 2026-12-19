@@ -7,6 +7,7 @@ import class JevCore.ActingLock
 import struct JevCore.AgentCursorState
 import struct JevCore.PlanChecklist
 import protocol JevCore.Replanning
+import enum JevCore.BrainDisplay
 import enum JevCore.SessionEvent
 import enum JevCore.Mono
 import enum JevCore.RequestTiming
@@ -104,6 +105,30 @@ public final class PanelHost: PanelCommands {
     /// The kill switch, from a hotkey handled outside the runner. The same as Stop.
     public func kill() { stopAll() }
 
+    /// A nil text starts a new request. With no notch, keep normal answer notices.
+    @ObservationIgnored public var onDisplay: ((String?, [String], Int) -> Void)?
+    private var displayID = UUID()
+
+    private func display(_ id: UUID, _ work: @MainActor () async -> Void) async {
+        guard id == displayID else { return }
+        guard let onDisplay else { return await work() }
+        // Snapshots are cumulative. Bound the queue and drain the last one before .ready.
+        let (updates, sink) = AsyncStream<(String, [String], Int)>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let reader = Task { @MainActor in
+            for await (text, labels, count) in updates {
+                guard id == self.displayID else { break }
+                if self.activity != .ready && self.runState != .stopped {
+                    onDisplay(text, labels, count)
+                }
+            }
+        }
+        await BrainDisplay.$update.withValue({ text, labels, count in
+            sink.yield((text, labels, count))
+        }) { await work() }
+        sink.finish()
+        await reader.value
+    }
+
     /// The Resume button: the only way back after a takeover. Cancelled steps stay cancelled;
     /// the loop plans the task again from a fresh observation.
     public func resume() {
@@ -112,11 +137,12 @@ public final class PanelHost: PanelCommands {
             guard take() else { return }
             defer { lock?.release(.panel) }
             begin(); defer { end() }
+            let id = displayID
             await runner.resume()
             reason = nil; notice = nil; interrupted = false
             await sync()
             await runner.taskStarted()
-            await RequestTiming.$submitted.withValue(input) { await replanner.continueTask() }
+            await RequestTiming.$submitted.withValue(input) { await display(id) { await replanner.continueTask() } }
             await runner.taskEnded()
         }
     }
@@ -133,18 +159,23 @@ public final class PanelHost: PanelCommands {
             defer { lock?.release(.panel) }
             request = text; notice = nil; completedSteps = []; hasUnverifiedStep = false
             begin(); defer { end() }
+            let id = displayID
             await runner.resume()
             await runner.beginTask()
             reason = nil; step = nil; done = 0; notice = nil; interrupted = false
             await sync()
             await runner.taskStarted()
-            await RequestTiming.$submitted.withValue(input) { await replanner.replan(text) }
+            await RequestTiming.$submitted.withValue(input) { await display(id) { await replanner.replan(text) } }
             await runner.taskEnded()
         }
     }
 
     /// Said at once, before anything that can wait: the user sees that the request was taken.
-    private func begin() { open += 1; stage = nil; plan = nil; activity = .thinking }
+    private func begin() {
+        displayID = UUID()
+        onDisplay?(nil, [], 0)
+        open += 1; stage = nil; plan = nil; activity = .thinking
+    }
     private func end() {
         open -= 1
         if open == 0 { stage = nil; plan = nil }
