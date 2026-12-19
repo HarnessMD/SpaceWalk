@@ -83,7 +83,7 @@ private struct Tabs: Sendable {
 }
 
 extension BrowserEditTask {
-    private func tabButtons() -> [AXUIElement] {
+    static func tabButtons(pid: pid_t) -> [AXUIElement] {
         guard let strip = AX.tabStrip(pid: pid) else { return [] }
         var tabs = [AXUIElement]()
         func collect(_ group: AXUIElement, depth: Int) {
@@ -98,7 +98,7 @@ extension BrowserEditTask {
     }
 
     private func accessibleTabs() -> Tabs? {
-        let buttons = tabButtons()
+        let buttons = Self.tabButtons(pid: pid)
         guard let i = buttons.firstIndex(where: { AX.bool($0, kAXValueAttribute) == true || AX.bool($0, kAXSelectedAttribute) == true }) else { return nil }
         let names = buttons.map { AX.string($0, kAXTitleAttribute) ?? AX.string($0, kAXDescriptionAttribute) ?? "" }
         return Tabs(selected: i + 1, titles: names, hosts: Array(repeating: "", count: names.count), scripted: false)
@@ -135,7 +135,7 @@ extension BrowserEditTask {
             if before.scripted {
                 acknowledged = await Tabs.select(app, n)
             } else {
-                let buttons = tabButtons()
+                let buttons = Self.tabButtons(pid: pid)
                 guard buttons.count == before.count, AX.press(buttons[n - 1]) else {
                     throw WorkflowFailure("tab_switch", "Couldn’t select the tab.")
                 }

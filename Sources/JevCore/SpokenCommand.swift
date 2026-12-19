@@ -13,11 +13,34 @@ public enum SpokenCommand {
         likely(pick) && (pick?.confidence ?? 0) >= 0.95
     }
 
+    /// Accepted as the whole phrase only, so "play with the dog" stays out.
+    private static let wholeMusicCommands: Set<String> = ["play music", "play some music", "play my music", "play a song",
+                                                          "pause", "pause the music", "next song", "previous song"]
+
+    /// Only for ordinary unnamed speech outside the follow-up window.
+    public static func acceptsUnnamed(_ text: String, matchesRule: Bool, pick: PickerResult?) -> Bool {
+        if wholeMusicCommands.contains(Transcript.normalize(text)) { return true }
+        guard let pick else { return matchesRule }
+        if matchesRule, text.range(of: #"(?i)\b(undo|take back)\b"#, options: .regularExpression) != nil,
+           ["undo", "undo that", "undo this", "undo that change", "undo the last change",
+            "take back my last edit"].contains(Transcript.normalize(shortcut(text))) { return true }
+        let risky = text.lowercased().range(
+            of: #"\b(send|sends|sending|text|email|mail|message|reply|forward|post|tweet|share|delete|remove|erase|trash|clear|wipe|empty|pay|buy|order|purchase|transfer|book|subscribe|bhejo|bhej|hatao|hata|mita|kharid)\b"#,
+            options: .regularExpression
+        ) != nil || pick.bestId.range(
+            of: "send|post|reply|respond|forward|delete|trash|remove|erase|empty|pay|buy|order|share|unsubscribe",
+            options: .regularExpression
+        ) != nil
+        if risky { return pick.noneProbability < 0.005 }
+        return pick.noneProbability < (matchesRule ? 0.5 : 0.1)
+    }
+
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
-    public static func request(in raw: String) -> String? {
+    public static func request(in raw: String, recentRequest: Bool = false) -> String? {
         var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
         var plain = words.map(Transcript.normalizeToken)
         // "open notes, SpaceWalk": the name at the end goes, and what is left must still start like a command.
+        let originalCount = words.count
         for n in [1, 2] where plain.count > n && name(plain[(plain.count - n)...]) == n { words.removeLast(n); plain.removeLast(n); break }
         var i = 0
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
@@ -29,6 +52,11 @@ public enum SpokenCommand {
         for ask in politeAsks where plain[i...].starts(with: ask) { i += ask.count; break }
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
         let said = plain[i...]
+        if let text = rest(words[i...]), let recovery = RecoveryCommand.parse(text) {
+            let named = words.count != originalCount
+            let standard = ["undo", "redo", "go back"].contains(Transcript.normalize(text))
+            return named || recentRequest || standard || recovery == .stop ? text : nil
+        }
         guard let verb = said.first, said.count >= 2 || alone.contains(verb) else { return nil }
         if ["choose", "pick", "tick"].contains(verb) {
             let target = said.dropFirst().drop(while: { $0 == "the" })

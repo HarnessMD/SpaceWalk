@@ -148,20 +148,24 @@ public enum AX {
     /// that contains `point`, via its AXVerticalScrollBar's AXValue; nil when none is exposed
     /// (Chrome's web content, for one).
     static func scrollPosition(window: AXUIElement, at point: CGPoint) -> Double? {
+        scrollBar(window: window, at: point)?.value
+    }
+
+    static func scrollBar(window: AXUIElement, at point: CGPoint) -> (bar: AXUIElement, value: Double)? {
         var queue: [(AXUIElement, Int)] = [(window, 0)]
         var visited = 0
-        var best: (depth: Int, value: Double)?
+        var best: (depth: Int, bar: AXUIElement, value: Double)?
         while !queue.isEmpty, visited < 300 {
             let (el, depth) = queue.removeFirst(); visited += 1
             let role = AX.string(el, kAXRoleAttribute) ?? ""
             if role == kAXScrollAreaRole, let f = AX.frame(el),
                point.x >= f.x, point.x <= f.x + f.width, point.y >= f.y, point.y <= f.y + f.height,
                let bar = AX.element(el, kAXVerticalScrollBarAttribute), let v = AX.attr(bar, kAXValueAttribute) as? NSNumber {
-                if best == nil || depth > best!.depth { best = (depth, v.doubleValue) }
+                if best == nil || depth > best!.depth { best = (depth, bar, v.doubleValue) }
             }
             if depth < 8, role != kAXMenuBarRole { for c in AX.children(el) { queue.append((c, depth + 1)) } }
         }
-        return best?.value
+        return best.map { ($0.bar, $0.value) }
     }
 
     static func focusedValue(pid: pid_t) -> String? {

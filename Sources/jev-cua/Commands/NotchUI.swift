@@ -175,7 +175,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         } else if let result, result != previous, pauseReason == nil || m.notice != nil {
             transient = result
             done = nil
-            scheduleFold(seconds: 1.8)
+            scheduleFold(seconds: result == "Say SpaceWalk first" ? 2 : 1.8)
         }
         previous = result
         update()

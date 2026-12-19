@@ -49,6 +49,29 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var history = RecentScreen()
     private var lastRead = -Double.infinity
     private var cached: Observation?
+    // Only a scheduling hint. The walker follows current children from the window,
+    // never traversing this handle directly. No page address is retained.
+    private struct PageRoot {
+        let app: AppIdentity
+        let window: AXUIElement
+        let root: AXUIElement
+        let focus: AXUIElement?
+        let addressHash: Int?
+        let at: Double
+
+        func valid(for current: AppIdentity, window currentWindow: AXUIElement) -> Bool {
+            (Mono.now() - at) * 1000 < Double(Config.snapshotTtlMs) &&
+            samePage(as: current, window: currentWindow) && AX.focusedElement(pid: app.pid) == focus
+        }
+
+        func samePage(as current: AppIdentity, window currentWindow: AXUIElement) -> Bool {
+            app.isSame(as: current) && window == currentWindow &&
+            AX.string(root, kAXRoleAttribute) == "AXWebArea" &&
+            Browser.address(of: root)?.hashValue == addressHash
+        }
+    }
+    private var pageRoot: PageRoot?
+    private var tabLook = false
     private var refs: [String: AXUIElement] = [:]
     private var snapshotFocus: InputFocus?
     /// When the screen was last read, when somebody last asked for a look, and when one last checked for changes.
@@ -56,7 +79,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     private var idleLooks: Task<Void, Never>?
     /// The last looks somebody asked for, with their references, for `isSame` and `resolve`. Background reads are left
     /// out: many can come in while a confirmation card is open.
-    private var handedOut: [(seen: Observation, refs: [String: AXUIElement], focus: InputFocus?)] = []
+    private var handedOut: [(seen: Observation, refs: [String: AXUIElement], focus: InputFocus?, page: PageRoot?)] = []
     private let log: RunLog?
     private let walk: Bool
     private var warming: Task<Void, Never>?
@@ -109,7 +132,7 @@ public actor MacPerception: Perceiving, ElementResolving {
     }
 
     private func discardView() {
-        cached = nil; lastWindow = nil; lastTitle = nil; refs = [:]; snapshotFocus = nil; pictured = nil
+        pageRoot = nil; cached = nil; lastWindow = nil; lastTitle = nil; refs = [:]; snapshotFocus = nil; pictured = nil
         screen?.capture.ring.removeAll(); screen?.reset()
         neededAt = -Double.infinity
     }
@@ -171,12 +194,26 @@ public actor MacPerception: Perceiving, ElementResolving {
     public func observe() async -> Observation { await observe(app: nil) }
 
     public func observe(app pinned: AppIdentity?) async -> Observation {
-        if pinned != self.pinned { self.pinned = pinned; cached = nil }
+        if pinned != self.pinned { self.pinned = pinned; pageRoot = nil; cached = nil }
+        if let c = cached, Browser.isBrowser(c.app.bundleId) {
+            if let pageRoot {
+                let current = pinned ?? apps.frontmost()
+                if !current.isSame(as: c.app) || AX.focusedWindow(AX.app(current.pid)) != pageRoot.window ||
+                    !pageRoot.samePage(as: current, window: pageRoot.window) {
+                    changedWindow()
+                }
+            }
+            let hint = PageHint(PageRead.request)
+            let missing = hint.target != nil && !c.elements.prefix(Config.maxElementsInState).contains { hint.matches($0.text) }
+            if hint.tabs != tabLook || (missing && (c.truncated || c.elements.count > Config.maxElementsInState)) {
+                cached = nil
+            }
+        }
         let seen = current()
         shownText = newText
         wantText()
         askedAt = Mono.now()
-        if handedOut.last?.seen.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen, refs, snapshotFocus)] }
+        if handedOut.last?.seen.snapshotId != seen.snapshotId { handedOut = handedOut.suffix(7) + [(seen, refs, snapshotFocus, pageRoot)] }
         return seen
     }
 
@@ -195,6 +232,8 @@ public actor MacPerception: Perceiving, ElementResolving {
     }
 
     private func snapshot() -> Observation {
+        let previousPage = pageRoot
+        pageRoot = nil
         let t0 = Mono.now()
         lookedAt = t0
         AX.callCount = 0
@@ -233,13 +272,23 @@ public actor MacPerception: Perceiving, ElementResolving {
         var elements: [Element] = [], offscreen: [Element] = [], withheld: [Element] = [], texts: [TextLine] = [], truncated = false
         var newRefs: [String: AXUIElement] = [:]
         if walk, app.pid > 0, !Config.denyApps.contains(app.bundleId) {
-            let r = window.map { AXWalker.walk(pid: app.pid, window: $0) } ?? AXWalker.Result()
+            tabLook = PageHint(PageRead.request).tabs
+            let r = window.map { window in
+                let page = previousPage.flatMap { $0.valid(for: app, window: window) ? $0.root : nil }
+                return AXWalker.walk(pid: app.pid, window: window, cachedPage: page)
+            } ?? AXWalker.Result()
+            if let window, let root = r.pageRoot {
+                pageRoot = PageRoot(app: app, window: window, root: root, focus: AX.focusedElement(pid: app.pid),
+                                    addressHash: Browser.address(of: root)?.hashValue, at: t0)
+            }
             elements = r.elements; offscreen = r.offscreen; withheld = r.withheld; texts = r.texts; truncated = r.truncated; newRefs = r.refs
             if let merged = screen?.merge(r, window: "\(app.pid)|\(title ?? "")", pid: app.pid, inFront: app.pid == front.pid) {
                 elements = merged.elements; withheld = merged.withheld; newRefs = merged.refs; lastTextMs = merged.ocrMs
             }
             lastWalk = (r.nodes, r.elements.count, r.offscreen.count, r.collapsed, r.truncated, r.tookMs)
             log?.log("walk", ["nodes": .number(Double(r.nodes)), "elements": .number(Double(r.elements.count)), "offscreen": .number(Double(r.offscreen.count)),
+                              "continued_after": .string(r.continuedAfter ?? "none"), "target_ms": .number(r.targetMs ?? -1),
+                              "cut": .string(r.cutReason ?? (r.truncated ? "elements" : "none")), "first_page_control_ms": .number(r.firstPageControlMs ?? -1),
                               "collapsed": .number(Double(r.collapsed)), "truncated": .bool(r.truncated), "took_ms": .number(r.tookMs)])
         } else { screen?.forget() }
         let host: String? = Browser.isBrowser(app.bundleId) ? Browser.currentURL(pid: app.pid).flatMap { URL(string: $0)?.host?.replacingOccurrences(of: "www.", with: "") } : nil
@@ -280,11 +329,12 @@ public actor MacPerception: Perceiving, ElementResolving {
     /// A new tab can have the same title and frame. Even then, the next selection must
     /// come from a new walk and must not use pixels from the previous tab.
     func changedWindow() {
+        handedOut.removeAll { Browser.isBrowser($0.seen.app.bundleId) }
         discardView()
     }
 
     public func invalidate() async {
-        cached = nil
+        pageRoot = nil; cached = nil
     }
 
     // MARK: text in the background
@@ -537,7 +587,7 @@ public actor MacPerception: Perceiving, ElementResolving {
 
     /// Invalidate and refresh in the background (observer-driven, plan section 5).
     public func warm() {
-        cached = nil
+        pageRoot = nil; cached = nil
         warming?.cancel()
         warming = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))   // let the UI settle after the event
@@ -577,6 +627,18 @@ public actor MacPerception: Perceiving, ElementResolving {
         guard let look = handedOut.last(where: { $0.seen.snapshotId == snapshotId }), let ref = look.refs[elementId],
               let e = (look.seen.elements + look.seen.offscreen).first(where: { $0.id == elementId })
         else { return nil }
+        if Browser.isBrowser(look.seen.app.bundleId) {
+            guard !e.secure, let window = look.focus?.window,
+                  look.page?.samePage(as: look.seen.app, window: window) != false,
+                  !isBlackedOut(look.seen.app, window: window, title: AX.string(window, kAXTitleAttribute)),
+                  let live = LiveAXTree().read(ref), live.node.enabled,
+                  live.node.subrole != "AXSecureTextField",
+                  AX.normalizeRole(live.node.role, subrole: live.node.subrole) == e.role else { return nil }
+            if !e.text.isEmpty, e.fromPixels != true {
+                let label = AXWalker.label(for: live.node, children: live.children, in: LiveAXTree())
+                guard label.prefix(Config.maxElementTextChars) == e.text else { return nil }
+            }
+        }
         return ElementRef(element: e, ref: ref, pid: look.seen.app.pid)
     }
 }
@@ -594,14 +656,19 @@ public actor MacPerception: Perceiving, ElementResolving {
 public final class PerceptionWatcher {
     private let perception: MacPerception
     private let others: [MacPerception]
-    private lazy var app = AppObserver(Self.bigChanges + Self.smallChanges) { [weak self] name in
-        if Self.smallChanges.contains(name) { self?.smallChange() } else { Task { await self?.changed() } }
+    private lazy var app = AppObserver(Self.bigChanges + Self.pageChanges + Self.smallChanges) { [weak self] name in
+        if Self.pageChanges.contains(name) {
+            guard Browser.isBrowser(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") else { return }
+            Task { await self?.pageChanged() }
+        } else if Self.smallChanges.contains(name) { self?.smallChange() }
+        else { Task { await self?.changed() } }
     }
     private var tokens: [NSObjectProtocol] = []
     private var scrolls: Any?
     private var changes = 0
     private var joining: Task<Void, Never>?
     static let bigChanges = [kAXFocusedWindowChangedNotification, kAXFocusedUIElementChangedNotification, kAXWindowCreatedNotification]
+    static let pageChanges = [kAXSelectedChildrenChangedNotification, "AXLoadComplete"]
     static let smallChanges: Set<String> = [kAXTitleChangedNotification, kAXValueChangedNotification, kAXLayoutChangedNotification,
                                             kAXRowCountChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification]
 
@@ -611,6 +678,12 @@ public final class PerceptionWatcher {
     public init(perception: MacPerception, others: [MacPerception] = []) { self.perception = perception; self.others = others }
 
     public var onFocusChange: (() -> Void)?
+
+    private func pageChanged() async {
+        // A load or selection change needs a fresh walk. In-flight clicks recheck the live control.
+        for other in others { await other.invalidate() }
+        await perception.warm()
+    }
 
     private func changed() async {
         onFocusChange?()

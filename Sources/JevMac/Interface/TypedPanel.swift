@@ -14,6 +14,7 @@ import JevCore
 public struct TypedPanel {
     public let host: PanelHost
     public let session: TypedSession
+    public let history: WayBack
     /// The perception the loop and the runner share; the live sink resolves ids through it.
     public let perception: LiveElements
 
@@ -34,8 +35,10 @@ public struct TypedPanel {
         let live = LiveElements(base)
         // The session is made before the host, and calls in off the main actor.
         let link = HostLink()
+        let history = WayBack()
+        self.history = history
         let session = TypedSession(perception: live, decider: decider, apps: apps, dryRun: dryRun(), log: log,
-                                   picker: models.picker, localPlanner: models.planner, hardPlanner: hardPlanner) { event in
+                                   picker: models.picker, localPlanner: models.planner, hardPlanner: hardPlanner, history: sink == nil ? history : nil) { event in
             onEvent(event)
             Task { @MainActor in link.host?.handle(event) }
         }
