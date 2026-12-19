@@ -15,10 +15,16 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    #if AUDIO_FEED
+    static let testAudio = CommandLine.arguments.contains { $0 == "--audio-feed" || $0.hasPrefix("--audio-feed=") }
+    #endif
     /// EOF (including Force Quit) is terminal. Only a crash signal requests a restart.
     @MainActor private static var monitor: Process?
     @MainActor private static var quitPipe: Pipe?
     @MainActor private static func monitorExit(log: RunLog) {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
         guard monitor == nil else { return }
         let helper = Process(), pipe = Pipe()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -208,6 +214,15 @@ enum Run {
         let dryRun = executor.mode == .dryRun
 
         let audio = AudioInput()
+        #if AUDIO_FEED
+        if Run.testAudio {
+            guard let path = args.string("audio-feed"), !path.isEmpty, args.flag("panel"),
+                  !args.flag("no-overlay"), (args.string("ui") ?? "notch") == "notch" else {
+                throw UsageError("Test audio requires a private folder and the notch panel.")
+            }
+            try audio.useTestAudio(folder: URL(fileURLWithPath: path), log: log)
+        }
+        #endif
         let speakEnabled = args.flag("no-speak") ? false : (args.flag("speak") ? true : Speaker.enabledByDefault)
         let speaker = Speaker(audio: audio, enabled: speakEnabled)
         let style: RunUI.Style = args.flag("no-overlay") ? .none : (RunUI.Style(rawValue: args.string("ui") ?? "notch") ?? .notch)
@@ -1283,7 +1298,11 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        #if AUDIO_FEED
+        if !Run.testAudio { menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() }) }
+        #else
         menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() })
+        #endif
         _ = add("Live actions", #selector(toggleLive), tag: 13)
         _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
         add("Switch decision model", nil, tag: 12).submenu = NSMenu()
@@ -1358,7 +1377,13 @@ final class RunUI: NSObject {
     @objc private func undoLast() { Task { [weak self] in await self?.session?.undoLast() } }
     @objc private func toggleSpeak() { speaker.enabled.toggle() }
     @objc private func toggleSounds() { speaker.soundsEnabled.toggle() }
-    @objc private func toggleOverlay() { guard let r = renderer, !suspended, handsFree?.mode != .always else { return }; r.isVisible ? r.hide() : r.show() }
+    @objc private func toggleOverlay() {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
+        guard let r = renderer, !suspended, handsFree?.mode != .always else { return }
+        r.isVisible ? r.hide() : r.show()
+    }
     @objc private func toggleShowAll() {
         showAllSpeech.toggle()
         UserDefaults.standard.set(showAllSpeech, forKey: Self.showAllSpeechKey)
