@@ -2,10 +2,15 @@ import Foundation
 
 /// First pass for hands-free speech. Only the local picker may inspect an unrecognized phrase.
 public enum SpokenCommand {
-    public static func confident(_ pick: PickerResult?) -> Bool {
+    public static func likely(_ pick: PickerResult?) -> Bool {
         guard let pick, !pick.bestId.isEmpty, pick.bestId != "none", pick.routeHead != .some(.none),
               pick.noneProbability < pick.confidence else { return false }
-        return pick.confidence >= 0.99
+        return pick.confidence >= 0.8
+    }
+
+    public static func confident(_ pick: PickerResult?) -> Bool {
+        // Lowest threshold in the v3 sweep with no additional withdrawn requests.
+        likely(pick) && (pick?.confidence ?? 0) >= 0.95
     }
 
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
@@ -114,7 +119,13 @@ public enum SpokenCommand {
             .contains(Transcript.normalize(raw.replacingOccurrences(of: "’", with: "'")))
     }
 
-    /// "stop listening" also mutes.
+    public static func isWake(_ raw: String) -> Bool {
+        guard isNamed(raw), let body = request(in: raw) else { return false }
+        return ["wake", "wake up", "wake up please", "please wake up", "start listening", "listen", "resume listening"]
+            .contains(Transcript.normalize(body))
+    }
+
+    /// Voice sleep keeps only the on-device wake check active.
     public static func isMute(_ raw: String) -> Bool {
         ["stop listening", "mute yourself"].contains(Transcript.normalize(request(in: raw) ?? raw))
     }

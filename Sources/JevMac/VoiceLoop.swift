@@ -417,7 +417,10 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
         if named && request == nil { answered(); notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
-        guard allowed, let request = accepted, !timing.cancelled else { return }
+        guard allowed, let request = accepted, !timing.cancelled else {
+            if restricted && request != nil || SpokenCommand.likely(candidate) { notice("Say SpaceWalk first") }
+            return
+        }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
         let timeline = RequestTimeline(origin: sound ?? now, source: .handsFree)
         timeline.mark(.speechFinal)
