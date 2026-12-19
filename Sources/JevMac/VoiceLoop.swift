@@ -39,6 +39,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private struct State {
         var status = Status()
         var assembler: UtteranceAssembler
+        var nameOnly = false
         var sleeping = false
         var paused = false
         var holdToTalk = false
@@ -104,6 +105,17 @@ public final class VoiceLoop: @unchecked Sendable {
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
+    }
+
+    public func requireName(_ on: Bool) {
+        state.withLockUnchecked { s in
+            guard s.nameOnly != on else { return }
+            s.nameOnly = on
+            s.discardPending()
+            if !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile }
+            Self.clearPhrase(&s)
+        }
+        publish()
     }
 
     public func sleep(_ on: Bool) {
@@ -322,7 +334,9 @@ public final class VoiceLoop: @unchecked Sendable {
             }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
             if handsFree && s.sleeping { return nil }
-            let forMe = handsFree ? SpokenCommand.addressed(s.assembler.text).request : s.assembler.text
+            let addressed = SpokenCommand.addressed(s.assembler.text)
+            if handsFree && s.nameOnly && !addressed.named { return nil }
+            let forMe = handsFree ? addressed.request : s.assembler.text
             s.status.text = forMe ?? ""; s.status.forMe = handsFree && forMe != nil
             s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return r
@@ -423,6 +437,12 @@ public final class VoiceLoop: @unchecked Sendable {
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
+        if !named && state.withLockUnchecked({ $0.nameOnly }) {
+            state.withLockUnchecked { s in
+                if s.assembler == phrase, s.lastSound == sound { Self.clearPhrase(&s) }
+            }
+            return
+        }
         let follow = state.withLockUnchecked { (sound ?? phrase.lastChangeAt) < $0.followUntil }
         let restricted = named ? false : await needsName?() ?? false
         let needsPick = request == nil || restricted
@@ -436,7 +456,7 @@ public final class VoiceLoop: @unchecked Sendable {
         let timing = SpeechTiming(start: sound, early: fast,
                                   ordinaryAt: max(sound ?? 0, phrase.lastChangeAt) + Self.phraseQuietMs / 1000)
         let consumed = state.withLockUnchecked { s -> Bool in
-            guard !s.paused, !s.sleeping, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
+            guard !s.paused, !s.sleeping, named || !s.nameOnly, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
             s.pendingSpeech = allowed && fast != nil ? (timing, phrase.text, sound) : nil
             Self.clearPhrase(&s)
             return true

@@ -172,7 +172,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let result = m.notice ?? m.help?.first ?? completed ?? status
         if m.paused || (!m.engaged && !m.rawText.isEmpty && m.chips.isEmpty && m.notice == nil && m.help == nil) {
             transient = nil
-        } else if let result, result != previous, pauseReason == nil {
+        } else if let result, result != previous, pauseReason == nil || m.notice != nil {
             transient = result
             done = nil
             scheduleFold(seconds: 1.8)
@@ -210,6 +210,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
             color = .systemOrange
             label = "Show"
             action = onClick
+        } else if let notice = model.notice, transient == notice, task == nil {
+            text = notice
         } else if let pauseReason {
             if pauseExpanded || hovering {
                 glyph = "Ⅱ"
@@ -230,11 +232,8 @@ final class NotchWindow: NSObject, OverlayRenderer {
             busy = true
         } else if model.badgeCount > 0 {
             text = "Say a number from 1 to \(model.badgeCount)"
-        } else if callPaused && transient == nil {
-            if hovering {
-                text = "Paused: " + (microphoneApp ?? "Another app") + " is using the microphone"
-                glyph = "Ⅱ"
-            }
+        } else if callPaused && model.listening && transient == nil && model.rawText.isEmpty {
+            text = "Say SpaceWalk first · " + (microphoneApp ?? "Another app") + " is using the mic"
         } else if muted {
             off = !hovering
             if hovering {
@@ -264,7 +263,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         }
         let mode = handsFree?.mode
         let watching = mode == .always
-        let blocked = watching && handsFree?.screenPaused == true
+        let blocked = watching && handsFree?.screenPaused == true && handsFree?.sleeping != true
         let showMode = watching || (mode != nil && hovering)
         modeButton.isHidden = !showMode
         modeButton.title = (blocked ? "Paused" : mode?.rawValue ?? "") + " ▾"
@@ -286,7 +285,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let resting: CGFloat = band == 0 ? 60 : (left > 0 && right > 0 ? screen.frame.width - left - right : 200)
         let paused = pauseReason != nil || callPaused
         // After a takeover it still listens for its name: yellow only when the microphone is off.
-        let heard = model.listening && !callPaused
+        let heard = model.listening
         let bar: NSColor = paused && !heard ? .systemYellow : .systemGreen
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         line.stringValue = text ?? ""

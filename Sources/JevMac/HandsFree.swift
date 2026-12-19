@@ -80,7 +80,7 @@ public final class HandsFree: ObservableObject {
     }
 
     public var listening: Bool { isOn && started && mayListen }
-    private var available: Bool { !muted && !otherAppHasMic && away.isEmpty && !shut }
+    private var available: Bool { !muted && away.isEmpty && !shut }
     private var mayListen: Bool { available && (sleeping || mode != .always || !screenPaused) }
 
     /// What the app says about listening, in one line.
@@ -88,7 +88,7 @@ public final class HandsFree: ObservableObject {
         if !isOn { return "Hold \(startup.shortcut.display) to talk" }
         if muted { return "Muted" }
         if sleeping { return "Asleep. Say “SpaceWalk, wake up”" }
-        if otherAppHasMic { return "\(otherApp?.name ?? "Another app") is using the microphone" }
+        if otherAppHasMic { return "\(otherApp?.name ?? "Another app") is using the microphone. Say SpaceWalk first" }
         if mode == .always && screenPaused { return "Always on paused" }
         return listening ? "Listening. Say what you want, or start with “SpaceWalk”" : "Getting ready to listen"
     }
@@ -144,6 +144,7 @@ public final class HandsFree: ObservableObject {
     private func tick() {
         let other = isOn ? findOtherApp() : nil
         if other != otherApp {
+            loop.requireName(other != nil)
             otherApp = other
             log.log("listening", ["other_app_has_mic": .bool(other != nil)])
         }

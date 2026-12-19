@@ -384,6 +384,7 @@ enum Run {
                 keysHeld: { talkHeld.withLock { $0 } },
                 mayStart: {
                     // After a takeover or a stop, hands-free words must name SpaceWalk first: nothing starts early then.
+                    if await MainActor.run(body: { handsFreeRef.value?.sleeping == true || handsFreeRef.value?.otherAppHasMic == true }) { return false }
                     guard !hold, let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return true }
                     let state = await runner.state
                     return state != .paused && state != .stopped
