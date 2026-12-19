@@ -1,3 +1,5 @@
+import ApplicationServices
+import JevCore
 import Foundation
 import Testing
 @testable import JevMac
@@ -63,5 +65,30 @@ extension WayBackTests {
         #expect(WayBack.route(.back, last: .activate, matches: true, browser: false) == .history)
         #expect(WayBack.route(.back, last: .edit, matches: false, browser: false) == .blocked)
         #expect(WayBack.route(.back, last: .unavailable, matches: true, browser: true) == .blocked)
+    }
+}
+
+extension WayBackTests {
+    @Test func delayedWindowGuards() {
+        let notes = AppIdentity(name: "Notes", bundleId: "com.apple.Notes", pid: 10)
+        var relaunched = notes
+        relaunched.pid = 11
+        #expect(WayBack.canRefresh(notes, notes, initial: 4, latest: 4))
+        #expect(!WayBack.canRefresh(notes, relaunched, initial: 4, latest: 4))
+        #expect(!WayBack.canRefresh(notes, notes, initial: 4, latest: 5))
+    }
+}
+
+extension WayBackTests {
+    @Test func lateWindowAndTitleNeedTwoMatchingSamples() {
+        var samples = WayBack.Settlement()
+        let window = AXUIElementCreateApplication(123456)
+        func observe(_ window: AXUIElement?, title: Int? = nil, page: Int? = nil) -> Bool {
+            samples.observe(window: window, title: title, page: page, tab: nil, count: 0, field: nil)
+        }
+        #expect(!observe(nil))
+        #expect(!observe(window))
+        #expect(!observe(window, title: 1, page: 2))
+        #expect(observe(window, title: 1, page: 2))
     }
 }

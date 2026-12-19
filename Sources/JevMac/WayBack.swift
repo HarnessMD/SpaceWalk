@@ -165,7 +165,15 @@ public actor WayBack: ActionHistory {
     private var launched = false
     private var scrolling = false
 
+    private var settling: Task<Void, Never>?
+
+    func waitForSettlement() async {
+        await settling?.value
+    }
+
     public func prepare(_ action: Action, on screen: Observation) {
+        settling?.cancel()
+        settling = nil
         active = HistoryScope.request
         switch action {
         case .scroll, .workflow(.scroll), .workflow(.edge): scrolling = true
@@ -218,7 +226,7 @@ public actor WayBack: ActionHistory {
         guard Self.records(result.result.status) else { return }
         future.removeAll()
         let after = Context(manual.value, scrolling: scrolling)
-        // A missing snapshot is a barrier for this step only. Keep earlier history.
+        // A missing snapshot blocks reversal of this and earlier steps.
         var reverse = Reverse.unavailable
         if let before = pending, irreversible == nil {
             reverse = inverse(action, result.result.detail, before, after, change)
@@ -226,6 +234,55 @@ public actor WayBack: ActionHistory {
         past.append(Entry(request: active ?? UUID(), label: irreversible ?? Self.label(action),
                           before: pending ?? after, after: after, reverse: reverse))
         if past.count > 50 { past.removeFirst() }
+
+        // A launch can return before its first window. Navigation can return before the title.
+        // Keep the immediate snapshot until two observations agree. Never delay the next step.
+        switch action {
+        case .openApp, .openSite, .webSearch, .goBack, .workflow(.newTab), .workflow(.visit),
+             .workflow(.link), .workflow(.back), .workflow(.forward): break
+        default: return
+        }
+        guard let before = pending, before.generation == after.generation, after.safe,
+              irreversible == nil else { return }
+        switch reverse {
+        case .quit, .activate, .back, .forward, .closeTab, .closeWindow: break
+        default: return
+        }
+        settling = Task {
+            var samples = Settlement()
+            for delay in [300, 150, 150, 150] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard !Task.isCancelled, manual.value == after.generation else { return }
+                let current = Context(manual.value)
+                guard current.safe, Self.canRefresh(after.app, current.app, initial: after.generation,
+                                                   latest: manual.value),
+                      after.window == nil || after.window == current.window,
+                      after.tab == nil || after.tab == current.tab else { return }
+                if samples.observe(window: current.window, title: current.title, page: current.page,
+                                   tab: current.tab, count: current.tabCount, field: current.field),
+                   let last = past.last {
+                    past[past.count - 1] = Entry(request: last.request, label: last.label, before: before,
+                                                 after: current, reverse: reverse)
+                    return
+                }
+            }
+        }
+    }
+
+    struct Settlement {
+        private var previous: (AXUIElement?, Int?, Int?, AXUIElement?, Int, AXUIElement?)?
+
+        mutating func observe(window: AXUIElement?, title: Int?, page: Int?, tab: AXUIElement?,
+                              count: Int, field: AXUIElement?) -> Bool {
+            let sample = (window, title, page, tab, count, field)
+            defer { previous = sample }
+            guard let previous, window != nil else { return false }
+            return sample == previous
+        }
+    }
+
+    static func canRefresh(_ original: AppIdentity, _ current: AppIdentity, initial: Int, latest: Int) -> Bool {
+        initial == latest && original.isSame(as: current)
     }
 
     private static func label(_ action: Action) -> String {

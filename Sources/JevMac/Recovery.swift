@@ -20,6 +20,8 @@ extension WayBack {
     }
 
     public func recover(_ command: RecoveryCommand, interrupted: UUID?, runner: ActionRunner, mark: Int) async -> String? {
+        if command != .stop { await waitForSettlement() }
+        guard !Task.isCancelled, await runner.mark == mark else { return "Stopped." }
         switch command {
         case .stop: return "Stopped."
         case .explain:
