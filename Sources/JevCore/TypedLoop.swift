@@ -1387,8 +1387,9 @@ extension TypedLoop {
     private static func searches(_ c: Candidate, on seen: Observation) -> Bool {
         guard case .pressEnter = c.action, let field = seen.focusedField, !field.secure else { return false }
         if field.role == "AXSearchField" { return true }
+        // Not "address": that is also a shipping or email address, and Enter there submits a form.
         let names = Set([field.role, field.label ?? "", field.placeholder ?? ""].flatMap(StepCandidates.tokens))
-        return !names.isDisjoint(with: ["search", "find", "filter", "address", "url"])
+        return !names.isDisjoint(with: ["search", "find", "filter", "url"])
     }
 
     /// Enter in a search box and Enter in a message are not the same step.
