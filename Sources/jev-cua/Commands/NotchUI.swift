@@ -59,6 +59,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     private var hint: String?
     private var timer: Timer?
     private var fold: Task<Void, Never>?
+    private var resultFold: Task<Void, Never>?
     private var transient: String?
     /// Set while `transient` says how the panel's request ended: whether it was done.
     private var done: Bool?
@@ -89,7 +90,6 @@ final class NotchWindow: NSObject, OverlayRenderer {
         super.init()
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         panel.isOpaque = false
-        panel.sharingType = .none
         shape.addSubview(answer)
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -174,7 +174,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
         let completed = m.chips.last.flatMap { $0.state == .running ? nil : $0.label }
         let status = m.statusLine.isEmpty ? nil : OverlayText.compactEvidence(m.statusLine)
         let result = m.notice ?? m.help?.first ?? completed ?? status
-        if answer.hasAnswer { previous = result; update(); return }
+        if resultFold != nil || answer.hasAnswer { previous = result; update(); return }
         if m.paused || (!m.engaged && !m.rawText.isEmpty && m.chips.isEmpty && m.notice == nil && m.help == nil) {
             transient = nil
         } else if let result, result != previous, pauseReason == nil || m.notice != nil {
@@ -186,7 +186,22 @@ final class NotchWindow: NSObject, OverlayRenderer {
         update()
     }
 
+    private func scheduleResultFold(seconds: Double) {
+        resultFold?.cancel()
+        resultFold = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(seconds))
+                while let panel = self?.panel, panel.isVisible, panel.frame.contains(NSEvent.mouseLocation) {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch { return }
+            self?.beginRequest()
+        }
+    }
+
     func beginRequest() {
+        resultFold?.cancel()
+        resultFold = nil
         fold?.cancel()
         transient = nil
         done = nil
@@ -195,6 +210,9 @@ final class NotchWindow: NSObject, OverlayRenderer {
     }
 
     func stream(_ text: String, _ labels: [String], _ completed: Int) {
+        fold?.cancel()
+        resultFold?.cancel()
+        resultFold = nil
         answer.stream(text, labels, completed)
         update(animated: false)
     }
@@ -212,39 +230,47 @@ final class NotchWindow: NSObject, OverlayRenderer {
         guard enabled, pauseReason == nil, model.pending == nil, handsFree?.sleeping != true,
               answer.control(words, dryRun: model.dryRun, copy: copy) else { return false }
         heard = false
-        if !answer.hasAnswer { transient = nil; previous = model.notice }
+        if !answer.hasAnswer {
+            resultFold?.cancel()
+            resultFold = nil
+            transient = nil
+            previous = model.notice
+        } else if resultFold != nil {
+            scheduleResultFold(seconds: answer.readingTime)
+        }
         update(animated: false)
         return true
     }
 
     func finish(_ notice: String?, unverified: Bool) {
         heard = false
-        answer.finish()
-        let message = notice ?? ""
-        if message.hasPrefix("Failed:") || message == "Stopped" || message == "Stopped." {
+        fold?.cancel()
+        let message = (notice ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var detail = message
+        done = nil
+        if message == "Stopped" || message == "Stopped." {
             answer.reset()
-            if message.hasPrefix("Stopped") {
-                transient = "Stopped"
-            } else {
-                transient = "Failed"
-                answer.stream(String(message.dropFirst("Failed:".count)).trimmingCharacters(in: .whitespaces), [], 0)
-            }
+            transient = "Stopped"
+            detail = ""
+            done = false
+        } else if message.hasPrefix("Failed:") {
+            transient = "Failed"
+            detail = String(message.dropFirst("Failed:".count)).trimmingCharacters(in: .whitespaces)
             done = false
         } else if unverified || message.hasPrefix("Not checked") || message.hasPrefix("Done, not checked") {
             transient = "Not checked"
-            let detail = message.replacingOccurrences(of: "Done, not checked. ", with: "")
-            if !detail.isEmpty && detail != "Not checked." && detail != "Not checked" && !answer.hasAnswer {
-                answer.stream(detail, [], 0)
+            for prefix in ["Done, not checked", "Not checked"] where message.hasPrefix(prefix) {
+                let suffix = message.dropFirst(prefix.count)
+                detail = String(suffix.drop(while: { ".: ".contains($0) }))
             }
-            done = nil
+        } else if message.isEmpty {
+            transient = "Done"
+            done = true
         } else {
-            if !message.isEmpty && !answer.hasAnswer { answer.stream(message, [], 0) }
-            // Plain notices can also be refusals. Never put a success tick on one.
-            transient = message.isEmpty ? "Done" : message.hasPrefix("Dry run") ? "Dry run" : "Answer"
-            done = message.isEmpty ? true : nil
+            transient = message.hasPrefix("Dry run") ? "Dry run" : answer.hasAnswer ? "Answer" : "Notice"
         }
-        fold?.cancel()
-        if !answer.hasAnswer { scheduleFold(seconds: done == true ? 1.8 : 5) }
+        answer.finish(detail)
+        scheduleResultFold(seconds: answer.hasAnswer ? answer.readingTime : done == true ? 1.8 : 8)
         update()
     }
 
@@ -273,7 +299,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
             color = .systemOrange
             label = "Show"
             action = onClick
-        } else if let notice = model.notice, transient == notice, task == nil, !answer.hasAnswer {
+        } else if let notice = model.notice, transient == notice, task == nil, resultFold == nil, !answer.hasAnswer {
             text = notice
         } else if let pauseReason {
             if pauseExpanded || hovering {
@@ -292,12 +318,16 @@ final class NotchWindow: NSObject, OverlayRenderer {
         } else if answer.hasAnswer && model.engaged && !model.rawText.isEmpty && model.rawText != model.consumed && model.micLoud {
             hearing = true
             text = model.rawText
-        } else if answer.hasAnswer {
+        } else if answer.hasAnswer || (resultFold != nil && answer.hasContent) {
             text = transient ?? "Answer"
             if done == true { glyph = "✓"; color = .systemGreen }
             if done == false { glyph = "!" }
             label = "Close"
-            action = { [weak self] in _ = self?.control("close") }
+            action = { [weak self] in
+                guard let self else { return }
+                if answer.hasAnswer { _ = control("close") }
+                else { beginRequest() }
+            }
         } else if heard {
             hearing = !model.rawText.isEmpty   // the newest words stay in view
             text = model.rawText.isEmpty ? "Got it" : model.rawText

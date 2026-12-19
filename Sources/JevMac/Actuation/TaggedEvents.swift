@@ -401,10 +401,22 @@ enum AppClick {
     }
 }
 
+/// Only the notch opts in. Other panels must keep their ordinary hit testing.
+@MainActor public protocol PointerClickOverlay: AnyObject {
+    func beginPointerClick()
+    func endPointerClick()
+}
+
 /// One click with the user's own pointer, for a spot no other click reaches. The pointer is away for about a tenth of
 /// a second. If the user's hand moves it meanwhile, it stays where they have it.
 enum PointerClick {
-    static func run(at p: ScreenPoint, pid: pid_t, allowed: () -> Bool, post: (CGEvent) -> Void) async throws {
+    @MainActor
+    static func run(at p: ScreenPoint, pid: pid_t, allowed: @Sendable () -> Bool, post: @Sendable (CGEvent) -> Void) async throws {
+        try Task.checkCancellation()
+        let overlays = NSApp?.windows.compactMap { $0 as? PointerClickOverlay } ?? []
+        for overlay in overlays { overlay.beginPointerClick() }
+        defer { for overlay in overlays { overlay.endPointerClick() } }
+
         func place() -> CGPoint? { CGEvent(source: nil)?.location }
         func isThere() -> Bool { place().map { abs($0.x - p.x) <= 2 && abs($0.y - p.y) <= 2 } ?? false }
         func window() throws -> UInt32 {
@@ -429,7 +441,7 @@ enum PointerClick {
         try? await Task.sleep(for: .milliseconds(40))
         guard isThere(), !buttonHeld(), presses() == before else { throw EventSinkError.pointerMoved }
         // Moving there can open something on top of the spot.
-        guard allowed(), (try? window()) == target else {
+        guard !Task.isCancelled, allowed(), (try? window()) == target else {
             post(made[3])
             throw EventSinkError.covered
         }

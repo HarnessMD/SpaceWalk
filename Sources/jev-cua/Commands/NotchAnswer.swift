@@ -1,7 +1,24 @@
 import AppKit
 import JevCore
+import JevMac
 
-final class PassiveNotchPanel: NSPanel {
+final class PassiveNotchPanel: NSPanel, PointerClickOverlay {
+    private var clicks = 0
+    private var wasIgnoring = false
+
+    func beginPointerClick() {
+        if clicks == 0 {
+            wasIgnoring = ignoresMouseEvents
+            ignoresMouseEvents = true
+        }
+        clicks += 1
+    }
+
+    func endPointerClick() {
+        clicks -= 1
+        if clicks == 0 { ignoresMouseEvents = wasIgnoring }
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -12,13 +29,19 @@ final class NotchAnswer: NSView {
     private let scroll = NSScrollView()
     private let body = NSTextField(wrappingLabelWithString: "")
     private let hints = NSTextField(labelWithString: "")
+    private let lineHeight = NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: 14))
     private var answer = ""
+    private var closing = ""
     private var steps = ""
     private var copied: Bool?
     private var dismissed = false
 
     var hasAnswer: Bool { !answer.isEmpty && !dismissed }
-    var hasContent: Bool { hasAnswer || !steps.isEmpty }
+    var hasContent: Bool { hasAnswer || !steps.isEmpty || !closing.isEmpty }
+    var readingTime: Double {
+        let words = (answer + " " + closing).split(whereSeparator: { $0.isWhitespace }).count
+        return min(60, max(10, Double(words) / 3))
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -40,6 +63,7 @@ final class NotchAnswer: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func reset() {
+        closing = ""
         answer = ""
         steps = ""
         body.stringValue = ""
@@ -50,8 +74,11 @@ final class NotchAnswer: NSView {
 
     func stream(_ text: String, _ labels: [String], _ completed: Int) {
         guard !dismissed else { return }
-        if text != answer { copied = nil }
-        answer = text
+        // Checklist-only updates carry empty text.
+        if !text.isEmpty && text != answer {
+            copied = nil
+            answer = text
+        }
         let count = min(labels.count, max(0, completed))
         plan(PlanChecklist(labels.enumerated().map { i, label in
             .init(label, i < count ? .verified : i == count ? .running : .pending)
@@ -76,15 +103,18 @@ final class NotchAnswer: NSView {
         steps = items.isEmpty ? "" : "\(count) of \(items.count) complete\n" + rows.joined(separator: "\n")
     }
 
-    func finish() { steps = "" }
+    func finish(_ detail: String) {
+        steps = ""
+        closing = detail == answer ? "" : detail
+    }
 
     func fit(width: CGFloat) -> CGFloat {
         guard hasContent else { return 0 }
-        let text = [steps, answer].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let text = [steps, answer, closing].filter { !$0.isEmpty }.joined(separator: "\n\n")
         if body.stringValue != text { body.stringValue = text }
         let w = width - 36
         let height = ceil(body.sizeThatFits(NSSize(width: w, height: .greatestFiniteMagnitude)).height)
-        let visible = min(152, height)
+        let visible = min(floor(152 / lineHeight) * lineHeight, height)
         let y: CGFloat = hasAnswer ? 32 : 12
         frame.size = NSSize(width: width, height: visible + y + 4)
         scroll.frame = NSRect(x: 16, y: y, width: w + 4, height: visible)
@@ -107,7 +137,7 @@ final class NotchAnswer: NSView {
         case "read more", "more":
             let clip = scroll.contentView
             let last = max(0, body.frame.height - clip.bounds.height)
-            let next = clip.bounds.minY >= last - 1 ? 0 : min(last, clip.bounds.minY + max(1, clip.bounds.height - 18))
+            let next = clip.bounds.minY >= last - 1 ? 0 : min(last, clip.bounds.minY + max(1, clip.bounds.height - lineHeight))
             clip.scroll(to: NSPoint(x: 0, y: next))
             scroll.reflectScrolledClipView(clip)
         case "copy that":
