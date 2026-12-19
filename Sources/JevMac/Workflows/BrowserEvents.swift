@@ -9,6 +9,15 @@ public enum BrowserAutomation {
     static let systemEvents = "com.apple.systemevents"
     static func allowed(_ id: String) -> Bool { permission(id, ask: false) }
 
+    /// System Events quits when idle, and macOS can't tell whether it is allowed while it isn't running.
+    static func startSystemEvents() async {
+        guard Apps.running(bundleId: systemEvents) == nil,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: systemEvents) else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
+    }
+
     private static func permission(_ id: String, ask: Bool) -> Bool {
         guard [chrome, safari, systemEvents].contains(id), Apps.running(bundleId: id) != nil else { return false }
         let target = NSAppleEventDescriptor(bundleIdentifier: id)
@@ -41,12 +50,7 @@ public enum BrowserAutomation {
         NSApplication.shared.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         for id in missing {
-            if id == systemEvents, Apps.running(bundleId: id) == nil,
-               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = false
-                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
-            }
+            if id == systemEvents { await startSystemEvents() }
             _ = await Task.detached { permission(id, ask: true) }.value
         }
     }
