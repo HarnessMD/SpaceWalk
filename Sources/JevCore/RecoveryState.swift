@@ -27,6 +27,9 @@ struct RecoveryState {
         active = false
         unsafe = unsafe || irreversible
         switch action {
+        // A dispatch may insert text even when verification later fails.
+        case .typeText, .workflow(.type), .workflow(.dictate), .workflow(.fill),
+             .workflow(.paste), .systemWorkflow(.plain): unsafe = true
         case .menuItem, .pressEnter, .clickElement, .pim, .workflow(.button), .workflow(.link): unsafe = true
         default: break
         }
