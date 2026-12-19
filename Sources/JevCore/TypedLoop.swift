@@ -1308,7 +1308,7 @@ extension TypedLoop {
     /// The live brain, when its setting is on. Nil: it could not be reached or had nothing, and `hard` goes on.
     private func live(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
         guard let brain = planner.brain, brain.isOn, RequestTimeline.current?.source != .early, !protected else { return nil }
-        if let stop = await waitForDestination("the next step", mine, mark) { return stop }
+        if let stop = await waitForDestination(nil, mine, mark) { return stop }
         let timeline = RequestTimeline.current, perception = perception, app = app, vision = UserDefaults.standard.bool(forKey: HardModels.vision)
         // What the rules on this Mac ran before they handed over. The model gets the whole request, so it is told, and held to it.
         let before = dispatched
@@ -1378,7 +1378,7 @@ extension TypedLoop {
     /// Whether the app or tab that the last step opened is there. Nil when it opened none, or that was seen to work.
     private func arrived(_ mine: Int, _ mark: Int) async -> Bool? {
         guard destination != nil else { return nil }
-        return await waitForDestination("the next step", mine, mark) == nil
+        return await waitForDestination(nil, mine, mark) == nil
     }
 
     /// Cannot be taken back, so only a check that saw it work counts. Enter in a search box is not one of these.
