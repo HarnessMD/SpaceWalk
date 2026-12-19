@@ -100,7 +100,7 @@ struct BrainRun: Sendable {
             tries += 1
             var events: AsyncStream<BrainEvent>
             do {
-                state.picture = wantsPicture(state.seen) ? await body.picture(front0) : nil
+                state.picture = wantsPicture(state.seen) || namesShared(state.seen) ? await body.picture(front0) : nil
                 events = try await brain.begin(BrainTurn(text: opening(state, front0), voice: voice, picture: state.picture?.jpeg))
             } catch {
                 guard await body.isCurrent(), !(error is CancellationError) else { return .cancelled }
@@ -506,6 +506,14 @@ struct BrainRun: Sendable {
         if named.count < 2 { return true }
         return body.goal.range(of: #"(?i)\b(colou?rs?|picture|image|photo|chart|graph|diagram|drawing|icon|logo|map|looks? like|how .{1,40} looks?|what .{1,40} looks?)\b"#,
                                options: .regularExpression) != nil
+    }
+
+    /// Controls with one name, and the request has a word of it: without the picture the first press is only sent back.
+    private func namesShared(_ o: Observation) -> Bool {
+        let names = o.elements.filter { $0.fromPixels != true && $0.role != "text" && !$0.secure }.map { BrainHands.fold(BrainHands.label($0.text)) }
+        let shared = Set(Dictionary(grouping: names, by: { $0 }).filter { $0.value.count > 1 }.keys.flatMap { $0.split(separator: " ") })
+        let common: Set<Substring> = ["this", "that", "with", "from", "into", "your", "more", "open", "show", "then", "have"]
+        return BrainHands.fold(body.goal).split(separator: " ").contains { $0.count > 3 && !common.contains($0) && shared.contains($0) }
     }
 
     // MARK: Typing
