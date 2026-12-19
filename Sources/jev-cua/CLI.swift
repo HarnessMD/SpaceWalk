@@ -91,6 +91,8 @@ enum Usage {
       live-bench [--model D] [--word-ms N] [--check]   live mode in a dry run: early starts and key-release-to-decision ms
                                       score the trained command picker as the app decides, with no screen, no clicks
                                       and no hosted calls; prints the share decided on the Mac and the decide time
+      brain-check [--provider gemini|openai] [--together] [--drop] [--stop] [--dry] [--wrong]   the live brain from end to end
+                                      against a fake model on this Mac and a screen in memory: no key, no network, no clicks
       help
 
     Outside a virtual machine started with SPACEWALK_LIVE_INPUT=vm-only, say, goal and run are a dry run, and goals and sessions refuse to start.
