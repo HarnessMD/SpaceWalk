@@ -149,7 +149,7 @@ struct TypedLoopTests {
 
     @Test func itStopsAfterTooManySteps() async {
         let screen = TypedScreen([Self.button])
-        #expect(await Self.loop(screen, ScriptedDecider([.pick("scroll_down")]), steps: 4).start("scroll down") == .tooManySteps)
+        #expect(await Self.loop(screen, ScriptedDecider([.pick("scroll_down")]), steps: 4).start("scroll down until the end") == .tooManySteps)
         #expect(screen.state.withLock { $0.ran.count } == 4)
     }
 
