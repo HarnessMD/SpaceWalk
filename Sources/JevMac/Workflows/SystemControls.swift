@@ -18,9 +18,10 @@ extension SystemTask {
                 """
             case .dark(let state):
                 read = "tell application \"System Events\" to tell appearance preferences to set priorValue to dark mode"
-                let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
+                await BrowserAutomation.startSystemEvents()
+                let target = NSAppleEventDescriptor(bundleIdentifier: BrowserAutomation.systemEvents)
                 guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
-                    throw SystemFailure("automation", "System Events automation is unavailable.")
+                    throw SystemFailure("automation", "Allow System Events in SpaceWalk’s Automation settings for dark mode.")
                 }
                 script = """
                 tell application "System Events" to tell appearance preferences

@@ -33,6 +33,9 @@ struct SystemTask {
         var key = key, flags = flags
         if let binding, let shortcuts = UserDefaults.standard.persistentDomain(forName: "com.apple.symbolichotkeys")?["AppleSymbolicHotKeys"] as? [String: Any],
            let entry = shortcuts[String(binding)] as? [String: Any] {
+            if binding == 79 || binding == 81, entry["enabled"] as? Bool != true {
+                throw SystemFailure("shortcut", "Enable Move left or right a space in Keyboard Shortcuts under Mission Control.")
+            }
             guard entry["enabled"] as? Bool == true, let value = entry["value"] as? [String: Any],
                   let keys = value["parameters"] as? [Int], keys.count == 3,
                   let code = CGKeyCode(exactly: keys[1]), let bound = CGEventFactory.key(for: code),

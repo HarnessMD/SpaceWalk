@@ -5,11 +5,30 @@ import ScreenCaptureKit
 
 extension MacPerception {
     /// Read the actual front window even if the task is pinned to another app.
-    public func hardFront() -> LiveFront? {
+    public func hardFront() async -> LiveFront? {
+        // During close/Space transitions the outgoing process can still be
+        // frontmost without a window. Never guess from the next window down.
+        let deadline = Mono.now() + 0.55
+        while !Task.isCancelled, AXIsProcessTrusted() {
+            if let running = NSWorkspace.shared.frontmostApplication, running.processIdentifier != getpid() {
+                guard let id = running.bundleIdentifier, !ContextStore.blocked(id) else { return nil }
+                let pid = running.processIdentifier
+                if Apps.hasKeyboard(pid), AX.element(AX.app(pid), kAXFocusedWindowAttribute) != nil {
+                    return currentFront()
+                }
+            }
+            guard Mono.now() < deadline else { break }
+            try? await Task.sleep(for: .milliseconds(35))
+        }
+        return nil
+    }
+
+    private func currentFront() -> LiveFront? {
         guard let running = NSWorkspace.shared.frontmostApplication, AXIsProcessTrusted(),
               let id = running.bundleIdentifier, !ContextStore.blocked(id) else { return nil }
         let app = AppIdentity(name: running.localizedName ?? "", bundleId: id, pid: running.processIdentifier)
-        guard let window = AX.focusedWindow(AX.app(app.pid)) else { return nil }
+        guard app.pid != getpid(), Apps.hasKeyboard(app.pid),
+              let window = AX.element(AX.app(app.pid), kAXFocusedWindowAttribute) else { return nil }
         let title = AX.string(window, kAXTitleAttribute)
         guard !isPrivate(app, window: window, title: title) else { return nil }
         let field = AX.focusedField(pid: app.pid)
@@ -23,7 +42,7 @@ extension MacPerception {
     public func hardPicture(_ expected: LiveFront) async -> HardPicture? {
         guard UserDefaults.standard.bool(forKey: HardModels.vision), Permissions.screenRecording() == .authorized,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
-              hardFront() == expected, let title = expected.windowTitle, !title.isEmpty,
+              currentFront() == expected, let title = expected.windowTitle, !title.isEmpty,
               let window = AX.focusedWindow(AX.app(expected.app.pid)), let bounds = AX.frame(window) else { return nil }
         let matches = content.windows.filter {
             $0.owningApplication?.processID == expected.app.pid && $0.title == title && $0.windowLayer == 0 &&
@@ -31,7 +50,7 @@ extension MacPerception {
         }
         guard matches.count == 1, let match = matches.first, bounds.width > 0, bounds.height > 0 else { return nil }
         func safe() -> Bool {
-            guard hardFront() == expected, let current = AX.focusedWindow(AX.app(expected.app.pid)),
+            guard currentFront() == expected, let current = AX.focusedWindow(AX.app(expected.app.pid)),
                   CFEqual(current, window), AX.frame(current) == bounds else { return false }
             let walk = AXWalker.walk(pid: expected.app.pid, window: current)
             return !walk.cutShort && !walk.truncated && !walk.hasSecureField

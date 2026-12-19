@@ -15,6 +15,20 @@ struct InputFocus: @unchecked Sendable {
         (AX.string(window, kAXSubroleAttribute) != kAXStandardWindowSubrole || AX.bool(window, kAXMainAttribute) != false)
     }
 
+    /// A page AXPress goes to a specific element. It does not need a text
+    /// insertion point or keyboard focus inside the web area.
+    static func canPressPage(_ window: AXUIElement, app: AppIdentity) -> Bool {
+        guard isKey(window, pid: app.pid), !modal(window),
+              let frame = AX.frame(window),
+              ScreenCapture.windowsOnScreen().contains(where: { $0.pid == app.pid && frame.matches($0.frame) }),
+              !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole }) else { return false }
+        if let field = AX.focusedElement(pid: app.pid) {
+            guard ancestor(field, roles: overlays) == nil,
+                  AX.string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return false }
+        }
+        return true
+    }
+
     private static func owner(_ item: AXUIElement) -> AXUIElement? {
         AX.element(item, kAXWindowAttribute) ?? AX.element(item, kAXTopLevelUIElementAttribute)
     }

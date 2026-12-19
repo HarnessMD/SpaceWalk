@@ -233,8 +233,21 @@ final class ComposeTask {
             throw WritingError.interrupted
         }
         let next = expected.replacingCharacters(in: range, with: text)
-        if focused, let selected = AX.selectedRange(editor) {
-            guard selected.location == caret.location, selected.length == caret.length else { throw WritingError.interrupted }
+        if focused {
+            // Some editors expose the new value before the insertion point.
+            // Wait only for the expected caret, never retarget or replay text.
+            let until = min(deadline, Mono.now() + 0.20)
+            while true {
+                try check()
+                guard AX.focusedElement(pid: app.pid) == editor,
+                      AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
+                if let selected = AX.selectedRange(editor), selected.location == caret.location,
+                   selected.length == caret.length { break }
+                guard wrote, Mono.now() < until else {
+                    throw PIMFailure("caret", "The insertion point changed. Writing stopped.")
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
             if AX.isSettable(editor, kAXSelectedTextAttribute) {
                 guard AXUIElementSetAttributeValue(editor, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { throw WritingError.interrupted }
             } else {
@@ -246,7 +259,7 @@ final class ComposeTask {
                 try await task.edit(.dictate(text))
             }
         } else {
-            guard !focused, AX.setValue(editor, next) else { throw WritingError.interrupted }
+            guard AX.setValue(editor, next) else { throw WritingError.interrupted }
         }
         try await wait { AX.string(editor, kAXValueAttribute) == next }
         expected = next
