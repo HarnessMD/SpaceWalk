@@ -132,6 +132,14 @@ public actor MacExecutor: Executing {
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
                 return outcome(candidate, t0, .failed, reason.detail, .failed, .none, "", "")
             }
+        case .appleMusicSearch(let query):
+            guard let term = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics), !term.isEmpty,
+                  let url = URL(string: "music://music.apple.com/search?term=" + term),
+                  let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music"),
+                  await Apps.open(url: url, inAppAt: app) else {
+                return outcome(candidate, t0, .failed, "Could not search Music", .failed, .none, "", "")
+            }
+            return outcome(candidate, t0, .acknowledged, "Requested Music search", .unknown, .none, "", "")
         case .spotifySearch(let query):
             if let control = candidate.spotifyControl {
                 if control == .nowPlayingPlay || control == .nowPlayingPause {

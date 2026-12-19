@@ -56,7 +56,7 @@ extension StepCandidates {
         }
         guard words.first == "play", words.count > 1 else { return nil }
         let named = words.count > 3 && words.dropLast().last == "on"
-        guard named ? explicit : spotify else { return nil }
+        guard named ? explicit : spotify && Playback.title(raw) != nil else { return nil }
         let query = request.split(whereSeparator: \.isWhitespace).dropFirst().dropLast(named ? 2 : 0).joined(separator: " ")
         guard SlotResolver.hasContent(query) else { return nil }
         let wanted = Set(tokens(query)).subtracting(["by", "the", "feat"])

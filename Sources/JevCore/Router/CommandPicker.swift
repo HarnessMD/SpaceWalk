@@ -7,6 +7,7 @@ public struct PickerResult: Sendable, Equatable {
     public var confidence: Double
     /// The probability that no catalog workflow fits.
     public var noneProbability: Double
+    public var playProbability: Double = 0
     /// The probability that the request asks for several steps.
     public var multi: Double
     public enum RouteHead: Sendable, Equatable { case easy, plan, hard, none }

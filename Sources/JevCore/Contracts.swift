@@ -182,6 +182,7 @@ public enum Action: Codable, Sendable, Equatable {
     case workflow(BrowserEditWorkflow)
     case pim(PIMWorkflow)
     case systemWorkflow(SystemWorkflow)
+    case appleMusicSearch(query: String)
     case spotifySearch(query: String)
     case openFolder(name: String)
     case openFile(query: String, imagesOnly: Bool)
@@ -215,6 +216,7 @@ public enum Action: Codable, Sendable, Equatable {
         case .workflow(let flow): flow.id
         case .pim(let flow): flow.id
         case .systemWorkflow(let flow): flow.id
+        case .appleMusicSearch: "apple_music_search"
         case .spotifySearch: "spotify_search"
         case .openFolder: "open_folder"
         case .openFile: "open_file"
@@ -249,6 +251,7 @@ public enum Action: Codable, Sendable, Equatable {
         case .workflow(let flow): flow.id
         case .pim(let flow): flow.id
         case .systemWorkflow(let flow): flow.id
+        case .appleMusicSearch(let name): "apple_music_search \(name)"
         case .spotifySearch(let name): "spotify_search \(name)"
         case .openFolder(let name): "open_folder \(name)"
         case .openFile(let name, _): "open_file \(name)"
@@ -280,6 +283,7 @@ extension Action {
         case .workflow(let flow): return flow.label
         case .pim(let flow): return flow.label
         case .systemWorkflow(let flow): return flow.label
+        case .appleMusicSearch(let name): return "Search Music for \(name)"
         case .spotifySearch(let name): return "Search Spotify for \(name)"
         case .openFolder(let name): return "Open \(name) in Finder"
         case .openFile(let name, _): return "Find file \(name)"

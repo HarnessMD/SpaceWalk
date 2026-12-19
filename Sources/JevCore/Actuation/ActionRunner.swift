@@ -694,6 +694,7 @@ public actor ActionRunner {
             return { $0.bundleId == "com.apple.systempreferences" }
         case .openFolder: return { $0.bundleId == "com.apple.finder" }
         case .openApp(let id, _): let id = id.lowercased(); return { $0.bundleId.lowercased() == id }
+        case .appleMusicSearch: return { $0.bundleId == "com.apple.Music" }
         case .openSite, .webSearch: return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
         case .pim(.compose): return nil
         case .pim(.join): return { LockedListGate.browserApps.contains($0.bundleId.lowercased()) }
@@ -760,7 +761,7 @@ public actor ActionRunner {
         case .scroll(let lines, _): return (lines < 0 ? "Scroll up" : "Scroll down") + (name(target).map { " in \($0)" } ?? "")
         case .delegate(let c):
             switch c.action {
-            case .workflow, .pim, .systemWorkflow, .spotifySearch: return c.plainWords
+            case .workflow, .pim, .systemWorkflow, .appleMusicSearch, .spotifySearch: return c.plainWords
             case .openFolder(let name): return "Open \(name) in Finder"
             case .openFile(let name, _): return "Find file \(name)"
             case .openApp(_, let app): return "Open \(app)"
