@@ -15,10 +15,16 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    #if AUDIO_FEED
+    static let testAudio = CommandLine.arguments.contains { $0 == "--audio-feed" || $0.hasPrefix("--audio-feed=") }
+    #endif
     /// EOF (including Force Quit) is terminal. Only a crash signal requests a restart.
     @MainActor private static var monitor: Process?
     @MainActor private static var quitPipe: Pipe?
     @MainActor private static func monitorExit(log: RunLog) {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
         guard monitor == nil else { return }
         let helper = Process(), pipe = Pipe()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -208,6 +214,15 @@ enum Run {
         let dryRun = executor.mode == .dryRun
 
         let audio = AudioInput()
+        #if AUDIO_FEED
+        if Run.testAudio {
+            guard let path = args.string("audio-feed"), !path.isEmpty, args.flag("panel"),
+                  !args.flag("no-overlay"), (args.string("ui") ?? "notch") == "notch" else {
+                throw UsageError("Test audio requires a private folder and the notch panel.")
+            }
+            try audio.useTestAudio(folder: URL(fileURLWithPath: path), log: log)
+        }
+        #endif
         let speakEnabled = args.flag("no-speak") ? false : (args.flag("speak") ? true : Speaker.enabledByDefault)
         let speaker = Speaker(audio: audio, enabled: speakEnabled)
         let style: RunUI.Style = args.flag("no-overlay") ? .none : (RunUI.Style(rawValue: args.string("ui") ?? "notch") ?? .notch)
@@ -1072,6 +1087,7 @@ final class RunUI: NSObject {
     /// the request's first stage takes over. Nothing may follow (only noise was heard), so it lapses by itself.
     func heard(keyUp up: TimeInterval) {
         guard !closed, !suspended, let notch = renderer as? NotchWindow else { return }
+        speechEnd = up
         notch.heard = true
         let ms = (Mono.now() - up) * 1000
         RequestTimeline.heard(keyUp: up, ms: ms)
@@ -1097,7 +1113,26 @@ final class RunUI: NSObject {
         default: nil
         }
         notch.checklist = notch.task == nil ? nil : plan?.line
-        if was != nil, activity == .ready { loop?.answered(); notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
+        if let task = notch.checklist ?? notch.task {
+            if task != lastStage {
+                if was == nil { speechEnd = lastLoud ?? speechEnd }
+                recordNotch(task, state: "working", code: "step")
+            }
+            lastStage = task
+        } else {
+            lastStage = nil
+        }
+        if was != nil, activity == .ready {
+            loop?.answered()
+            notch.finish(host.notice, unverified: host.hasUnverifiedStep)
+            if let notice = host.notice {
+                if notice != model.notice { recordNotice(notice) }
+            } else {
+                recordNotch(host.hasUnverifiedStep ? "Not checked" : "Done",
+                            state: host.hasUnverifiedStep ? "not_checked" : "done", code: "finished")
+            }
+            speechEnd = nil
+        }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
@@ -1121,6 +1156,7 @@ final class RunUI: NSObject {
 
     func apply(_ st: VoiceLoop.Status) {
         guard !closed else { return }
+        if !st.holdToTalk { lastLoud = st.lastLoudAt }
         model.rawText = st.text; model.listening = st.listening; model.micLoud = st.micLoud; model.level = st.level
         model.holdToTalk = st.holdToTalk
         if st.forMe { model.engaged = true }
@@ -1191,7 +1227,33 @@ final class RunUI: NSObject {
         }
     }
 
+    private var lastLoud: TimeInterval?
+    private var speechEnd: TimeInterval?
+    private var lastStage: String?
+
+    // Emit only constants from this list. Dynamic steps and details never cross the log boundary.
+    private func recordNotch(_ text: String, state: String, code: String) {
+        guard !suspended, !closed, renderer is NotchWindow else { return }
+        let fixed = ["Thinking…", "Looking…", "Checking…", "Trying a better plan", "Working",
+                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Not checked", "Not checked.", "Done"]
+        var fields: [String: JSONValue] = ["state": .string(state)]
+        if let sentence = fixed.first(where: { $0 == text }) { fields["text"] = .string(sentence) }
+        else { fields["code"] = .string(code) }
+        if let end = RequestTimeline.current?.origin ?? speechEnd ?? lastLoud {
+            fields["ms"] = .number(max(0, (Mono.now() - end) * 1000).rounded())
+        }
+        trace?("notch", fields)
+    }
+
+    private func recordNotice(_ text: String) {
+        let failed = text.hasPrefix("Failed") || text == "Say SpaceWalk first"
+        let unchecked = text.hasPrefix("Not checked") || text.hasPrefix("Done, not checked")
+        let state = failed ? "failed" : unchecked ? "not_checked" : text == "Got it" ? "working" : "done"
+        recordNotch(text, state: state, code: failed ? "failure_detail" : "notice")
+    }
+
     private func show(notice text: String) {
+        recordNotice(text)
         model.notice = text
         noticeClear?.cancel()
         noticeClear = Task { [weak self] in
@@ -1237,7 +1299,11 @@ final class RunUI: NSObject {
             return i
         }
         _ = add("Show panel", #selector(showPanel), tag: 10)
+        #if AUDIO_FEED
+        if !Run.testAudio { menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() }) }
+        #else
         menu.addItem(WorkflowWindow.menuItem { [weak self] in self?.quit() })
+        #endif
         _ = add("Live actions", #selector(toggleLive), tag: 13)
         _ = add("Decision model…", #selector(showDecisionSettings), tag: 11, key: ",")
         add("Switch decision model", nil, tag: 12).submenu = NSMenu()
@@ -1312,7 +1378,13 @@ final class RunUI: NSObject {
     @objc private func undoLast() { Task { [weak self] in await self?.session?.undoLast() } }
     @objc private func toggleSpeak() { speaker.enabled.toggle() }
     @objc private func toggleSounds() { speaker.soundsEnabled.toggle() }
-    @objc private func toggleOverlay() { guard let r = renderer, !suspended, handsFree?.mode != .always else { return }; r.isVisible ? r.hide() : r.show() }
+    @objc private func toggleOverlay() {
+        #if AUDIO_FEED
+        guard !Run.testAudio else { return }
+        #endif
+        guard let r = renderer, !suspended, handsFree?.mode != .always else { return }
+        r.isVisible ? r.hide() : r.show()
+    }
     @objc private func toggleShowAll() {
         showAllSpeech.toggle()
         UserDefaults.standard.set(showAllSpeech, forKey: Self.showAllSpeechKey)

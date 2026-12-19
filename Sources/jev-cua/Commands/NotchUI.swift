@@ -261,6 +261,13 @@ final class NotchWindow: NSObject, OverlayRenderer {
             label = "Mute"
             action = onMute
         }
+        #if AUDIO_FEED
+        if Run.testAudio {
+            off = false
+            hearing = false
+            text = text.map { "Test audio · " + $0 } ?? "Test audio"
+        }
+        #endif
         let mode = handsFree?.mode
         let watching = mode == .always
         let blocked = watching && handsFree?.screenPaused == true && handsFree?.sleeping != true

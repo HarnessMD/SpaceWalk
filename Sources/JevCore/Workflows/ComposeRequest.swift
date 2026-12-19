@@ -29,7 +29,13 @@ public struct ComposeRequest: Codable, Equatable, Sendable {
             || (target == "Messages" && bundle == "com.apple.MobileSMS"))
     }
 
+    /// Only navigation to an inbox or a new editor is independent of the current screen.
+    public var opensMail: Bool {
+        mail && !reply && !forward && !selection && id != "gmail.send"
+    }
+
     public func canStart(on screen: Observation) -> Bool {
+        if opensMail { return screen.app.pid > 0 && screen.app.bundleId != Config.lockScreenBundleId }
         guard !screen.unavailable, !target.isEmpty else { return false }
         guard screen.localOnly else { return true }
         return matchesPrivateDestination(in: screen.app.bundleId) && !screen.blackedOut
