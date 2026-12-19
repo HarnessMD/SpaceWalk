@@ -34,6 +34,7 @@ public actor TypedLoop {
     public enum End: Sendable, Equatable {
         case done
         case notChecked
+        case skipped(String)
         /// The site the words ask for is already in front, before any step ran.
         case alreadyOpen
         case closeUnavailable(String)
@@ -91,10 +92,48 @@ public actor TypedLoop {
     private var protected = false
     private var dispatched: Set<String> = []
 
+    private var destination: DestinationCheck?
+
+    /// Recheck only the destination, before selecting or executing a dependent step.
+    private func waitForDestination(_ next: @autoclosure () -> String, _ mine: Int, _ mark: Int) async -> End? {
+        guard let check = destination else { return nil }
+        let deadline = Mono.now() + 3
+        while Mono.now() < deadline {
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            if await check.ready(deadline), Mono.now() <= deadline {
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                destination = nil
+                pendingReadback = nil
+                if let last = history.last, last.result == "unknown" {
+                    history[history.count - 1] = .init(id: last.id, target: last.target, result: "verified")
+                }
+                await perception.invalidate()
+                return nil
+            }
+            do { try await Task.sleep(for: .milliseconds(45)) } catch { return .cancelled }
+        }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        return because("destination_unchecked", .skipped(next()))
+    }
+
     private func run(_ pick: Pick) async -> ExecutionOutcome {
         let mine = epoch
         let outcome = await execute(pick)
-        guard mine == epoch, hardPlanner != nil else { return outcome }
+        guard mine == epoch else { return outcome }
+        if !dryRun(), outcome.result.status == .acknowledged, outcome.verification.outcome == .unknown {
+            switch pick.candidate.action {
+            case .openApp(let bundle, let name):
+                destination = outcome.destination ?? DestinationCheck { [perception] _ in
+                    let front = await perception.observeApp(nil)
+                    return !front.unavailable && (bundle.isEmpty ? front.app.name == name : front.app.bundleId == bundle)
+                }
+            case .workflow(.newTab), .workflow(.reopen), .workflow(.close), .workflow(.title), .workflow(.number), .workflow(.cycle):
+                // App identity alone cannot disambiguate tabs.
+                destination = outcome.destination ?? DestinationCheck { _ in false }
+            default: break
+            }
+        }
+        guard hardPlanner != nil else { return outcome }
         let seen = pick.observation
         protected = protected || seen.localOnly || ContextStore.blocked(seen.app.bundleId)
         let failed = outcome.verification.outcome == .failed
@@ -183,7 +222,7 @@ public actor TypedLoop {
         guard let raw = RequestGuard.resolved(transcript) else { words = nil; return .cancelled }
         words = raw
         shown = []
-        history = []; pendingReadback = nil; miss = nil; protected = false; dispatched = []
+        history = []; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
         let mine = epoch, dry = dryRun()
         running += 1
         let request = Task {
@@ -208,7 +247,7 @@ public actor TypedLoop {
         if end == .cancelled {
             RequestTimeline.current?.note(why: mine != epoch ? "superseded" : SpeechTiming.current?.cancelled == true ? "kept_speaking" : Task.isCancelled ? "task_cancelled" : "interrupted")
         }
-        if mine == epoch { pendingReadback = nil }
+        if mine == epoch { destination = nil; pendingReadback = nil }
         running -= 1
         if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, end != .tooSlow, end != .timedOut, !shown.isEmpty else { return end }
@@ -463,6 +502,7 @@ public actor TypedLoop {
         if multiple, decider is EverydayDecider, !(planner is RulePlanner), let planned = await planWhole(goal, mine, dry, mark) { return planned }
         for clause in multiple ? clauses : [goal] {
             guard mine == epoch, !Task.isCancelled else { return .cancelled }
+            if let stop = await waitForDestination(clause, mine, mark) { return stop }
             end = await go(clause, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress)
             // A dry run shows each clause in turn: nothing ran, so the next clause has nothing to wait on.
             let shownStep = if dry, case .shown = end { true } else { false }
@@ -658,6 +698,7 @@ public actor TypedLoop {
         }
         var since = input
         while true {
+            if let stop = await waitForDestination(workflow?.label ?? "the next step", mine, mark) { return stop }
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
@@ -1166,6 +1207,7 @@ extension TypedLoop {
         var end = End.stuck
         for part in parts {
             guard await isCurrent(mine, mark) else { return .cancelled }
+            if let stop = await waitForDestination(part, mine, mark) { return stop }
             if let title = Playback.title(part) {
                 end = await play(title, mine, dry, Mono.now(), mark)
             } else if MailRoute.takesWhole(part), let route = MailRoute.match(part) {
@@ -1314,6 +1356,13 @@ extension TypedLoop {
                     case .stopped: return .cancelled
                     case .failed(let why, let step):
                         if why.hasSuffix(":not_checked") { return .notChecked }
+                        // A repeated proposal says nothing about whether the whole goal is complete.
+                        // Preserve the evidence for the step and stop without retrying or claiming failure.
+                        if why.hasSuffix(":already_ran"), history.last?.canFinish == true {
+                            record("hard_already_ran")
+                            timeline?.renote(why: "hard_already_ran")
+                            return .notChecked
+                        }
                         if why.hasSuffix(":unchanged"), pendingReadback != nil {
                             // Let the next fresh look resolve delayed feedback, without dispatching again.
                             miss = nil
@@ -1398,6 +1447,9 @@ extension TypedLoop {
         let candidate = Candidate(id: "hard", snapshotId: seen.snapshotId, action: action, targetElementId: target,
                                   payload: span == nil ? nil : value, expectedPostcondition: "verified screen change",
                                   label: target.flatMap { seen.element(id: $0)?.text })
+        if Self.irreversible(candidate, on: seen), current.windowTitle != front.windowTitle {
+            return .missed(why: "title_changed")
+        }
         guard !replays(candidate, on: seen) else { return .missed(why: "already_ran") }
         if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .stop }
         guard await isCurrent(mine, mark) else { return .stop }
@@ -1412,6 +1464,12 @@ extension TypedLoop {
         }
         if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
         if outcome.verification.outcome == .unknown {
+            if destination != nil {
+                if let stop = await waitForDestination("the next step", mine, mark) {
+                    return stop == .cancelled ? .stop : .missed(why: "not_checked")
+                }
+                return .verified(app: nil, host: nil)
+            }
             // A generic screen change cannot confirm a send or delete.
             if pendingReadback == nil { return .missed(why: "not_checked") }
             _ = await settle(from: nil, mine)
@@ -1661,6 +1719,10 @@ extension TypedLoop {
     /// takes them (an app, a site shortcut) or, for a step no route runs, to the decider.
     private func runPlanStep(_ goal: String, _ step: PlanStep, _ refs: PlanReferences, _ attempt: Int, _ mine: Int, _ dry: Bool, _ mark: Int) async -> StepOutcome {
         guard await isCurrent(mine, mark) else { planStepEnd = .cancelled; return .stop }
+        if let stop = await waitForDestination(Self.planLabel(step), mine, mark) {
+            planStepEnd = stop
+            return .stop
+        }
         var progress = Progress()
         let timeline = RequestTimeline.current
         let end: End

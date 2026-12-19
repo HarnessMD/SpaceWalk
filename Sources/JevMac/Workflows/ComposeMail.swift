@@ -57,8 +57,8 @@ extension ComposeTask {
                   let send = try button(web, "send") else { throw WritingError.interrupted }
             try check()
             guard let editor, AX.focusedElement(pid: app.pid).map({ CFEqual($0, editor) }) == true,
-                  AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-            try await checkSent(editor)
+                  AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
+            try await pressSend(send, editor: editor)
             return
         }
         if plan.reply || plan.forward {
@@ -169,11 +169,16 @@ extension ComposeTask {
             }) != nil else { throw PIMFailure("recipient", "Couldn’t verify the recipient. The message remains a draft.") }
         }
         try check()
-        guard AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-        try await checkSent(editor)
+        guard AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
+        try await pressSend(send, editor: editor)
     }
 
-    private func checkSent(_ editor: AXUIElement) async throws {
+    private func pressSend(_ button: AXUIElement, editor: AXUIElement) async throws {
+        switch AXUIElementPerformAction(button, kAXPressAction as CFString) {
+        case .success: break
+        case .cannotComplete: throw UncheckedInput()
+        default: throw WritingError.interrupted
+        }
         do {
             try await wait {
                 AX.string(editor, kAXValueAttribute) == "" ||

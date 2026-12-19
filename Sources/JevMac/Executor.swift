@@ -94,9 +94,11 @@ public actor MacExecutor: Executing {
                 default: break
                 }
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
-            } catch is UncheckedInput {
+            } catch let input as UncheckedInput {
                 await (resolver as? MacPerception)?.changedWindow()
-                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .snapshotDiff, "", "")
+                var result = outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .snapshotDiff, "", "")
+                result.destination = input.destination
+                return result
             } catch {
                 let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
@@ -352,7 +354,15 @@ public actor MacExecutor: Executing {
             return outcome(c, t0, .failed, "Couldn’t open the app.", .failed, .frontmostApp, "", "")
         }
         await (resolver as? MacPerception)?.changedWindow()
-        return outcome(c, t0, .acknowledged, "activation requested", .unknown, .frontmostApp, Apps.frontmost().name, "observe again")
+        var result = outcome(c, t0, .acknowledged, "activation requested", .unknown, .frontmostApp, Apps.frontmost().name, "observe again")
+        result.destination = DestinationCheck { deadline in
+            let app = Apps.frontmost()
+            guard bundleId.isEmpty ? app.name.caseInsensitiveCompare(name) == .orderedSame : app.bundleId == bundleId else { return false }
+            return await InputFocus.acquire(app, page: false, settling: true, enabled: {
+                self.mode == .live && Mono.now() < deadline && Apps.frontmost().isSame(as: app)
+            }) != nil
+        }
+        return result
     }
 
     /// Rows in the note list of the focused Notes window: the biggest outline, table, or list

@@ -45,14 +45,15 @@ extension PIMTask {
             end repeat
             set draftID to id of draftItem
             if not frontmost or name of front window does not start with draftSubject then return false
-            if not (send draftItem) then return false
+            log "spacewalk-send-started"
+            if not (send draftItem) then return "unchecked"
             repeat 10 times
                 if not (exists outgoing message id draftID) then return true
                 delay 0.04
             end repeat
             return "unchecked"
             """)
-            if result == "unchecked\n" { throw UncheckedInput() }
+            if result != "false\n", result != "true\n" { throw UncheckedInput() }
             guard result == "true\n" else { throw PIMFailure("send", "Mail didn’t accept the send request.") }
         default: throw PIMFailure("wrong_action")
         }

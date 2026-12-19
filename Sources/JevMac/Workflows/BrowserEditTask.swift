@@ -2,7 +2,9 @@ import AppKit
 import JevCore
 
 /// The input was posted, but its result can't be read. Never retry it as a failed dispatch.
-struct UncheckedInput: Error {}
+struct UncheckedInput: Error {
+    var destination: DestinationCheck? = nil
+}
 
 struct WorkflowFailure: Error {
     let token: String
@@ -11,7 +13,8 @@ struct WorkflowFailure: Error {
 }
 
 /// One front window, one action, bounded readback. A timeout never causes a second dispatch.
-struct BrowserEditTask {
+// As in InputFocus, the retained AX window handle is immutable.
+struct BrowserEditTask: @unchecked Sendable {
     let app: AppIdentity
     let window: AXUIElement
     let enabled: @Sendable () -> Bool
