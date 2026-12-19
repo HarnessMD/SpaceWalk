@@ -234,9 +234,9 @@ public actor HostedCostTracker {
     }
 
     // Use the configured provider rates. Reserve before dispatch and retain the estimate on transport failure.
-    func reserveHard(bytes: Int, backend: DeciderBackendID, vision: Bool) -> HardReservation? {
+    func reserveHard(bytes: Int, backend: DeciderBackendID, vision: Bool, outputLimit: Int) -> HardReservation? {
         rolloverIfNeeded()
-        let estimate = (Double(bytes) * backend.pricePerMillionInputTokensUSD + 1024 * backend.pricePerMillionOutputTokensUSD) / 1_000_000
+        let estimate = (Double(bytes) * backend.pricePerMillionInputTokensUSD + Double(outputLimit) * backend.pricePerMillionOutputTokensUSD) / 1_000_000
         guard dailySpendUSD + estimate <= Double(dailyCapCents) / 100, !vision || visionSpendUSD + estimate <= 1 else { return nil }
         dailySpendUSD += estimate
         if vision { visionSpendUSD += estimate }

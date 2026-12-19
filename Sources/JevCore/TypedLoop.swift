@@ -86,6 +86,7 @@ public actor TypedLoop {
     private let app: @Sendable () async -> AppIdentity?
     private let execute: Run
     private var history: [HardContext.Step] = []
+    private var acted = false
     // A late change can confirm the last acknowledged input on the next planning look.
     private var pendingReadback: Observation?
     private var miss: HardContext.Step?
@@ -191,6 +192,7 @@ public actor TypedLoop {
         pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
             && !Self.irreversible(pick.candidate, on: seen) ? seen : nil
         history.append(step)
+        if !dryRun(), outcome.result.status == .acknowledged { acted = true }
         if hardPlanner?.brain?.isOn == true {
             // A step that was refused did not run and may be tried again, unless it cannot be taken back.
             if outcome.result.status == .acknowledged || Self.final(pick.candidate, on: seen) { dispatched.insert(Self.liveKey(pick.candidate, on: seen)) }
@@ -285,7 +287,7 @@ public actor TypedLoop {
         words = raw
         recovery.begin(raw)
         shown = []
-        history = []; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
+        history = []; acted = false; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
         ran = []; withoutBrain = false
         let mine = epoch, dry = dryRun()
         running += 1
@@ -1529,6 +1531,7 @@ extension TypedLoop {
         func failure(_ reason: String, _ sentence: String) -> End {
             record(reason)
             timeline?.renote(why: reason)
+            if acted { return .notChecked }
             notice("Failed: " + sentence)
             return .failed(sentence)
         }
@@ -1573,7 +1576,7 @@ extension TypedLoop {
                     reasonCode = "hard_front_changed"
                     guard let current = await planner.front(), current.sameWindow(as: front),
                           current.focusedRole == front.focusedRole, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
-                    reasonCode = "hard_invalid_reply"
+                    reasonCode = "hard_request_setup"
                     let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if reply.done {
@@ -1582,6 +1585,11 @@ extension TypedLoop {
                             throw HardFailure.invalid
                         }
                         return .done
+                    }
+                    if reply.actions.isEmpty {
+                        record("hard_blocked")
+                        timeline?.renote(why: "hard_blocked")
+                        return acted ? .notChecked : .stuck
                     }
                     guard history.count < cap else { return limited() }
                     let steps = reply.actions.map { PlanStep(id: $0.action.rawValue, slots: ["value": $0.value]) }
@@ -1635,11 +1643,13 @@ extension TypedLoop {
                 catch HardFailure.budget { throw HardFailure.budget }
                 catch {
                     guard await isCurrent(mine, mark) else { return .cancelled }
-                    if case HardFailure.service = error { reasonCode = "hard_service" }
-                    if error is URLError { reasonCode = "hard_transport" }
-                    if second { return failure(reasonCode, "SpaceWalk couldn’t finish that request.") }
+                    let issue = error as? HardIssue
+                    if let issue { reasonCode = "hard_" + issue.rawValue }
+                    if second || issue?.retryable == false || reasonCode == "hard_request_setup" {
+                        return failure(reasonCode, "SpaceWalk couldn’t finish that request.")
+                    }
                     record(reasonCode)
-                    if history.count == before && miss == nil { miss = .init(id: "plan", target: nil, result: "invalid_reply") }
+                    // A reply error does not invalidate evidence from a completed step.
                     second = true
                     stage("Trying a better plan")
                 }
