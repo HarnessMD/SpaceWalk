@@ -445,6 +445,32 @@ public actor TypedLoop {
                 return await runLocal(parts, mine, dry, input, mark)
             }
             let command = StepCandidates.tokens(SpokenCommand.shortcut(goal))
+            // A whole close command must also beat the older picker without a route head.
+            // Use the normal browser workflow, including its last-tab and pending-edit checks.
+            if BrowserEditWorkflow.match(goal) == .close || command == ["close", "this", "tab"] {
+                var progress = Progress()
+                let end = await go("close this tab", mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+                return end == .done && destination != nil ? .notChecked : end
+            }
+            if let verb = command.first, ["quit", "close", "quick", "quite", "quiet", "clothes"].contains(verb),
+               command.count > 1, !hasSecondCommand(goal) {
+                let seen = await perception.observeApp(await app())
+                let exact = verb == "quit" || verb == "close"
+                // Repair sound-alikes only after voice admission, for the full name of
+                // the running front app. Never infer an app from a partial name or room talk.
+                let voice = RequestTimeline.current?.source
+                let repair = (voice == .handsFree || voice == .hold) && seen.app.pid > 0
+                    && command.dropFirst().elementsEqual(StepCandidates.tokens(seen.app.name))
+                if exact || repair {
+                    let words = exact ? goal : "quit " + seen.app.name
+                    if let candidate = StepCandidates.closeRequest(words, apps: apps, screen: seen)?.first,
+                       case .closeApp(let bundle, _) = candidate.action, exact || bundle == seen.app.bundleId,
+                       !seen.unavailable, seen.app.bundleId != Config.lockScreenBundleId {
+                        return await localStep(candidate, on: seen, tier: "local_shortcut",
+                                               steps: [candidate.plainWords], mine, dry, mark)
+                    }
+                }
+            }
             if Playback.withdrawn(command) { return .cancelled }
             if Playback.game(command) { return noMatch() }
             if command == ["play"] || command == ["play", "it"] {
@@ -477,7 +503,6 @@ public actor TypedLoop {
                 guard mine == epoch, !Task.isCancelled else { return .cancelled }
             }
             if !exact, picker.isLoading {
-                if RequestTimeline.current?.source == .handsFree { return .cancelled }
                 let reason = "SpaceWalk is still starting. Try again in a moment."
                 notice("Failed: " + reason)
                 return .failed(reason)
@@ -1229,8 +1254,10 @@ extension TypedLoop {
     }
 
     private func noMatch() -> End {
-        if RequestTimeline.current?.source == .handsFree { return because("picker_none", .cancelled) }
-        if hardPlanner?.brain?.isOn == true, !withoutBrain { return escalate("picker_none") }
+        // Room speech is filtered before submission. An accepted command needs a visible result.
+        if RequestTimeline.current?.source != .handsFree, hardPlanner?.brain?.isOn == true, !withoutBrain {
+            return escalate("picker_none")
+        }
         let sentence = "SpaceWalk didn’t find anything it can do for that."
         notice("Failed: " + sentence)
         return because("picker_none", .failed(sentence))
@@ -1568,7 +1595,17 @@ extension TypedLoop {
                         miss = .init(id: step?.id ?? "plan", target: step?.id == "click" ? step?.slots["value"] : nil, result: why)
                         throw HardFailure.invalid
                     }
-                } catch HardFailure.privateScreen { throw HardFailure.privateScreen }
+                } catch HardFailure.privateScreen {
+                    // The window can disappear during a tab change. Never retry a click
+                    // or claim it failed just because its readback is unavailable.
+                    if let last = history.last, last.id == "click_element", pendingReadback != nil || last.result == "changed",
+                       reasonCode == "hard_front_unavailable" || reasonCode == "hard_observation_withheld" {
+                        guard await isCurrent(mine, mark) else { return .cancelled }
+                        timeline?.renote(why: reasonCode)
+                        return .notChecked
+                    }
+                    throw HardFailure.privateScreen
+                }
                 catch HardFailure.missingKey { throw HardFailure.missingKey }
                 catch HardFailure.budget { throw HardFailure.budget }
                 catch {

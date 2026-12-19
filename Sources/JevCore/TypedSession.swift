@@ -167,7 +167,7 @@ public actor TypedSession: Replanning {
             log?.log("timeline", timeline.fields(end: token, why: why, dryRun: dry))
             if let sentence = Self.sentence(for: end) {
                 switch end {
-                case .shown, .alreadyOpen, .notChecked, .skipped: onEvent(.notice(sentence))
+                case .shown, .alreadyOpen, .notChecked, .skipped, .cancelled: onEvent(.notice(sentence))
                 default: onEvent(.notice("Failed: " + sentence.split(whereSeparator: { $0.isNewline }).joined(separator: " ")))
                 }
             }
@@ -211,10 +211,11 @@ public actor TypedSession: Replanning {
     }
 
     /// What the panel says about a request that did not get done. Nil when there is nothing to add: it is
-    /// done, the failed step has said why, or the user stopped it.
+    /// done or the failed step has said why.
     static func sentence(for end: TypedLoop.End) -> String? {
         switch end {
-        case .done, .failed, .cancelled: nil
+        case .done, .failed: nil
+        case .cancelled: "Stopped."
         case .shown(let steps): "Dry run, nothing was sent. " + steps.enumerated().map { "\($0.offset + 1). \($0.element)." }.joined(separator: " ")
         case .alreadyOpen: "It's already open."
         case .closeUnavailable(let reason): reason
