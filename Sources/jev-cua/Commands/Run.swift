@@ -1263,7 +1263,7 @@ final class RunUI: NSObject {
     private func recordNotch(_ text: String, state: String, code: String) {
         guard !suspended, !closed, renderer is NotchWindow else { return }
         let fixed = ["Thinking…", "Looking…", "Checking…", "Trying a better plan", "Working",
-                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Not checked", "Not checked.", "Done"]
+                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Stopped.", "Not checked", "Not checked.", "Done"]
         var fields: [String: JSONValue] = ["state": .string(state)]
         if let sentence = fixed.first(where: { $0 == text }) { fields["text"] = .string(sentence) }
         else { fields["code"] = .string(code) }

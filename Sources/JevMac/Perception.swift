@@ -17,15 +17,25 @@ public protocol ElementResolving: Sendable {
 /// Which app is in front, and which is running under a pid. Tests put their own apps here.
 public struct AppLookup: Sendable {
     public var frontmost: @Sendable () -> AppIdentity
+    public var regularApps: @Sendable () -> [AppIdentity] = { [] }
     public var running: @Sendable (pid_t) -> AppIdentity?
 
     public init(frontmost: @escaping @Sendable () -> AppIdentity, running: @escaping @Sendable (pid_t) -> AppIdentity?) {
         self.frontmost = frontmost; self.running = running
     }
 
-    public static let live = AppLookup(frontmost: { Apps.frontmost() }, running: { pid in
-        NSRunningApplication(processIdentifier: pid).flatMap { $0.isTerminated ? nil : AppIdentity(name: $0.localizedName ?? "?", bundleId: $0.bundleIdentifier ?? "", pid: pid) }
-    })
+    public static let live: AppLookup = {
+        var lookup = AppLookup(frontmost: { Apps.frontmost() }, running: { pid in
+            NSRunningApplication(processIdentifier: pid).flatMap { $0.isTerminated ? nil : AppIdentity(name: $0.localizedName ?? "?", bundleId: $0.bundleIdentifier ?? "", pid: pid) }
+        })
+        lookup.regularApps = {
+            NSWorkspace.shared.runningApplications.compactMap { app in
+                guard app.activationPolicy == .regular, !app.isTerminated, let name = app.localizedName else { return nil }
+                return AppIdentity(name: name, bundleId: app.bundleIdentifier ?? "", pid: app.processIdentifier)
+            }
+        }
+        return lookup
+    }()
 }
 
 /// The front or pinned app, its focused field, and the AX walk (Phase 4), cached for `snapshotTtlMs` and
@@ -183,6 +193,8 @@ public actor MacPerception: Perceiving, ElementResolving {
         guard watching, inRequest, !protected, allowedWindow(apps.frontmost()) != nil else { return [] }
         return history.context(for: words)
     }
+
+    public func regularApps() async -> [AppIdentity] { apps.regularApps() }
 
     /// Launching or quitting by bundle id needs no window contents or element references.
     public func observeApp(_ pinned: AppIdentity?) async -> Observation {

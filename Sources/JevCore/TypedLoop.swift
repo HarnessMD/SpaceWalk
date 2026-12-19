@@ -445,6 +445,40 @@ public actor TypedLoop {
                 return await runLocal(parts, mine, dry, input, mark)
             }
             let command = StepCandidates.tokens(SpokenCommand.shortcut(goal))
+            // A whole close command must also beat the older picker without a route head.
+            // Use the normal browser workflow, including its last-tab and pending-edit checks.
+            if BrowserEditWorkflow.match(goal) == .close || command == ["close", "this", "tab"] {
+                var progress = Progress()
+                let end = await go("close this tab", mine, dry, input, mark, &progress, mode: .words(tier: "local_shortcut"))
+                return end == .done && destination != nil ? .notChecked : end
+            }
+            if let verb = command.first, ["quit", "close", "quick", "quite", "clothes"].contains(verb),
+               command.count > 1, !hasSecondCommand(goal) {
+                let seen = await perception.observeApp(await app())
+                if verb == "quit" || verb == "close" {
+                    if let candidate = StepCandidates.closeRequest(goal, apps: apps, screen: seen)?.first,
+                       !seen.unavailable, seen.app.bundleId != Config.lockScreenBundleId {
+                        return await localStep(candidate, on: seen, tier: "local_shortcut",
+                                               steps: [candidate.plainWords], mine, dry, mark)
+                    }
+                } else if let voice = RequestTimeline.current?.source, voice == .handsFree || voice == .hold {
+                    // "quiet music" asks for less sound. For admitted sound-alikes, match
+                    // the full running name only, never an installed alias or a partial name.
+                    let matches = await perception.regularApps().filter {
+                        command.dropFirst().elementsEqual(StepCandidates.tokens($0.name))
+                    }
+                    // No such app: "quick note buy milk" is a request of its own and goes on below.
+                    if let target = matches.first {
+                        guard matches.count == 1, target.pid > 0,
+                              StepCandidates.mayClose(target.bundleId), !seen.unavailable,
+                              seen.app.bundleId != Config.lockScreenBundleId else { return unmatched() }
+                        let entry = Config.AppEntry(option: "", name: target.name, bundleId: target.bundleId, spoken: "")
+                        let candidate = StepCandidates.quitCandidate(entry, on: seen)
+                        return await localStep(candidate, on: seen, tier: "local_shortcut",
+                                               steps: [candidate.plainWords], mine, dry, mark)
+                    }
+                }
+            }
             if Playback.withdrawn(command) { return .cancelled }
             if Playback.game(command) { return noMatch() }
             if command == ["play"] || command == ["play", "it"] {
@@ -477,7 +511,6 @@ public actor TypedLoop {
                 guard mine == epoch, !Task.isCancelled else { return .cancelled }
             }
             if !exact, picker.isLoading {
-                if RequestTimeline.current?.source == .handsFree { return .cancelled }
                 let reason = "SpaceWalk is still starting. Try again in a moment."
                 notice("Failed: " + reason)
                 return .failed(reason)
@@ -1229,8 +1262,14 @@ extension TypedLoop {
     }
 
     private func noMatch() -> End {
-        if RequestTimeline.current?.source == .handsFree { return because("picker_none", .cancelled) }
-        if hardPlanner?.brain?.isOn == true, !withoutBrain { return escalate("picker_none") }
+        // Room speech is filtered before submission. An accepted command needs a visible result.
+        if RequestTimeline.current?.source != .handsFree, hardPlanner?.brain?.isOn == true, !withoutBrain {
+            return escalate("picker_none")
+        }
+        return unmatched()
+    }
+
+    private func unmatched() -> End {
         let sentence = "SpaceWalk didn’t find anything it can do for that."
         notice("Failed: " + sentence)
         return because("picker_none", .failed(sentence))
@@ -1568,7 +1607,17 @@ extension TypedLoop {
                         miss = .init(id: step?.id ?? "plan", target: step?.id == "click" ? step?.slots["value"] : nil, result: why)
                         throw HardFailure.invalid
                     }
-                } catch HardFailure.privateScreen { throw HardFailure.privateScreen }
+                } catch HardFailure.privateScreen {
+                    // The window can disappear during a tab change. Never retry a click
+                    // or claim it failed just because its readback is unavailable.
+                    if let last = history.last, last.id == "click_element", pendingReadback != nil || last.result == "changed",
+                       reasonCode == "hard_front_unavailable" || reasonCode == "hard_observation_withheld" {
+                        guard await isCurrent(mine, mark) else { return .cancelled }
+                        timeline?.renote(why: reasonCode)
+                        return .notChecked
+                    }
+                    throw HardFailure.privateScreen
+                }
                 catch HardFailure.missingKey { throw HardFailure.missingKey }
                 catch HardFailure.budget { throw HardFailure.budget }
                 catch {
