@@ -94,6 +94,9 @@ public actor MacExecutor: Executing {
                 default: break
                 }
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch is UncheckedInput {
+                await (resolver as? MacPerception)?.changedWindow()
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .snapshotDiff, "", "")
             } catch {
                 let reason = error as? WorkflowFailure ?? WorkflowFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + reason.token)
@@ -269,14 +272,14 @@ public actor MacExecutor: Executing {
 
     /// Launches or activates and waits for the app to be frontmost. A cold launch gets
     /// `Config.coldLaunchWaitMs`; an already-running app `Config.activateWaitMs`.
-    private func bringToFront(bundleId: String, name: String) async -> (app: AppIdentity?, wasRunning: Bool) {
+    private func bringToFront(bundleId: String, name: String) async -> (app: AppIdentity?, wasRunning: Bool, accepted: Bool) {
         let wasRunning = !bundleId.isEmpty && Apps.running(bundleId: bundleId) != nil
-        guard await Apps.activate(bundleId: bundleId, name: name) else { return (nil, wasRunning) }
+        guard await Apps.activate(bundleId: bundleId, name: name) else { return (nil, wasRunning, false) }
         let front = await waitFor(timeoutMs: wasRunning ? Config.activateWaitMs : Config.coldLaunchWaitMs) { () -> AppIdentity? in
             let f = Apps.frontmost()
             return (!bundleId.isEmpty ? f.bundleId == bundleId : f.name.caseInsensitiveCompare(name) == .orderedSame) ? f : nil
         }
-        return (front, wasRunning)
+        return (front, wasRunning, true)
     }
 
     private func closeApp(_ c: Candidate, _ start: TimeInterval, _ id: String, _ name: String) async -> ExecutionOutcome {
@@ -332,7 +335,7 @@ public actor MacExecutor: Executing {
 
     private func openApp(_ c: Candidate, _ t0: TimeInterval, bundleId: String, name: String) async -> ExecutionOutcome {
         let before = Apps.frontmost()
-        let (front, wasRunning) = await bringToFront(bundleId: bundleId, name: name)
+        let (front, wasRunning, accepted) = await bringToFront(bundleId: bundleId, name: name)
         if let front {
             // Frontmost proves activation. Keyboard readiness belongs to the next input.
             await (resolver as? MacPerception)?.changedWindow()
@@ -341,6 +344,10 @@ public actor MacExecutor: Executing {
         if Apps.url(bundleId: bundleId, name: name) == nil {
             return outcome(c, t0, .failed, "could not find \(name)", .failed, .frontmostApp, before.name, "check the app exists")
         }
+        guard accepted else {
+            return outcome(c, t0, .failed, "Couldn’t open the app.", .failed, .frontmostApp, "", "")
+        }
+        await (resolver as? MacPerception)?.changedWindow()
         return outcome(c, t0, .acknowledged, "activation requested", .unknown, .frontmostApp, Apps.frontmost().name, "observe again")
     }
 

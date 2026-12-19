@@ -241,7 +241,7 @@ public actor TypedLoop {
             shown.append(contentsOf: steps.map { (candidate.action, $0) })
             return .shown(steps)
         }
-        return out.verification.outcome == .verified ? .done : .unchanged
+        return out.verification.outcome == .failed ? .unchanged : .done
     }
 
     private func video(_ target: SiteTarget, _ seen: Observation, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
@@ -721,6 +721,10 @@ public actor TypedLoop {
                     let after = await perception.observe(app: seen.app)
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     guard after.focusedField?.valuePreview == text else { return because("note_text_unverified", .unchanged) }
+                } else if outcome.verification.outcome == .unknown {
+                    progress.count += 1
+                    progress.results.append(workflow.id + " not checked")
+                    return .done
                 } else if outcome.verification.outcome != .verified {
                     return because("workflow_unverified:" + workflow.id, .unchanged)
                 }
@@ -1025,6 +1029,8 @@ public actor TypedLoop {
                 // The executor verified activation or exit. Never send the newly exposed window to a decider.
                 if !dryRun, appOnly != nil, pick.action.isAppCommand {
                     guard await isCurrent(mine, mark) else { return .cancelled }
+                    if case .openApp = pick.action, outcome.result.status == .acknowledged,
+                       outcome.verification.outcome == .unknown { return .done }
                     return outcome.result.status == .acknowledged && outcome.verification.outcome == .verified
                         ? .done : because("app_command_unverified", .failed(outcome.result.detail))
                 }

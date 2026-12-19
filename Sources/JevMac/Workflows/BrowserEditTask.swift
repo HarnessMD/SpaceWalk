@@ -1,6 +1,9 @@
 import AppKit
 import JevCore
 
+/// The input was posted, but its result can't be read. Never retry it as a failed dispatch.
+struct UncheckedInput: Error {}
+
 struct WorkflowFailure: Error {
     let token: String
     let detail: String

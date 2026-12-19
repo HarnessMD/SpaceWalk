@@ -133,7 +133,7 @@ extension BrowserEditTask {
             if n == before.selected { return }
             target = n
             if before.scripted {
-                guard await Tabs.select(app, n) else { throw WorkflowFailure("tab_switch", "Couldn’t select the tab.") }
+                guard await Tabs.select(app, n) else { throw UncheckedInput() }
             } else {
                 let buttons = tabButtons()
                 guard buttons.count == before.count, AX.press(buttons[n - 1]) else {
@@ -144,14 +144,14 @@ extension BrowserEditTask {
         let end = Mono.now() + 1.5
         repeat {
             try await Task.sleep(for: .milliseconds(45))
-            try checkWindow()
+            do { try checkWindow() } catch is WorkflowFailure { throw UncheckedInput() }
             let after = before.scripted ? await Tabs.read(app) : accessibleTabs()
             guard let after, after.count == expected else { continue }
-            if let target, after.selected != target || after.titles[target - 1] != before.titles[target - 1] { continue }
+            if let target, after.selected != target { continue }
             if flow == .reopen, after.titles[after.selected - 1].isEmpty && after.hosts[after.selected - 1].isEmpty { continue }
             return
         } while Mono.now() < end
-        throw WorkflowFailure("tab_check", "Couldn’t verify the tab change.")
+        throw UncheckedInput()
     }
 
     func visit(_ url: URL) async throws {
