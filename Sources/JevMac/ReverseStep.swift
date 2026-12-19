@@ -71,10 +71,25 @@ extension WayBack {
             }
             let task = SystemTask(app: now.app, enabled: enabled)
             return (try? task.key(key, flags, pid: pid)) != nil
-        case .scroll:
-            guard let old = to.scroll, let expected = from.scroll, old.bar == expected.bar,
-                  let value = AX.attr(old.bar, kAXValueAttribute) as? Double, value == expected.value, enabled() else { return false }
-            return AXUIElementSetAttributeValue(old.bar, kAXValueAttribute as CFString, NSNumber(value: old.value)) == .success
+        case .scroll(let motion):
+            if let old = to.scroll, let expected = from.scroll {
+                guard old.bar == expected.bar, let value = AX.attr(old.bar, kAXValueAttribute) as? Double,
+                      value == expected.value, enabled() else { return false }
+                if AXUIElementSetAttributeValue(old.bar, kAXValueAttribute as CFString, NSNumber(value: old.value)) == .success {
+                    return true
+                }
+            }
+            guard now.field == from.field, enabled() else { return false }
+            approximate = true
+            switch redo ? motion : motion.opposite {
+            case .lines(let n):
+                guard let frame = now.frame else { return false }
+                Keys.scroll(lines: n, at: CGPoint(x: frame.center.x, y: frame.y + frame.height * 0.45))
+                return true
+            case .page(let up, let edge):
+                let key: NamedKey = edge ? (up ? .home : .end) : (up ? .pageUp : .pageDown)
+                return (try? SystemTask(app: now.app, enabled: enabled).key(.named(key), [], pid: pid)) != nil
+            }
         case .frame:
             guard now.frame == from.frame, let frame = to.frame else { return false }
             var point = CGPoint(x: frame.x, y: frame.y), size = CGSize(width: frame.width, height: frame.height)

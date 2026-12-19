@@ -63,6 +63,7 @@ extension WayBack {
             count = n
             if let interrupted, n == 1 { count = past.reversed().prefix { $0.request == interrupted }.count }
         }
+        approximate = false
         var changed = 0
         var reasons: [String] = []
         for _ in 0..<count {
@@ -89,7 +90,8 @@ extension WayBack {
             changed += 1
             if changed < count { try? await Task.sleep(for: .milliseconds(120)) }
         }
-        if changed > 0 { reasons.insert(redo ? "Redo requested." : "Undo requested for \(changed) step\(changed == 1 ? "" : "s").", at: 0) }
+        if changed > 0 && approximate { reasons.insert("Done, not checked.", at: 0) }
+        else if changed > 0 { reasons.insert(redo ? "Redo requested." : "Undo requested for \(changed) step\(changed == 1 ? "" : "s").", at: 0) }
         return reasons.isEmpty ? (redo ? "Nothing to redo." : "Nothing to undo.") : reasons.joined(separator: " ")
     }
 }

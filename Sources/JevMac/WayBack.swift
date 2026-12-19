@@ -118,9 +118,32 @@ public actor WayBack: ActionHistory {
         expected != nil && expected == actual
     }
 
+    enum Motion: Equatable {
+        case lines(Int), page(up: Bool, edge: Bool)
+
+        init?(_ action: Action) {
+            switch action {
+            case .scroll(let direction, let amount):
+                let lines = amount == .little ? 6 : amount == .page ? 18 : 400
+                self = .lines(direction == .up ? -lines : lines)
+            case .workflow(.scroll(let direction)): self = .page(up: direction == .up, edge: false)
+            case .workflow(.edge(let edge)): self = .page(up: edge == .top, edge: true)
+            default: return nil
+            }
+        }
+
+        var opposite: Self {
+            switch self {
+            case .lines(let n): .lines(-n)
+            case .page(let up, let edge): .page(up: !up, edge: edge)
+            }
+        }
+    }
+    var approximate = false
+
     enum Reverse {
         case edit, finder, activate, quit, selectTab, closeTab, reopen, back, forward
-        case scroll, frame, minimize, full, closeWindow, reopenWindow, dismiss
+        case scroll(Motion), frame, minimize, full, closeWindow, reopenWindow, dismiss
         case setting(SystemWorkflow, SystemWorkflow)
         case unavailable
     }
@@ -263,7 +286,10 @@ public actor WayBack: ActionHistory {
             if b.field != nil, b.value != nil, a.field != b.field || a.value != b.value { return .edit }
         default: break
         }
-        if scrolling, let old = a.scroll, let now = b.scroll, old.bar == now.bar, old.value != now.value { return .scroll }
+        if let motion = Motion(action), a.tab == b.tab, a.page == b.page {
+            if let old = a.scroll, let now = b.scroll, old.bar == now.bar, old.value == now.value { return .unavailable }
+            return .scroll(motion)
+        }
         return .unavailable
     }
 }

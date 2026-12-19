@@ -8,3 +8,10 @@ final class WayBackTests: XCTestCase {
         XCTAssertFalse(WayBack.sameText(nil, nil))
     }
 }
+
+extension WayBackTests {
+    func testOppositeScroll() {
+        XCTAssertEqual(WayBack.Motion(.scroll(direction: .down, amount: .page))?.opposite, .lines(-18))
+        XCTAssertEqual(WayBack.Motion(.workflow(.edge(.top)))?.opposite, .page(up: false, edge: true))
+    }
+}
