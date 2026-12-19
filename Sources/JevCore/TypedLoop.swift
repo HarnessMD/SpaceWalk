@@ -1246,11 +1246,13 @@ extension TypedLoop {
                     guard !seen.localOnly, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
                     store.write(tree: seen)
                     let snapshot = store.snapshot()
-                    guard snapshot.tree?.snapshotId == seen.snapshotId, snapshot.front == front else { throw HardFailure.invalid }
+                    guard snapshot.tree?.snapshotId == seen.snapshotId, let latest = snapshot.front, latest.sameWindow(as: front),
+                          latest.focusedRole == front.focusedRole else { throw HardFailure.invalid }
                     let context = try HardContext(goal: goal, history: history, failed: miss, snapshot: snapshot)
                     let image = UserDefaults.standard.bool(forKey: HardModels.vision) && !seen.truncated && !seen.withheld.contains(where: \.secure)
                         ? await planner.capture(front) : nil
-                    guard await planner.front() == front, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
+                    guard let current = await planner.front(), current.sameWindow(as: front),
+                          current.focusedRole == front.focusedRole, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
                     let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if reply.done {
@@ -1309,8 +1311,7 @@ extension TypedLoop {
         await perception.invalidate()
         let seen = await perception.observe(app: await app())
         guard !seen.localOnly, !seen.unavailable, let current = await planner.front(),
-              current.app.isSame(as: front.app), current.windowTitle == front.windowTitle,
-              ContextStore.withheld(current) == nil, seen.app.isSame(as: original.app), seen.pageHost == original.pageHost,
+              current.sameWindow(as: front), seen.app.isSame(as: original.app), seen.pageHost == original.pageHost,
               !first || seen.focusedField == original.focusedField else { return .missed(why: "screen_changed") }
         var span: Range<Int>?
         let action: Action

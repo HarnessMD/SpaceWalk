@@ -20,6 +20,15 @@ public struct LiveFront: Sendable, Equatable {
     public var app: AppIdentity
     /// Nil for a private window or a blocked app (the store drops it).
     public var windowTitle: String?
+    /// Local only. A browser title may change while the same window loads.
+    public var browserWindow: UUID?
+
+    func sameWindow(as other: LiveFront) -> Bool {
+        guard app.isSame(as: other.app), ContextStore.withheld(self) == nil,
+              ContextStore.withheld(other) == nil else { return false }
+        if let browserWindow, let current = other.browserWindow { return browserWindow == current }
+        return windowTitle == other.windowTitle
+    }
     /// The focused control's accessibility role (`AXTextField`), never its value.
     public var focusedRole: String?
     public var secureFocus: Bool
