@@ -13,6 +13,7 @@ public final class VoiceLoop: @unchecked Sendable {
         public var text = ""
         public var isFinal = false
         public var micLoud = false
+        public var lastLoudAt: TimeInterval?
         /// Smoothed microphone RMS (0...~0.5), for level meters.
         public var level: Float = 0
         /// Hold-to-talk is on: `listening` is true only while the key is held.
@@ -22,10 +23,19 @@ public final class VoiceLoop: @unchecked Sendable {
     }
 
     private let apps: [Config.AppEntry]
-    private let provider: any SpeechProvider
-    private let audio: AudioInput
+    private struct Input {
+        let provider: any SpeechProvider
+        let audio: AudioInput
+    }
+    private let input: OSAllocatedUnfairLock<Input>
+    private var provider: any SpeechProvider { input.withLockUnchecked { $0.provider } }
+    private var audio: AudioInput { input.withLockUnchecked { $0.audio } }
+    private let replacement: (@Sendable (AudioInput) throws -> any SpeechProvider)?
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
+    private let pick: @Sendable (String) async -> PickerResult?
+    private let notice: @Sendable (String) -> Void
+    private let onWake: @Sendable () -> Void
     private let onMute: (@Sendable () -> Void)?
     private let needsName: (@Sendable () async -> Bool)?
     private let onNo: (@Sendable () -> Void)?
@@ -36,6 +46,8 @@ public final class VoiceLoop: @unchecked Sendable {
     private struct State {
         var status = Status()
         var assembler: UtteranceAssembler
+        var nameOnly = false
+        var sleeping = false
         var paused = false
         var holdToTalk = false
         /// The hold key came up: new words are ignored, and the utterance closes once the session
@@ -47,8 +59,15 @@ public final class VoiceLoop: @unchecked Sendable {
         var microphoneFailed = false
         var holdID = 0
         var lastSound: TimeInterval?
+        var loudIntervals: [(end: TimeInterval, duration: TimeInterval)] = []
+        var previousLevel: TimeInterval?
+        var retryAfter: TimeInterval = 0
+        var retryDelay: TimeInterval = 30
+        var inputChanged = false
+        var restarting = false
         var pendingSpeech: (timing: SpeechTiming, words: String, sound: TimeInterval?)?
         var restored = false
+        var followUntil: TimeInterval = 0
 
         mutating func discardPending() {
             pendingSpeech?.timing.continued()
@@ -80,7 +99,7 @@ public final class VoiceLoop: @unchecked Sendable {
     /// - Parameter onRequest: takes what was said, as one request (the agent panel's `submit`). With it the session
     ///   decides nothing: it only gets the stop words, at once. In hold-to-talk a request is everything said in
     ///   one hold, when the key comes up. Hands-free it is one phrase, when the voice stops, and only if
-    ///   `SpokenCommand` says it is for SpaceWalk. Other speech is dropped here: no model, log or screen gets it.
+    ///   `SpokenCommand` says it is for SpaceWalk. Only the on-device picker sees other speech.
     /// - Parameter onMute: "stop listening" was said, hands-free.
     /// - Parameter needsName: hands-free, whether only a phrase that starts with "SpaceWalk" counts now. Asked for
     ///   each request: after a takeover or a stop, a voice in the room must not start SpaceWalk again.
@@ -88,14 +107,46 @@ public final class VoiceLoop: @unchecked Sendable {
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
                 apps: [Config.AppEntry] = [],
+                replacement: (@Sendable (AudioInput) throws -> any SpeechProvider)? = nil,
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
+                onWake: @escaping @Sendable () -> Void = {},
+                pick: @escaping @Sendable (String) async -> PickerResult? = { _ in nil },
+                notice: @escaping @Sendable (String) -> Void = { _ in },
                 onNo: (@Sendable () -> Void)? = nil) {
-        self.apps = apps
-        self.provider = provider; self.audio = audio; self.session = session
+        self.apps = apps; self.notice = notice; self.pick = pick; self.onWake = onWake
+        self.input = OSAllocatedUnfairLock(uncheckedState: Input(provider: provider, audio: audio))
+        self.replacement = replacement
+        self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
+    }
+
+    public func requireName(_ on: Bool) {
+        state.withLockUnchecked { s in
+            guard s.nameOnly != on else { return }
+            s.nameOnly = on
+            s.discardPending()
+            if !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile }
+            Self.clearPhrase(&s)
+        }
+        publish()
+    }
+
+    public func sleep(_ on: Bool) {
+        state.withLockUnchecked { s in
+            guard s.sleeping != on else { return }
+            s.sleeping = on
+            s.followUntil = 0
+            s.discardPending()
+            Self.clearPhrase(&s)
+        }
+        publish()
+    }
+
+    public func answered(at now: TimeInterval = Mono.now()) {
+        state.withLockUnchecked { $0.followUntil = now + 8 }
     }
 
     public var status: Status { state.withLockUnchecked { $0.status } }
@@ -106,7 +157,54 @@ public final class VoiceLoop: @unchecked Sendable {
     /// Something was said in the hold that is open: words have arrived, or sound louder than the room.
     public var heardSpeech: Bool { state.withLockUnchecked { !$0.paused && (!$0.assembler.text.isEmpty || $0.lastSound != nil) } }
 
+    public func deviceChanged() {
+        state.withLockUnchecked { $0.inputChanged = true }
+    }
+
+    public func recoveryReason(now: TimeInterval) -> String? {
+        state.withLockUnchecked { s in
+            guard replacement != nil, !s.paused, !s.holdToTalk, !s.restarting else { return nil }
+            if s.inputChanged { return "input_changed" }
+            guard now >= s.retryAfter else { return nil }
+            let loud = s.loudIntervals.reduce(0.0) { total, interval in
+                total + max(0, min(interval.duration, interval.end - (now - 5)))
+            }
+            if loud >= 2 { return "no_transcript" }
+            return nil
+        }
+    }
+
+    /// Each provider finishes its streams on stop. Recreate both, sharing speaker suppression.
+    public func recover() async throws {
+        guard let replacement else { return }
+        state.withLockUnchecked { s in
+            s.restarting = true
+            if !s.inputChanged {
+                s.retryAfter = Mono.now() + s.retryDelay
+                s.retryDelay = min(300, 2 * s.retryDelay)
+            }
+            s.inputChanged = false
+            s.loudIntervals.removeAll()
+            s.previousLevel = nil
+            s.carryOver = nil
+        }
+        defer { state.withLockUnchecked { $0.restarting = false } }
+        await stop()
+        let next = AudioInput(sharingMuteWith: audio)
+        next.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
+        do {
+            let newProvider = try replacement(next)
+            input.withLockUnchecked { $0 = Input(provider: newProvider, audio: next) }
+            try await start()
+        } catch {
+            deviceChanged()
+            throw error
+        }
+    }
+
     public func start() async throws {
+        (provider as? SpeechTranscriberProvider)?.discardHistory()
+        (provider as? SFSpeechProvider)?.discardHistory()
         try await provider.start()
         let t1 = Task { [weak self] in
             guard let self else { return }
@@ -154,6 +252,8 @@ public final class VoiceLoop: @unchecked Sendable {
         let changed = state.withLockUnchecked { s -> Bool in
             guard s.paused != paused else { return false }
             s.discardPending()
+            s.loudIntervals.removeAll()
+            s.previousLevel = nil
             s.paused = paused; s.status.listening = !paused
             if paused, !s.holdToTalk, !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile }
             return true
@@ -284,7 +384,12 @@ public final class VoiceLoop: @unchecked Sendable {
         guard case .transcript(let t) = ev else { return }
         let handsFree = handsFree
         let rev: TranscriptRevision? = state.withLockUnchecked { s in
-            guard !s.paused else { return nil }
+            guard !s.paused, !Task.isCancelled else { return nil }
+            if !t.segmentText.isEmpty {
+                s.loudIntervals.removeAll()
+                s.retryAfter = 0
+                s.retryDelay = 30
+            }
             var text = t.segmentText
             if let prev = s.carryOver {
                 if let tail = Transcript.stripConsumed(raw: text, consumedPrefix: prev) { text = tail } else { s.carryOver = nil }
@@ -296,7 +401,12 @@ public final class VoiceLoop: @unchecked Sendable {
                 else { s.continuePhrase(at: t.at) }
             }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
-            let forMe = handsFree ? SpokenCommand.request(in: s.assembler.text) : s.assembler.text
+            if handsFree && s.sleeping { return nil }
+            let addressed = handsFree ? SpokenCommand.addressed(s.assembler.text) : (named: false, request: nil)
+            if handsFree && s.nameOnly && !addressed.named {
+                return SpokenCommand.isStop(text) || SpokenCommand.isStop(s.assembler.text) ? r : nil
+            }
+            let forMe = handsFree ? addressed.request : s.assembler.text
             s.status.text = forMe ?? ""; s.status.forMe = handsFree && forMe != nil
             s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return r
@@ -305,20 +415,27 @@ public final class VoiceLoop: @unchecked Sendable {
         guard handsFree else { if let rev { await forward(rev) }; return }
         // Nothing goes on before the phrase has ended, except "stop": at once, also right after other words.
         guard let rev, let said = [rev.text, t.segmentText].first(where: SpokenCommand.isStop) else { return }
-        if SpokenCommand.isMute(said) { onMute?() }
+        state.withLockUnchecked { $0.followUntil = 0 }
+        if SpokenCommand.isMute(said) { sleep(true); onMute?() }
+        else { notice("Stopped") }
         state.withLockUnchecked { s in if !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile } }
         await session.cancelAll(.killPhrase)
         await boundary(reason: "stop")
     }
 
-    private func handle(level: AudioLevel) async {
+    func handle(level: AudioLevel) async {
         let (loud, changed) = state.withLockUnchecked { s -> (Bool, Bool) in
             let f = s.noiseFloor
             s.noiseFloor = level.rms < f ? f + (level.rms - f) * 0.2 : f + (level.rms - f) * 0.004
             let loud = level.rms >= max(loudThreshold, s.noiseFloor * 3)
+            let duration = min(0.15, level.at - (s.previousLevel ?? level.at))
+            s.previousLevel = level.at
             if loud && !s.paused {
+                s.loudIntervals.removeAll { $0.end <= level.at - 5 }
+                if duration > 0 { s.loudIntervals.append((level.at, duration)) }
                 s.continuePhrase(at: level.at)
                 s.lastSound = level.at
+                s.status.lastLoudAt = level.at
                 s.assembler.noteLoud(at: level.at)
             }
             let was = s.status.micLoud; s.status.micLoud = loud
@@ -379,21 +496,48 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         guard !inactive, !phrase.text.isEmpty else { return }
         let ordinary = phrase.quietMs(now: now) >= Self.phraseQuietMs
-        let request = SpokenCommand.request(in: phrase.text)
+        let sleeping = state.withLockUnchecked { $0.sleeping }
+        if sleeping {
+            guard ordinary else { return }
+            guard phrase.allFinal else { await provider.commitSegment(); return }
+            let wake = state.withLockUnchecked { s in
+                guard s.sleeping, !s.paused, s.assembler == phrase, s.lastSound == sound else { return false }
+                Self.clearPhrase(&s)
+                return SpokenCommand.isWake(phrase.text)
+            }
+            if wake { onWake() }
+            return
+        }
         guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
+        let (named, request) = SpokenCommand.addressed(phrase.text)
         let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
-        var allowed = request != nil
-        if allowed, restored || !SpokenCommand.isNamed(phrase.text), await needsName?() ?? false { allowed = false }
+        let mention = named ? nil : SpokenCommand.removingMention(phrase.text)
+        if !named && mention == nil && state.withLockUnchecked({ $0.nameOnly }) {
+            state.withLockUnchecked { s in
+                if s.assembler == phrase, s.lastSound == sound { Self.clearPhrase(&s) }
+            }
+            return
+        }
+        let follow = state.withLockUnchecked { (sound ?? phrase.lastChangeAt) < $0.followUntil }
+        let restricted = named || mention != nil ? false : (await needsName?() ?? false)
+        let needsPick = request == nil || restricted
+        let body = mention ?? phrase.text
+        let canPick = follow || mention != nil || !SpokenCommand.startsWithPlay(body)
+        let candidate = needsPick && !named && canPick && !SpokenCommand.isNo(body)
+            ? await pick(body) : nil
+        let picked = (!restricted || follow) && SpokenCommand.confident(candidate)
+        let accepted = needsPick ? (picked ? body : nil) : request
+        let allowed = accepted != nil
 
         // Don't erase a continuation that arrived during the name check. Install
         // cancellation before releasing the same lock used for audio and words.
         let timing = SpeechTiming(start: sound, early: fast,
                                   ordinaryAt: max(sound ?? 0, phrase.lastChangeAt) + Self.phraseQuietMs / 1000)
         let consumed = state.withLockUnchecked { s -> Bool in
-            guard !s.paused, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
+            guard !s.paused, !s.sleeping, named || mention != nil || !s.nameOnly, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
             s.pendingSpeech = allowed && fast != nil ? (timing, phrase.text, sound) : nil
             Self.clearPhrase(&s)
             return true
@@ -401,9 +545,14 @@ public final class VoiceLoop: @unchecked Sendable {
         guard consumed else { return }
         await session.endUtterance(reason: "phrase")
         publish()
+        if named && request == nil { answered(); notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
-        guard allowed, let request, !timing.cancelled else { return }
+        guard allowed, let request = accepted, !timing.cancelled else {
+            if (restricted && request != nil) || SpokenCommand.likely(candidate) { notice("Say SpaceWalk first") }
+            return
+        }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
+        if candidate != nil { notice("Got it") }
         let timeline = RequestTimeline(origin: sound ?? now, source: .handsFree)
         timeline.mark(.speechFinal)
         RequestTimeline.$current.withValue(timeline) {

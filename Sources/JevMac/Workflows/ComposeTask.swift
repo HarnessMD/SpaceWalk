@@ -30,9 +30,17 @@ final class ComposeTask {
 
     static func perform(_ plan: ComposeRequest, screen: Observation, writer: ComposeWriter?,
                         enabled: @escaping @Sendable () -> Bool) async throws {
-        guard plan.canStart(on: screen), screen.app.isSame(as: Apps.frontmost()) else {
-            throw WritingError.protected
+        guard plan.canStart(on: screen) else {
+            if screen.unavailable { throw WritingError.protect("unavailable") }
+            if plan.target.isEmpty { throw WritingError.protect("no_target") }
+            if screen.blackedOut { throw WritingError.protect("blackout") }
+            if screen.focusedField?.secure == true { throw WritingError.protect("secure_field") }
+            if screen.elements.contains(where: \.secure) { throw WritingError.protect("secure_element") }
+            if screen.offscreen.contains(where: \.secure) { throw WritingError.protect("secure_offscreen") }
+            if screen.withheld.contains(where: \.secure) { throw WritingError.protect("secure_withheld") }
+            throw WritingError.protect("blocked_app")
         }
+        guard screen.app.isSame(as: Apps.frontmost()) else { throw WritingError.protect("front_changed") }
         let job = ComposeTask(plan, app: screen.app, enabled: enabled)
         job.privateOrigin = plan.opensMail && (screen.unavailable || screen.localOnly ||
             ContextStore.blocked(screen.app.bundleId) || AX.focusedWindow(AX.app(screen.app.pid)) == nil)
@@ -101,9 +109,9 @@ final class ComposeTask {
               AX.focusedField(pid: app.pid)?.secure != true else { throw WritingError.interrupted }
         let browser = Browser.isBrowser(app.bundleId)
         let listed = browser ? ScreenCapture.titles(pid: app.pid, at: AX.frame(current)) : []
-        guard (!Config.denyApps.contains(app.bundleId) || plan.matchesPrivateDestination(in: app.bundleId)),
-              !Blackout().covers(app: app, title: AX.string(current, kAXTitleAttribute), listed: listed,
-                                 english: browser && Browser.isEnglish(app.bundleId, pid: app.pid)) else { throw WritingError.protected }
+        guard (!Config.denyApps.contains(app.bundleId) || plan.matchesPrivateDestination(in: app.bundleId)) else { throw WritingError.protect("blocked_app") }
+        guard !Blackout().covers(app: app, title: AX.string(current, kAXTitleAttribute), listed: listed,
+                                 english: browser && Browser.isEnglish(app.bundleId, pid: app.pid)) else { throw WritingError.protect("blackout") }
         if let replyRow {
             guard AX.bool(replyRow, kAXSelectedAttribute) == true,
                   AX.element(replyRow, kAXWindowAttribute).map({ CFEqual($0, current) }) == true else {
@@ -205,7 +213,7 @@ final class ComposeTask {
               AX.bool(field, kAXEnabledAttribute) != false, AX.bool(field, "AXEditable") != false,
               !names(field).contains(where: { Config.isDenied(text: $0) || $0.contains("password") }),
               let value = AX.string(field, kAXValueAttribute),
-              let win = AX.focusedWindow(AX.app(app.pid)) else { throw WritingError.protected }
+              let win = AX.focusedWindow(AX.app(app.pid)) else { throw WritingError.protect("editor") }
         if let range = AX.selectedRange(field), requireFocus {
             caret = NSRange(location: range.location, length: range.length)
         } else if !value.isEmpty && !plan.reply && !plan.forward {

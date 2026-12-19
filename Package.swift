@@ -17,9 +17,11 @@ let package = Package(
         // Mac adapter: speech providers, permissions, perception, executors, overlay.
         .target(name: "JevMac", dependencies: ["JevCore"], path: "Sources/JevMac"),
 
+        .target(name: "CrashSignal"),
+
         // CLI and app entry point. No third-party dependencies: the build must not need the
         // network, and SwiftPM plugins from dependencies do not compile under this toolchain.
-        .executableTarget(name: "jev-cua", dependencies: ["JevCore", "JevMac"], path: "Sources/jev-cua"),
+        .executableTarget(name: "jev-cua", dependencies: ["JevCore", "JevMac", "CrashSignal"], path: "Sources/jev-cua"),
 
         .testTarget(name: "JevCoreTests", dependencies: ["JevCore"], path: "Tests/JevCoreTests"),
         .testTarget(name: "JevMacTests", dependencies: ["JevMac"], path: "Tests/JevMacTests"),

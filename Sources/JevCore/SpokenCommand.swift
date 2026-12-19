@@ -1,9 +1,18 @@
 import Foundation
 
-/// Hands-free listening hears everything in the room. This decides, on this Mac and in code, which words are
-/// for SpaceWalk: those that name it, and those that start like a command. Everything else is dropped here,
-/// before any model, log or screen sees it. It is strict on purpose: saying "SpaceWalk" first always works.
+/// First pass for hands-free speech. Only the local picker may inspect an unrecognized phrase.
 public enum SpokenCommand {
+    public static func likely(_ pick: PickerResult?) -> Bool {
+        guard let pick, !pick.bestId.isEmpty, pick.bestId != "none", pick.routeHead != .some(.none),
+              pick.noneProbability < pick.confidence else { return false }
+        return pick.confidence >= 0.8
+    }
+
+    public static func confident(_ pick: PickerResult?) -> Bool {
+        // Lowest threshold in the v3 sweep with no additional withdrawn requests.
+        likely(pick) && (pick?.confidence ?? 0) >= 0.95
+    }
+
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
     public static func request(in raw: String) -> String? {
         var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -73,6 +82,34 @@ public enum SpokenCommand {
         return words.joined(separator: " ")
     }
 
+    public static func startsWithPlay(_ raw: String) -> Bool {
+        shortcut(raw).split(whereSeparator: \.isWhitespace).first.map { Transcript.normalizeToken(String($0)) } == "play"
+    }
+
+    /// Keep names in recognized dictation. For a later mention, never detach a
+    /// possible command from its surrounding conversation.
+    public static func addressed(_ raw: String) -> (named: Bool, request: String?) {
+        let parsed = request(in: raw)
+        if isNamed(raw) { return (true, parsed) }
+        if let remainder = removingMention(raw) {
+            if let parsed { return (true, parsed) }
+            if let command = request(in: remainder) { return (true, command) }
+            return (false, nil)
+        }
+        return (false, parsed)
+    }
+
+    public static func removingMention(_ raw: String) -> String? {
+        var words = raw.split(whereSeparator: \.isWhitespace)
+        let plain = words.map { Transcript.normalizeToken(String($0)) }
+        for i in plain.indices {
+            guard let count = name(plain[i...]) else { continue }
+            words.removeSubrange(i..<(i + count))
+            return words.joined(separator: " ")
+        }
+        return nil
+    }
+
     /// Whether it starts with the name, apart from small words before it.
     public static func isNamed(_ raw: String) -> Bool {
         name(raw.split(whereSeparator: \.isWhitespace).map { Transcript.normalizeToken(String($0)) }.drop { fillers.contains($0) }) != nil
@@ -93,7 +130,13 @@ public enum SpokenCommand {
             .contains(Transcript.normalize(raw.replacingOccurrences(of: "’", with: "'")))
     }
 
-    /// "stop listening" also mutes.
+    public static func isWake(_ raw: String) -> Bool {
+        guard isNamed(raw), let body = request(in: raw) else { return false }
+        return ["wake", "wake up", "wake up please", "please wake up", "start listening", "listen", "resume listening"]
+            .contains(Transcript.normalize(body))
+    }
+
+    /// Voice sleep keeps only the on-device wake check active.
     public static func isMute(_ raw: String) -> Bool {
         ["stop listening", "mute yourself"].contains(Transcript.normalize(request(in: raw) ?? raw))
     }
