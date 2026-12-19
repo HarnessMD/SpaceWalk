@@ -13,6 +13,23 @@ public enum SpokenCommand {
         likely(pick) && (pick?.confidence ?? 0) >= 0.95
     }
 
+    /// Only for ordinary unnamed speech outside the follow-up window.
+    public static func acceptsUnnamed(_ text: String, matchesRule: Bool, pick: PickerResult?) -> Bool {
+        guard let pick else { return matchesRule }
+        if matchesRule, text.range(of: #"(?i)\b(undo|take back)\b"#, options: .regularExpression) != nil,
+           ["undo", "undo that", "undo this", "undo that change", "undo the last change",
+            "take back my last edit"].contains(Transcript.normalize(shortcut(text))) { return true }
+        let risky = text.lowercased().range(
+            of: #"\b(send|sends|sending|text|email|mail|message|reply|forward|post|tweet|share|delete|remove|erase|trash|clear|wipe|empty|pay|buy|order|purchase|transfer|book|subscribe|bhejo|bhej|hatao|hata|mita|kharid)\b"#,
+            options: .regularExpression
+        ) != nil || pick.bestId.range(
+            of: "send|post|reply|respond|forward|delete|trash|remove|erase|empty|pay|buy|order|share|unsubscribe",
+            options: .regularExpression
+        ) != nil
+        if risky { return pick.noneProbability < 0.005 }
+        return pick.noneProbability < (matchesRule ? 0.5 : 0.1)
+    }
+
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
     public static func request(in raw: String) -> String? {
         var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)

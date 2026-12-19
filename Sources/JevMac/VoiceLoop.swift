@@ -406,7 +406,9 @@ public final class VoiceLoop: @unchecked Sendable {
             if handsFree && s.nameOnly && !addressed.named {
                 return SpokenCommand.isStop(text) || SpokenCommand.isStop(s.assembler.text) ? r : nil
             }
-            let forMe = handsFree ? addressed.request : s.assembler.text
+            // Live mode can act on partial words. Keep unnamed speech here until the gate accepts it.
+            let waitForGate = handsFree && !addressed.named && (s.lastSound ?? s.assembler.lastChangeAt) >= s.followUntil
+            let forMe = !handsFree ? s.assembler.text : (waitForGate ? nil : addressed.request)
             s.status.text = forMe ?? ""; s.status.forMe = handsFree && forMe != nil
             s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return r
@@ -523,13 +525,24 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         let follow = state.withLockUnchecked { (sound ?? phrase.lastChangeAt) < $0.followUntil }
         let restricted = named || mention != nil ? false : (await needsName?() ?? false)
-        let needsPick = request == nil || restricted
         let body = mention ?? phrase.text
-        let canPick = follow || mention != nil || !SpokenCommand.startsWithPlay(body)
-        let candidate = needsPick && !named && canPick && !SpokenCommand.isNo(body)
-            ? await pick(body) : nil
-        let picked = (!restricted || follow) && SpokenCommand.confident(candidate)
-        let accepted = needsPick ? (picked ? body : nil) : request
+        let needsPick = request == nil || restricted
+        let candidate: PickerResult?
+        let accepted: String?
+        let suggestName: Bool
+        if !named && mention == nil && !follow && !restricted && !SpokenCommand.isNo(body) {
+            candidate = await pick(body)
+            let pass = SpokenCommand.acceptsUnnamed(body, matchesRule: request != nil, pick: candidate)
+            accepted = pass ? (request ?? body) : nil
+            suggestName = !pass && request != nil && (candidate?.noneProbability ?? 1) < 0.9
+        } else {
+            let canPick = follow || mention != nil || !SpokenCommand.startsWithPlay(body)
+            candidate = needsPick && !named && canPick && !SpokenCommand.isNo(body)
+                ? await pick(body) : nil
+            let picked = (!restricted || follow) && SpokenCommand.confident(candidate)
+            accepted = needsPick ? (picked ? body : nil) : request
+            suggestName = (restricted && request != nil) || SpokenCommand.likely(candidate)
+        }
         let allowed = accepted != nil
 
         // Don't erase a continuation that arrived during the name check. Install
@@ -548,11 +561,11 @@ public final class VoiceLoop: @unchecked Sendable {
         if named && request == nil { answered(); notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
         guard allowed, let request = accepted, !timing.cancelled else {
-            if (restricted && request != nil) || SpokenCommand.likely(candidate) { notice("Say SpaceWalk first") }
+            if suggestName { notice("Say SpaceWalk first") }
             return
         }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
-        if candidate != nil { notice("Got it") }
+        if needsPick && candidate != nil { notice("Got it") }
         let timeline = RequestTimeline(origin: sound ?? now, source: .handsFree)
         timeline.mark(.speechFinal)
         RequestTimeline.$current.withValue(timeline) {
