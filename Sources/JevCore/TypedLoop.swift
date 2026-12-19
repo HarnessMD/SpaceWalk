@@ -33,6 +33,7 @@ public actor TypedLoop {
 
     public enum End: Sendable, Equatable {
         case done
+        case notChecked
         /// The site the words ask for is already in front, before any step ran.
         case alreadyOpen
         case closeUnavailable(String)
@@ -241,6 +242,7 @@ public actor TypedLoop {
             shown.append(contentsOf: steps.map { (candidate.action, $0) })
             return .shown(steps)
         }
+        if out.verification.outcome == .unknown, Self.irreversible(candidate, on: seen) { return .notChecked }
         return out.verification.outcome == .failed ? .unchanged : .done
     }
 
@@ -563,6 +565,7 @@ public actor TypedLoop {
                 shown.append((candidate.action, candidate.plainWords))
                 return .shown(shown.map(\.words))
             }
+            if outcome.verification.outcome == .unknown { return .notChecked }
             guard outcome.verification.outcome == .verified else {
                 return because(match.id + ":unverified", .failed("I couldn’t verify the result."))
             }
@@ -743,6 +746,10 @@ public actor TypedLoop {
             if let last {
                 changed = last.outcome.result.status == .acknowledged && last.outcome.verification.outcome != .failed &&
                     (!last.before.sameScreen(as: seen) || last.outcome.verification.outcome == .verified)
+                if case .scroll = last.action, !dryRun, last.outcome.result.status == .acknowledged,
+                   last.outcome.verification.outcome != .failed, Self.coversRequest(raw, action: last.action, on: last.before) {
+                    return .done
+                }
                 if directInput { return changed ? .done : because("direct_input_no_change", .unchanged) }
                 if shortcut != nil {
                     if !changed {
@@ -1270,6 +1277,7 @@ extension TypedLoop {
                     case .tooManySteps: return .tooManySteps
                     case .stopped: return .cancelled
                     case .failed(let why, let step):
+                        if why.hasSuffix(":not_checked") { return .notChecked }
                         miss = .init(id: step?.id ?? "plan", target: step?.id == "click" ? step?.slots["value"] : nil, result: why)
                         throw HardFailure.invalid
                     }
@@ -1360,6 +1368,8 @@ extension TypedLoop {
         }
         if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
         if outcome.verification.outcome == .unknown {
+            // A generic screen change cannot confirm a send or delete.
+            if Self.irreversible(candidate, on: seen) { return .missed(why: "not_checked") }
             _ = await settle(from: nil, mine)
             await perception.invalidate()
             let after = await perception.observe(app: await app())

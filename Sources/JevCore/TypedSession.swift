@@ -111,7 +111,7 @@ public actor TypedSession: Replanning {
             log?.log("timeline", timeline.fields(end: token, why: why, dryRun: dry))
             if let sentence = Self.sentence(for: end) {
                 switch end {
-                case .shown, .alreadyOpen: onEvent(.notice(sentence))
+                case .shown, .alreadyOpen, .notChecked: onEvent(.notice(sentence))
                 default: onEvent(.notice("Failed: " + sentence.split(whereSeparator: { $0.isNewline }).joined(separator: " ")))
                 }
             }
@@ -161,6 +161,7 @@ public actor TypedSession: Replanning {
         case .shown(let steps): "Dry run, nothing was sent. " + steps.enumerated().map { "\($0.offset + 1). \($0.element)." }.joined(separator: " ")
         case .alreadyOpen: "It's already open."
         case .closeUnavailable(let reason): reason
+        case .notChecked: "Not checked."
         case .unchanged: "Nothing changed on screen, so I stopped."
         case .notForMe: "I didn't take that as a request, so nothing was done."
         case .needsVision: "I couldn't find what I need on screen, so I stopped."

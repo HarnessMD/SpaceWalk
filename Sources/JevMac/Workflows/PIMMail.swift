@@ -32,7 +32,7 @@ extension PIMTask {
                       role == kAXButtonRole && AX.bool(el, kAXEnabledAttribute) == true &&
                       [kAXDescriptionAttribute, kAXTitleAttribute].contains { AX.string(el, $0) == "Send" }
                   }) != nil else { throw PIMFailure("no_draft", "I couldn’t identify an open draft to send.") }
-            try await script("""
+            let result = try await scriptResult("""
             set draftsFound to every outgoing message whose visible is true
             if (count draftsFound) is not 1 then return false
             set draftItem to item 1 of draftsFound
@@ -50,8 +50,10 @@ extension PIMTask {
                 if not (exists outgoing message id draftID) then return true
                 delay 0.04
             end repeat
-            return false
+            return "unchecked"
             """)
+            if result == "unchecked\n" { throw UncheckedInput() }
+            guard result == "true\n" else { throw PIMFailure("send", "Mail didn’t accept the send request.") }
         default: throw PIMFailure("wrong_action")
         }
     }

@@ -106,6 +106,8 @@ public actor MacExecutor: Executing {
             do {
                 try await ComposeTask.perform(plan, screen: observation, writer: writer, enabled: { self.mode == .live })
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, .fieldValue, plan.id, "")
+            } catch is UncheckedInput {
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .none, "", "")
             } catch {
                 let detail = (error as? WritingError)?.message ?? (error as? PIMFailure)?.detail ?? WritingError.service.message
                 return outcome(candidate, t0, .failed, detail, .failed, .none, "", "")
@@ -115,6 +117,8 @@ public actor MacExecutor: Executing {
                 let task = PIMTask(workflow: flow, origin: observation.app, enabled: { self.mode == .live })
                 let evidence = try await task.perform()
                 return outcome(candidate, t0, .acknowledged, "Done.", .verified, evidence, flow.id, "")
+            } catch is UncheckedInput {
+                return outcome(candidate, t0, .acknowledged, "Not checked.", .unknown, .none, "", "")
             } catch {
                 let failure = error as? PIMFailure ?? PIMFailure("interrupted", "The action was interrupted.")
                 RequestTimeline.current?.note(why: flow.id + ":" + failure.token)

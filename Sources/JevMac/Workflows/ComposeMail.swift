@@ -58,7 +58,7 @@ extension ComposeTask {
             try check()
             guard let editor, AX.focusedElement(pid: app.pid).map({ CFEqual($0, editor) }) == true,
                   AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-            try await wait { AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == "" }
+            try await checkSent(editor)
             return
         }
         if plan.reply || plan.forward {
@@ -170,8 +170,20 @@ extension ComposeTask {
         }
         try check()
         guard AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-        try await wait {
-            AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == ""
-        }
+        try await checkSent(editor)
+    }
+
+    private func checkSent(_ editor: AXUIElement) async throws {
+        do {
+            try await wait {
+                AX.string(editor, kAXValueAttribute) == "" ||
+                    editorStatus(editor) == .invalidUIElement
+            }
+        } catch WritingError.limit { throw UncheckedInput() }
+    }
+
+    private func editorStatus(_ editor: AXUIElement) -> AXError {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(editor, kAXRoleAttribute as CFString, &role)
     }
 }
