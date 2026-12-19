@@ -57,6 +57,28 @@ enum Playback {
         return value.range(of: #"\bvolume\b|^(?:it|this|that|them|this song|that song|from the beginning|(?:the )?(?:first|second|third|next|previous|last) (?:one|song|track))(?: again)?$"#, options: .regularExpression) != nil
     }
 
+    // A standalone "Nevermind" can be the title. A repair inside a longer phrase
+    // must not turn the entire transcript into a search.
+    private static func interrupted(_ words: [String]) -> Bool {
+        if words.last == "by" || words.last == "the" { return true }
+        let title = words.joined(separator: " ")
+        let marker = #"\b(?:wait|forget it|never ?mind|never mine|no|actually|sorry|instead|i mean)\b"#
+        guard let match = title.range(of: marker, options: .regularExpression) else { return false }
+        return match != (title.startIndex..<title.endIndex)
+    }
+
+    // A picker can drop a trailing "no" from its slot and execute the old title anyway.
+    // RequestGuard has already extracted any explicit replacement command.
+    static func withdrawn(_ words: [String]) -> Bool {
+        let command = words.drop(while: { $0 == "do" })
+        let count = command.starts(with: ["put", "on"]) ? 2 : 1
+        guard count == 2 || command.first == "play" else { return false }
+        let target = Array(command.dropFirst(count).drop(while: { $0 == "me" || $0 == "some" }))
+        guard interrupted(target) else { return false }
+        let text = target.joined(separator: " ")
+        return text.range(of: #"\s(?:forget it|never ?mind|never mine|i mean|oh wait|no wait)\b|\b(?:wait|no|actually|sorry|instead|by|the)$"#, options: .regularExpression) != nil
+    }
+
     private static let musicWords: Set<String> = ["gaana", "gaane", "gana", "gane", "song", "songs", "music"]
     private static let genres: Set<String> = [
         "jazz", "lofi", "rock", "pop", "blues", "salsa", "rap", "reggae", "classical", "metal", "techno", "edm",
@@ -76,6 +98,7 @@ enum Playback {
             .replacingOccurrences(of: #"(?i)\s+(?:please|for me)$"#, with: "", options: .regularExpression)
         let query: String
         if let prefix = text.range(of: #"(?i)^(?:do\s+)?(?:play|put\s+on)\s+(?:me\s+)?(?:some\s+)?"#, options: .regularExpression) {
+            if let picked, picked.routeHead == .some(.none) || !pickedPlay(picked) { return nil }
             query = String(text[prefix.upperBound...])
             if StepCandidates.tokens(String(text[prefix])).contains("put") {
                 // Even "put on some jazz" scores near zero on pass 2. Keep the exact rule,
@@ -108,7 +131,7 @@ enum Playback {
         }
         let words = StepCandidates.tokens(query)
         guard SlotResolver.hasContent(query), Questions.goalClauses(text).count == 1,
-              !gameTarget(words), !otherRequest(query, words),
+              !interrupted(words), !gameTarget(words), !otherRequest(query, words),
               Set(words).isDisjoint(with: ["youtube", "spotify", "video", "videos", "result", "results", "netflix", "soundcloud", "pandora"]),
               !["it", "this", "that", "some", "something", "again", "along", "next", "previous", "the first one", "the next song", "don t", "dont", "do not"].contains(words.joined(separator: " ")),
               query.range(of: #"(?i)\b(?:apple music|you tube|with me|with you|a role|a part|along with|on music|in music|then)\b"#, options: .regularExpression) == nil
