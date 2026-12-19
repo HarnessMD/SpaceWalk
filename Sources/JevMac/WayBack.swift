@@ -210,18 +210,21 @@ public actor WayBack: ActionHistory {
         } else { file = nil }
     }
 
+    // R1 dispatches "not checked" as acknowledged with unknown verification.
+    static func records(_ status: DispatchStatus) -> Bool { status != .failed }
+
     public func finish(_ action: Action, result: ExecutionOutcome, change: SettingChange) {
         defer { pending = nil; file = nil }
-        guard result.result.status == .acknowledged else { return }
+        guard Self.records(result.result.status) else { return }
         future.removeAll()
-        guard let before = pending, let active else {
-            // A gap cannot let "undo" fall through to an earlier edit.
-            past.removeAll()
-            return
-        }
         let after = Context(manual.value, scrolling: scrolling)
-        let reverse = irreversible == nil ? inverse(action, result.result.detail, before, after, change) : .unavailable
-        past.append(Entry(request: active, label: irreversible ?? Self.label(action), before: before, after: after, reverse: reverse))
+        // A missing snapshot is a barrier for this step only. Keep earlier history.
+        var reverse = Reverse.unavailable
+        if let before = pending, irreversible == nil {
+            reverse = inverse(action, result.result.detail, before, after, change)
+        }
+        past.append(Entry(request: active ?? UUID(), label: irreversible ?? Self.label(action),
+                          before: pending ?? after, after: after, reverse: reverse))
         if past.count > 50 { past.removeFirst() }
     }
 
