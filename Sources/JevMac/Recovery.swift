@@ -2,15 +2,14 @@ import AppKit
 import JevCore
 
 extension WayBack {
-    enum Route { case history, frontApp, blocked }
+    enum Route { case history, frontApp }
 
     static func route(_ command: RecoveryCommand, last: Reverse?, matches: Bool, browser: Bool) -> Route {
         switch command {
         case .undo(1): return last == nil ? .frontApp : .history
         case .back:
-            if case .unavailable = last { return .blocked }
-            guard matches else { return .blocked }
             if browser { return .history }
+            guard matches else { return .frontApp }
             switch last {
             case .quit, .activate, .selectTab: return .history
             default: return .frontApp
@@ -31,12 +30,8 @@ extension WayBack {
             let now = Context(manual.value)
             let browser = Browser.isBrowser(now.app.bundleId)
             let matches = past.last.map { $0.after.matches(now, for: $0.reverse) } ?? true
-            switch Self.route(command, last: past.last?.reverse, matches: matches, browser: browser) {
-            case .blocked:
-                if let last = past.last, case .unavailable = last.reverse { return "I can’t undo \(last.label)." }
-                return "The window, tab or field changed. I stopped there."
-            case .frontApp: return nil
-            case .history: break
+            guard Self.route(command, last: past.last?.reverse, matches: matches, browser: browser) == .history else {
+                return nil
             }
             if browser {
                 guard now.safe, let window = now.window, InputFocus.isKey(window, pid: now.app.pid),
