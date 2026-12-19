@@ -82,7 +82,15 @@ extension Perceiving {
     public func isSame(_ id: String, in snapshotId: String, as other: String, in otherSnapshotId: String) async -> Bool { id == other }
 }
 
+/// A request-local readback, never a second dispatch. The deadline is monotonic.
+public final class DestinationCheck: Sendable, Equatable {
+    let ready: @Sendable (Double) async -> Bool
+    public init(_ ready: @escaping @Sendable (Double) async -> Bool) { self.ready = ready }
+    public static func == (lhs: DestinationCheck, rhs: DestinationCheck) -> Bool { lhs === rhs }
+}
+
 public struct ExecutionOutcome: Sendable, Equatable {
+    public var destination: DestinationCheck?
     public var result: ActionResult
     public var verification: Verification
     public init(result: ActionResult, verification: Verification) { self.result = result; self.verification = verification }
