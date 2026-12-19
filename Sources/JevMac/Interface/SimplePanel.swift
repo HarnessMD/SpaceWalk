@@ -346,6 +346,7 @@ private struct QuickSettings: View {
     }
 
     private func setLogin(_ value: Bool) {
+        UserDefaults.standard.set(true, forKey: HandsFree.loginChoice)
         busy = true
         message = nil
         Task {

@@ -14,6 +14,39 @@ import SwiftUI
 /// the notch overlay (or the pill), a status-bar item, spoken feedback, and three stop paths
 /// (kill phrase, ⌃⌥Space, mouse to the top-left corner).
 enum Run {
+    /// The bundled app keeps a pipe open. A clean quit writes a byte. On unexpected EOF
+    /// the helper reopens this same bundle once, with a delay to bound a crash loop.
+    @MainActor private static var monitor: Process?
+    @MainActor private static var quitPipe: Pipe?
+    @MainActor private static func monitorExit(log: RunLog) {
+        guard monitor == nil else { return }
+        let helper = Process(), pipe = Pipe()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = ["-c", """
+            if ! IFS= read -r reason; then
+                /bin/sleep 5
+                /usr/bin/open "$1"
+            fi
+            """, "SpaceWalk", Bundle.main.bundlePath]
+        helper.standardInput = pipe
+        helper.environment = [:]
+        do { try helper.run() }
+        catch { log.log("restart_monitor_failed", [:]); return }
+        monitor = helper
+        quitPipe = pipe
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { stopMonitor() }
+        }
+    }
+
+    @MainActor private static func stopMonitor() {
+        guard let pipe = quitPipe else { return }
+        quitPipe = nil
+        if monitor?.isRunning == true { try? pipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8)) }
+        try? pipe.fileHandleForWriting.close()
+    }
+
     @MainActor static var handsFree: HandsFree?
     @MainActor static var permissions: (gate: PermissionGate, onboarding: OnboardingWindow)?
 
@@ -504,6 +537,10 @@ enum Run {
         }
         if let handsFree {
             await startupHost.refreshDeciderSelection()
+            if permissions != nil, !staysDry, Bundle.main.bundleIdentifier == BundleLaunch.bundleId {
+                handsFree.enableLoginDefault = true
+                monitorExit(log: log)
+            }
             handsFree.start()
         }
 
@@ -512,6 +549,7 @@ enum Run {
         // notch that stays up looks like an app that did not quit. After 2 s it quits whatever is left.
         ui.onQuit = {
             ui.onQuit = {}
+            stopMonitor()
             permissions?.gate.onChange = nil; permissions?.onboarding.hide()
             handsFree?.stop(); ui.close(); typed?.close(); startupWindow?.close(); settingsWindow.close()
             stopper.functionShortcut.stop(); watcher.stop(); speaker.stop()
