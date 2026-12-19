@@ -6,6 +6,8 @@ struct BrainBody: Sendable {
     var dry: Bool
     var limit: Int
     var apps: [Config.AppEntry]
+    /// Steps of this request that ran before the brain got it.
+    var ran: [JSONValue]
     var isCurrent: @Sendable () async -> Bool
     var front: @Sendable () async -> LiveFront?
     /// A new look, past the cache.
@@ -14,11 +16,19 @@ struct BrainBody: Sendable {
     /// Nil with the Vision switch off.
     var picture: @Sendable (LiveFront) async -> Data?
     var voice: @Sendable () -> Data?
-    /// Through the same runner, gate and checks as every other step. Nil: a stop, or the person is still talking.
-    var act: @Sendable (Candidate, Range<Int>?, Observation) async -> ExecutionOutcome?
+    /// Through the same runner, gate and checks as every other step. `again`: the connection dropped after a step ran.
+    var act: @Sendable (_ step: Candidate, _ span: Range<Int>?, _ on: Observation, _ again: Bool) async -> BrainStep
     var stage: @Sendable (String) -> Void
     /// Ids and tokens of ours, never a name or a word.
     var timed: @Sendable (_ tool: String, _ attempt: Int, _ result: String, _ ms: Double) -> Void
+}
+
+enum BrainStep: Sendable {
+    case ran(ExecutionOutcome)
+    /// It ran before in this request, and was not run again.
+    case already
+    /// A stop, or the person is still talking.
+    case stopped
 }
 
 enum BrainEnd: Sendable, Equatable {
@@ -47,13 +57,17 @@ struct BrainRun: Sendable {
         var missed: String?
         var checked = true
         var did: [JSONValue] = []
+        /// The connection dropped after a step ran.
+        var again = false
         /// The last step's name and the screen it ran on. The same step on the same screen never runs twice.
         var last: (key: String, on: Observation)?
     }
 
     func run() async -> BrainEnd {
-        guard let (seen, front) = await see() else { return await body.isCurrent() ? .privateScreen : .cancelled }
+        let first = await see()
+        guard case .screen(let seen, let front) = first else { return await blind(first, ranSome: !body.ran.isEmpty) }
         var state = State(seen: seen), says = "", voice = body.voice(), tries = 0
+        state.did = body.ran
         var front0 = front
         body.stage("Thinking…")
         while await body.isCurrent() {
@@ -90,12 +104,13 @@ struct BrainRun: Sendable {
                 case .lost(let why):
                     // Once more, told what was done. The voice is heard again only when nothing was.
                     guard tries < 2, why == .network || why == .timeout || why == .refused else { return .handOver(why.rawValue) }
-                    if state.steps > 0 { voice = nil }
+                    if state.steps > 0 { voice = nil; state.again = true }
                 }
             }
             guard await body.isCurrent() else { return .cancelled }
             guard tries < 2 else { return .handOver(BrainFailure.network.rawValue) }
-            guard let (now, at) = await see() else { return .privateScreen }
+            let look = await see()
+            guard case .screen(let now, let at) = look else { return await blind(look, ranSome: !state.did.isEmpty) }
             state.seen = now; front0 = at
         }
         await brain.cancel()
@@ -105,9 +120,10 @@ struct BrainRun: Sendable {
     /// It stopped without calling `finish`.
     private func settled(_ state: State, _ says: String) -> BrainEnd {
         let say = Self.line(says)
-        if state.steps == 0 { return say.map { .done(checked: true, say: $0) } ?? .handOver("no_action") }
+        // It never said that it was done, and what it did say may be that it was not.
+        if state.steps == 0 { return .handOver("no_finish") }
         if let missed = state.missed { return .failed(missed) }
-        return .done(checked: state.checked, say: say)
+        return .done(checked: false, say: say)
     }
 
     private static func outcome(_ end: BrainEnd) -> String {
@@ -125,10 +141,26 @@ struct BrainRun: Sendable {
         return WireJSON.text(WireJSON.plain(json))
     }
 
-    private func see() async -> (Observation, LiveFront)? {
-        let raw = await body.look(), front = await body.front()
-        guard let front, let safe = BrainFacts.safe(raw, front: front) else { return nil }
-        return (safe, front)
+    private enum Look { case screen(Observation, LiveFront), hidden, unread }
+
+    /// A private screen is the end at once. An app that is still opening, a switch between the two looks or a busy app
+    /// gets three seconds.
+    private func see() async -> Look {
+        let end = Mono.now() + 3
+        while true {
+            let raw = await body.look(), front = await body.front()
+            if let front, let safe = BrainFacts.safe(raw, front: front) { return .screen(safe, front) }
+            if raw.localOnly || ContextStore.withheld(raw) != nil || front.map({ ContextStore.withheld($0) != nil }) == true { return .hidden }
+            guard Mono.now() < end, await body.isCurrent() else { return .unread }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// The end when there is no screen to go on from.
+    private func blind(_ look: Look, ranSome: Bool) async -> BrainEnd {
+        guard await body.isCurrent() else { return .cancelled }
+        if case .hidden = look { return .privateScreen }
+        return ranSome ? .done(checked: false, say: nil) : .handOver("unreadable")
     }
 
     // MARK: Steps
@@ -140,7 +172,7 @@ struct BrainRun: Sendable {
         var results: [BrainResult] = [], broken = false, picture: Data?
         for call in calls {
             guard await body.isCurrent() else { return .over(.cancelled, []) }
-            guard !broken else { results.append(BrainResult(call: call, body: ["result": "Not done, because the step before it failed."])); continue }
+            guard !broken else { results.append(BrainResult(call: call, body: ["result": "Not done, because the step before it did not run."])); continue }
             state.calls += 1
             // Looks and unclear calls use no step, so they have an end of their own.
             guard state.calls <= body.limit * 3 else { return .over(.tooManySteps, results) }
@@ -160,7 +192,8 @@ struct BrainRun: Sendable {
             case .look(let wait):
                 let before = state.seen
                 if wait > 0 { await settle(quiet: 0.3, limit: wait, from: await body.fingerprint()) }
-                guard let (now, front) = await see() else { return await hidden() }
+                let look = await see()
+                guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: !state.did.isEmpty), []) }
                 state.seen = now
                 // The screen may show that it is done after all, but no step showed it.
                 if state.missed != nil { state.missed = nil; state.checked = false }
@@ -183,7 +216,18 @@ struct BrainRun: Sendable {
                     break
                 }
                 let before = state.seen, sign = await body.fingerprint()
-                guard let outcome = await body.act(candidate, span, before) else { return .over(.cancelled, []) }
+                let outcome: ExecutionOutcome
+                switch await body.act(candidate, span, before, state.again) {
+                case .ran(let it): outcome = it
+                case .stopped: return .over(.cancelled, [])
+                case .already:
+                    // Not a miss: the step is done, only not twice.
+                    said["result"] = "Not run again: this step already ran in this request. Go on with what is left."
+                    results.append(BrainResult(call: call, body: said))
+                    broken = true
+                    note("already_ran")
+                    continue
+                }
                 guard await body.isCurrent() else { return .over(.cancelled, []) }
                 state.steps += 1
                 stepped = true
@@ -200,7 +244,8 @@ struct BrainRun: Sendable {
                 let pace = Self.pace(candidate.action)
                 await settle(quiet: pace.quiet, limit: pace.limit, from: sign)
                 guard await body.isCurrent() else { return .over(.cancelled, []) }
-                guard let (now, front) = await see() else { return await hidden() }
+                let look = await see()
+                guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: true), []) }
                 state.seen = now
                 let moved = !before.sameScreen(as: now)
                 // Only evidence that it did not happen is a failure. Nothing to see is "not checked".
@@ -241,11 +286,6 @@ struct BrainRun: Sendable {
         }
         if let picture, !results.isEmpty { results[results.count - 1].picture = picture }
         return .answer(results)
-    }
-
-    private func hidden() async -> Turn {
-        let end: BrainEnd = await body.isCurrent() ? .privateScreen : .cancelled
-        return .over(end, [])
     }
 
     /// Scrolling, going back and Escape are asked for again on purpose. Enter is not: it may have sent something.
