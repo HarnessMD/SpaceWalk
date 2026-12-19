@@ -216,6 +216,8 @@ enum Run {
         // Live mode (architecture 2026-12-19, sections 4-5): one context store every source writes into, and a decision
         // loop that wakes on words, screen changes and steps. Words go in as they are heard; the screen from key-down.
         let liveStore = ContextStore()
+        // Off unless the "Live brain" setting is on. Opening it sends none of the person's words.
+        let brain = LiveSession(store: credentials, costs: swappableDecider.costTracker, log: log)
         let liveRef = LiveLoopRef()
         let toLive: @Sendable (String) -> Void = { words in
             if let live = liveRef.loop { live.final(words) } else { toPanel(words) }
@@ -227,6 +229,7 @@ enum Run {
             onStatus: { st in
                 // Only words for SpaceWalk: hands-free, `text` is empty for everything else it hears.
                 liveStore.write(words: st.holdToTalk || st.forMe ? st.text : "", isFinal: false)
+                if st.forMe, brain.isOn { Task { await brain.warm() } }
                 Task { @MainActor in
                     ui.apply(st)
                     startupRef.value?.updateVoiceHold(
@@ -341,7 +344,7 @@ enum Run {
                 hardPlanner: HardPlanner(store: credentials, costs: swappableDecider.costTracker, context: liveStore,
                                          preferred: { await swappableDecider.activeBackend },
                                          front: { await panelPerception.hardFront() },
-                                         capture: { await panelPerception.hardPicture($0) }),
+                                         capture: { await panelPerception.hardPicture($0) }, brain: brain, tape: audio.tape),
                 decider: swappableDecider,
                 inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception,
                                    writer: ComposeWriter(store: credentials, costs: swappableDecider.costTracker)),
@@ -396,6 +399,7 @@ enum Run {
             liveRef.loop = live
             stopper.onHoldBegan = {
                 talkHeld.withLock { $0 = true }
+                Task { await brain.warm() }
                 Task { await live.begin() }
                 Task { @MainActor in feed.holdBegan() }
             }

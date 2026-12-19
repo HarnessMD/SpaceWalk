@@ -1,6 +1,7 @@
 import SwiftUI
 import class JevCore.HostedCostTracker
 import struct JevCore.HardModels
+import enum JevCore.LiveBrainSettings
 import enum JevCore.DeciderBackendID
 
 public enum DecisionChoice: String, CaseIterable, Sendable {
@@ -404,6 +405,7 @@ private struct HardSettings: View {
     @State private var table = try? HardModels.load()
     @State private var provider = UserDefaults.standard.string(forKey: HardModels.provider) ?? ""
     @State private var vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+    @State private var live = LiveBrainSettings.isOn
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -415,6 +417,7 @@ private struct HardSettings: View {
                 Text("Gemini").tag(DeciderBackendID.geminiDecision2.rawValue)
             }
             Toggle("Vision · Include a picture of the active window", isOn: $vision)
+            Toggle("Live brain · Send your voice too, and let one live model carry the request through", isOn: $live)
             if let models = Binding($table) {
                 Grid(alignment: .leading) {
                     GridRow { Text("Provider"); Text("First attempt"); Text("Escalation") }
@@ -431,7 +434,7 @@ private struct HardSettings: View {
                 }
             } else { Text("The model list couldn’t be loaded.") }
             HStack {
-                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false }
+                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false; live = false }
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
@@ -439,6 +442,7 @@ private struct HardSettings: View {
                     UserDefaults.standard.set(data, forKey: HardModels.overrides)
                     UserDefaults.standard.set(provider, forKey: HardModels.provider)
                     UserDefaults.standard.set(vision, forKey: HardModels.vision)
+                    UserDefaults.standard.set(live, forKey: LiveBrainSettings.enabled)
                     dismiss()
                 }.disabled(table?.valid != true)
             }

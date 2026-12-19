@@ -19,6 +19,10 @@ public final class AudioInput: @unchecked Sendable {
     private var engineOn = false
     private var onBuffer: (@Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void)?
     private var wanted: @Sendable () -> Bool = { true }
+    /// The phrase as it was said, for the live brain. Fed only while its setting is on, and kept in memory only.
+    public let tape = VoiceTape()
+    private let tapeFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(VoiceTape.rate), channels: 1, interleaved: true)
+    private let tapeConverter = BufferConverter()
     private let levelContinuation: AsyncStream<AudioLevel>.Continuation
     public let levels: AsyncStream<AudioLevel>
     private let mutedFlag = OSAllocatedUnfairLock(initialState: false)
@@ -69,10 +73,15 @@ public final class AudioInput: @unchecked Sendable {
         }
         let cont = levelContinuation
         let muted = mutedFlag
+        let tape = tape, tapeFormat = tapeFormat, tapeConverter = tapeConverter
         node.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, when in
             if muted.withLock({ $0 }) { cont.yield(AudioLevel(at: Mono.now(), rms: 0)); return }
-            cont.yield(AudioLevel(at: Mono.now(), rms: Self.rms(buffer)))
+            let rms = Self.rms(buffer)
+            cont.yield(AudioLevel(at: Mono.now(), rms: rms))
             onBuffer(buffer, when)
+            if LiveBrainSettings.isOn, let tapeFormat, let pcm = try? tapeConverter.convert(buffer, to: tapeFormat), let data = pcm.int16ChannelData {
+                tape.add(Data(bytes: data[0], count: Int(pcm.frameLength) * 2), loud: rms >= 0.01)
+            }
         }
         engine.prepare()
         do { try engine.start() } catch { node.removeTap(onBus: 0); throw error }
