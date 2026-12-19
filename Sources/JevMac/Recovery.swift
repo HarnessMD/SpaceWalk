@@ -27,10 +27,33 @@ extension WayBack {
             }
             guard let last = past.last else { return "No previous window." }
             switch last.reverse {
-            case .activate, .selectTab, .quit: break
+            case .activate, .selectTab: break
+            case .quit:
+                let switchBack = Entry(request: last.request, label: last.label, before: last.before, after: last.after, reverse: .activate)
+                guard await runner.mark == mark, await apply(switchBack, redo: false) else { return "No previous window." }
+                past.removeLast()
+                future.append(switchBack)
+                return "Requested the previous window."
             default: return "No previous window."
             }
-        case .close: return "No window to close."
+        case .close:
+            guard let index = past.lastIndex(where: { entry in
+                switch entry.reverse {
+                case .closeWindow, .closeTab, .dismiss, .quit: true
+                default: false
+                }
+            }) else { return "I haven’t opened anything I can close." }
+            var entry = past[index]
+            if case .quit = entry.reverse {
+                // Closing the new window is different from undoing the launch.
+                entry = Entry(request: entry.request, label: entry.label, before: entry.before, after: entry.after, reverse: .closeWindow)
+            }
+            guard await runner.mark == mark, await apply(entry, redo: false) else {
+                return "The window or field changed. I left it open."
+            }
+            past.remove(at: index)
+            future.removeAll()
+            return "Close requested."
         default: break
         }
 
@@ -52,7 +75,13 @@ extension WayBack {
                 past.removeLast()
                 continue
             }
-            guard await apply(entry, redo: redo) else {
+            let source = redo ? entry.before : entry.after
+            let current = Context(manual.value)
+            guard source.matches(current) else {
+                reasons.append("The window, field or manual input changed. I stopped there.")
+                break
+            }
+            guard await runner.mark == mark, await apply(entry, redo: redo, current: current) else {
                 reasons.append("I couldn’t check the original window, field or setting.")
                 break
             }

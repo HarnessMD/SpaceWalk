@@ -1033,6 +1033,15 @@ public actor ActionRunner {
     /// At once: the request itself ends only when its decider has answered.
     private func stopReadingText() { Task { [perception] in await perception.readText(false) } }
 
+    /// Retire the previous request without publishing a stop that would hide the recovery result.
+    func interruptForRecovery() {
+        cancelAll()
+        lastCut = .stop
+        stopReadingText()
+        beginTask()
+        cursor(.hidden)
+    }
+
     /// The kill switch or the Stop button: cancel everything and stop the task.
     public func stop() {
         let dropped = cancelAll()

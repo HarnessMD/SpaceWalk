@@ -2,15 +2,16 @@ import AppKit
 import JevCore
 import Synchronization
 
-/// Owned by one panel session. Only the synchronous input tap writes this counter.
+/// Owned by one panel session. Invalidate on manual input and whenever monitoring stops.
 public final class ManualInput: Sendable {
     private let generation = Mutex(0)
     var value: Int { generation.withLock { $0 } }
     public func observe(_ event: InputObservation) {
         guard !event.isOurs, event.targetPid != ProcessInfo.processInfo.processIdentifier,
               [.keyDown, .mouseDown, .scroll].contains(event.kind) else { return }
-        generation.withLock { $0 &+= 1 }
+        invalidate()
     }
+    public func invalidate() { generation.withLock { $0 &+= 1 } }
 }
 
 public actor WayBack: ActionHistory {
@@ -20,19 +21,22 @@ public actor WayBack: ActionHistory {
         let window: AXUIElement?
         let field: AXUIElement?
         let value: Int?
+        let editable: Bool
         let title: Int?
         let generation: Int
         let frame: Frame?
         let full: Bool?
         let windows: [AXUIElement]
+        let transient: AXUIElement?
         let page: Int?
+        let document: URL?
         let tab: AXUIElement?
         let tabCount: Int
         let scroll: (bar: AXUIElement, value: Double)?
         let finderUndo: Int?
         let safe: Bool
 
-        init(_ generation: Int, scrolling: Bool = false) {
+        init(_ generation: Int, scrolling: Bool = false, closing: Bool = false) {
             self.generation = generation
             let front = Apps.frontmost(), pid = front.pid
             app = front
@@ -40,18 +44,27 @@ public actor WayBack: ActionHistory {
             window = win
             let name = win.flatMap { AX.string($0, kAXTitleAttribute) }
             title = name?.hashValue
-            let allowed = pid > 0 && !Config.denyApps.contains(front.bundleId)
+            let visible = pid > 0 && !Config.denyApps.contains(front.bundleId)
                 && !Blackout().covers(bundleId: front.bundleId, title: name)
-                && AX.focusedField(pid: pid)?.secure != true
+            let editor = visible ? AX.focusedField(pid: pid) : nil
+            let allowed = visible && editor?.secure != true
+            editable = allowed && editor != nil
             safe = allowed
             let focused = allowed ? AX.focusedElement(pid: pid) : nil
             field = focused
-            value = focused.flatMap { AX.string($0, kAXValueAttribute)?.hashValue }
+            value = editable ? focused.flatMap { AX.string($0, kAXValueAttribute)?.hashValue } : nil
             frame = win.flatMap(AX.frame)
             full = win.flatMap { AX.bool($0, "AXFullScreen") }
             windows = allowed ? AX.attr(AX.app(pid), kAXWindowsAttribute) as? [AXUIElement] ?? [] : []
+            transient = allowed ? Self.transient(win, focused) : nil
             let browser = allowed && Browser.isBrowser(front.bundleId)
-            page = browser ? Browser.documentURL(pid: pid)?.hashValue : nil
+            // Avoid a full web tree walk on the critical path. Never retain a browser URL.
+            let address = allowed ? win.flatMap { AX.string($0, kAXDocumentAttribute) } : nil
+            page = browser ? address?.hashValue : nil
+            if closing, !browser, let address, let url = URL(string: address), url.isFileURL,
+               !["app", "command", "workflow", "scpt"].contains(url.pathExtension.lowercased()) {
+                document = url
+            } else { document = nil }
             let tabs = browser ? BrowserEditTask.tabButtons(pid: pid) : []
             tabCount = tabs.count
             tab = tabs.first { AX.bool($0, kAXValueAttribute) == true || AX.bool($0, kAXSelectedAttribute) == true }
@@ -59,6 +72,15 @@ public actor WayBack: ActionHistory {
                 scroll = AX.scrollBar(window: win, at: CGPoint(x: frame.center.x, y: frame.y + frame.height * 0.45))
             } else { scroll = nil }
             finderUndo = allowed && front.bundleId == "com.apple.finder" ? Self.finderCommand(pid, "Undo")?.hashValue : nil
+        }
+
+        static func transient(_ window: AXUIElement?, _ focus: AXUIElement?) -> AXUIElement? {
+            if let focus, let role = AX.string(focus, kAXRoleAttribute), [kAXMenuRole, kAXMenuItemRole].contains(role) {
+                return role == kAXMenuRole ? focus : AX.element(focus, kAXParentAttribute)
+            }
+            guard let window else { return nil }
+            if AX.string(window, kAXRoleAttribute) == kAXSheetRole { return window }
+            return AX.children(window).first { AX.string($0, kAXRoleAttribute) == kAXSheetRole }
         }
 
         static func finderCommand(_ pid: pid_t, _ verb: String) -> String? {
@@ -71,13 +93,13 @@ public actor WayBack: ActionHistory {
         func matches(_ current: Context) -> Bool {
             safe && current.safe && generation == current.generation && app.isSame(as: current.app)
                 && window == current.window && title == current.title && tab == current.tab
-                && tabCount == current.tabCount && page == current.page && field == current.field
+                && tabCount == current.tabCount && page == current.page && field == current.field && transient == current.transient
         }
     }
 
     enum Reverse {
         case edit, finder, activate, quit, selectTab, closeTab, reopen, back, forward
-        case scroll, frame, minimize, full, closeWindow, dismiss
+        case scroll, frame, minimize, full, closeWindow, reopenWindow, dismiss
         case setting(SystemWorkflow, SystemWorkflow)
         case unavailable
     }
@@ -92,7 +114,7 @@ public actor WayBack: ActionHistory {
     var past: [Entry] = []
     var future: [Entry] = []
     private var pending: Context?
-    var active: UUID?
+    private var active: UUID?
     private var irreversible: String?
     private var link = false
     private var launched = false
@@ -130,15 +152,25 @@ public actor WayBack: ActionHistory {
         }
         launched = false
         if case .openApp(let id, _) = action { launched = !id.isEmpty && Apps.running(bundleId: id) == nil }
+        let closing: Bool
+        switch action {
+        case .systemWorkflow(.close): closing = true
+        case .menuItem(_, let path): closing = path.lowercased().hasSuffix("close window")
+        default: closing = false
+        }
         pending = screen.unavailable || screen.blackedOut || screen.focusedField?.secure == true
-            ? nil : Context(manual.value, scrolling: scrolling)
+            ? nil : Context(manual.value, scrolling: scrolling, closing: closing)
     }
 
     public func finish(_ action: Action, result: ExecutionOutcome, change: SettingChange) {
         defer { pending = nil }
         guard result.result.status == .acknowledged else { return }
         future.removeAll()
-        guard let before = pending, let active else { return }
+        guard let before = pending, let active else {
+            // A gap cannot let "undo" fall through to an earlier edit.
+            past.removeAll()
+            return
+        }
         let after = Context(manual.value, scrolling: scrolling)
         let reverse = irreversible == nil ? inverse(action, result.result.detail, before, after, change) : .unavailable
         past.append(Entry(request: active, label: irreversible ?? Self.label(action), before: before, after: after, reverse: reverse))
@@ -172,34 +204,41 @@ public actor WayBack: ActionHistory {
         default: break
         }
         guard a.app.isSame(as: b.app) else { return .unavailable }
+        if let win = a.window, a.windows.contains(win), !b.windows.contains(win), a.windows.count == b.windows.count + 1 {
+            if Browser.isBrowser(a.app.bundleId) { return .reopen }
+            if a.document != nil { return .reopenWindow }
+        }
+        if b.transient != nil, a.transient != b.transient { return .dismiss }
         if b.finderUndo != nil, b.finderUndo != a.finderUndo { return .finder }
         if a.window != b.window, b.window != nil {
             switch action {
             case .systemWorkflow(.window), .systemWorkflow(.restore): return .activate
-            case .openFile, .openFolder, .menuItem, .clickElement:
+            case .openFile, .openFolder, .menuItem, .clickElement, .newNote, .openSite, .webSearch:
                 if let win = b.window, !a.windows.contains(win), b.windows.count == a.windows.count + 1 { return .closeWindow }
             default: break
             }
         }
-        if Browser.isBrowser(b.app.bundleId) {
-            if b.tabCount == a.tabCount + 1, b.tab != nil, b.tab != a.tab { return .closeTab }
+        if Browser.isBrowser(b.app.bundleId), a.window == b.window {
+            if a.tabCount > 0, b.tabCount == a.tabCount + 1, b.tab != nil, b.tab != a.tab { return .closeTab }
             if b.tabCount > 0, b.tabCount + 1 == a.tabCount { return .reopen }
             switch action {
-            case .systemWorkflow(.close): return .reopen
             case .workflow(.cycle), .workflow(.number), .workflow(.title):
                 if a.tab != nil, b.tab != nil, a.tab != b.tab { return .selectTab }
             case .goBack, .workflow(.back): return .forward
             case .workflow(.visit), .workflow(.link), .workflow(.forward): return .back
             default:
-                if link || Undo.inverse(of: action, detail: detail) == .goBack { return .back }
+                if (link && (a.page != b.page || a.title != b.title)) || Undo.inverse(of: action, detail: detail) == .goBack { return .back }
             }
         }
         guard a.window == b.window, b.window != nil else { return .unavailable }
         switch action {
         case .systemWorkflow(.tile), .systemWorkflow(.center): return .frame
         case .systemWorkflow(.full), .systemWorkflow(.exit): return .full
+        case .typeText, .newNote:
+            if case .menuItem = Undo.inverse(of: action, detail: detail), b.field != nil,
+               b.value != nil, a.field == b.field, a.value != b.value { return .edit }
         case .workflow(.type), .workflow(.fill), .workflow(.dictate), .workflow(.paste),
-             .systemWorkflow(.plain), .systemWorkflow(.cut), .typeText:
+             .systemWorkflow(.plain), .systemWorkflow(.cut):
             if b.field != nil, b.value != nil, a.field != b.field || a.value != b.value { return .edit }
         default: break
         }

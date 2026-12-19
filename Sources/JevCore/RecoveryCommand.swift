@@ -4,6 +4,17 @@ import Foundation
 public enum RecoveryCommand: Equatable, Sendable {
     case undo(Int), redo, back, close, explain, stop
 
+    var dryRunLabel: String {
+        switch self {
+        case .undo(let n): "Undo \(n) step\(n == 1 ? "" : "s")"
+        case .redo: "Redo"
+        case .back: "Go back"
+        case .close: "Close the last item I opened"
+        case .explain: "Describe the last action"
+        case .stop: "Stop"
+        }
+    }
+
     public static func parse(_ raw: String) -> Self? {
         guard raw.count <= 120 else { return nil }
         let normalized = Transcript.normalize(raw.replacingOccurrences(of: "’", with: "'"), maxChars: 240)

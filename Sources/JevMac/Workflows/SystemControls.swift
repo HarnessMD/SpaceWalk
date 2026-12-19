@@ -135,7 +135,8 @@ extension SystemTask {
             }),
                   let minimum = AX.attr(slider, kAXMinValueAttribute) as? Double,
                   let maximum = AX.attr(slider, kAXMaxValueAttribute) as? Double, maximum > minimum else { throw failure }
-            guard let prior = AX.attr(slider, kAXValueAttribute) as? Double else { throw failure }
+            guard let prior = AX.attr(slider, kAXValueAttribute) as? Double,
+                  minimum.isFinite, maximum.isFinite, prior.isFinite, (minimum...maximum).contains(prior) else { throw failure }
             let previous = SystemWorkflow.brightness(Int(((prior - minimum) * 100 / (maximum - minimum)).rounded()))
             guard expected == nil || expected == previous else { throw failure }
             let target = minimum + (maximum - minimum) * Double(percent) / 100
@@ -175,6 +176,17 @@ extension SystemTask {
         case .wifi: prior = .wifi(stateBefore)
         case .bluetooth: prior = .bluetooth(stateBefore)
         case .focus: prior = .focus(name, stateBefore)
+        case .audio:
+            // Only a unique, selected peer in this output list identifies the prior device.
+            let peers = AX.element(item, kAXParentAttribute).map(AX.children) ?? []
+            let selected = peers.filter {
+                AX.string($0, kAXRoleAttribute) == AX.string(item, kAXRoleAttribute)
+                    && (AX.bool($0, kAXValueAttribute) ?? AX.bool($0, kAXSelectedAttribute)) == true
+            }
+            if selected.count == 1, let peer = selected.first,
+               let title = label(peer).split(separator: ",").first, control(String(title)) == peer {
+                prior = .audio(String(title))
+            } else { prior = nil }
         default: prior = nil
         }
         guard expected == nil || prior == expected else { throw failure }

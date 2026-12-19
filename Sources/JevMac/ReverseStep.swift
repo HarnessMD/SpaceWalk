@@ -3,10 +3,10 @@ import JevCore
 
 extension WayBack {
     /// Re-read the target just before each mutation. A stale step must never become a generic Cmd-Z.
-    func apply(_ entry: Entry, redo: Bool) async -> Bool {
+    func apply(_ entry: Entry, redo: Bool, current: Context? = nil) async -> Bool {
         let from = redo ? entry.before : entry.after
         let to = redo ? entry.after : entry.before
-        let now = Context(manual.value)
+        let now = current ?? Context(manual.value)
         let pid = now.app.pid
         guard from.matches(now), LiveInput.isAllowed(), !Task.isCancelled,
               from.generation == manual.value, !Apps.keyboardIsOurs else { return false }
@@ -21,6 +21,15 @@ extension WayBack {
             guard AX.bool(win, kAXMinimizedAttribute) == !redo else { return false }
             return AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, NSNumber(value: redo)) == .success
         }
+        if case .reopenWindow = entry.reverse, !redo, let url = entry.before.document,
+           let app = NSRunningApplication(processIdentifier: pid)?.bundleURL,
+           FileManager.default.fileExists(atPath: url.path), enabled() {
+            return await Apps.open(url: url, inAppAt: app)
+        }
+        if case .reopen = entry.reverse, now.window == nil, !redo, Browser.isBrowser(now.app.bundleId) {
+            let task = SystemTask(app: now.app, enabled: enabled)
+            return (try? task.key(.character("t"), [.command, .shift], pid: pid)) != nil
+        }
         guard let win = now.window, InputFocus.isKey(win, pid: pid), enabled() else { return false }
         switch entry.reverse {
         case .quit where !redo:
@@ -32,7 +41,7 @@ extension WayBack {
             guard let app = NSRunningApplication(processIdentifier: to.app.pid), app.bundleIdentifier == to.app.bundleId,
                   let target = to.window, let windows = AX.attr(AX.app(to.app.pid), kAXWindowsAttribute) as? [AXUIElement],
                   windows.contains(target), enabled() else { return false }
-            return app.activate() && AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success
+            return app.activate(options: []) && AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success
         case .edit, .finder:
             let verb = redo ? "Redo" : "Undo"
             if case .finder = entry.reverse {

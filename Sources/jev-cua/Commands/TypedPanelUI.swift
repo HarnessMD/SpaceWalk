@@ -170,6 +170,7 @@ final class TypedPanelUI {
         guard on else {
             LiveInput.setSwitch(false)
             await panel.host.stopIfActing()
+            panel.history.manual.invalidate()
             monitor?.stop(); monitor = nil
             live.isOn = false
             return nil

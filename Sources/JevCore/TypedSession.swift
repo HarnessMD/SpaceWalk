@@ -96,14 +96,20 @@ public actor TypedSession: Replanning {
         log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
         if let command = RecoveryCommand.parse(instruction), let history, let runner = attached.withLock({ $0 }) {
             let interrupted = running
-            if interrupted != nil || command == .stop {
+            if command == .stop {
                 current?.cancel()
                 await runner.stop()
+                log?.log("request_end", ["end": .string("cancelled"), "why": .string("stop")])
+                onEvent(.notice("Stopped."))
+                return
             }
-            if command == .stop { return }
+            if interrupted != nil {
+                current?.cancel()
+                await runner.interruptForRecovery()
+            }
             let mark = await runner.mark
             await begin(input) { [mode, onEvent] _ in
-                if mode.isDryRun { return .shown(["Local history command"]) }
+                if mode.isDryRun { return .shown([command.dryRunLabel]) }
                 guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
                 let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark)
                 onEvent(.notice(message))
