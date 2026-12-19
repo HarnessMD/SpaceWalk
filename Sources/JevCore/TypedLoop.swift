@@ -321,13 +321,15 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
-        if RequestGuard.inspect(goal) == .hard {
+        let conditional = RequestGuard.inspect(goal) == .hard
+        if conditional || RequestGuard.ambiguousAction(goal) {
+            if !conditional && RequestTimeline.current?.source == .handsFree { return noMatch() }
             if hardPlanner != nil { return escalate("hard") }
-            let reason = "Add a model key to check that condition."
+            let reason = conditional ? "Add a model key to check that condition."
+                                     : "Add a model key to interpret that request."
             notice("Failed: " + reason)
             return .failed(reason)
         }
-        if RequestGuard.ambiguousAction(goal) { return noMatch() }
         if decider is EverydayDecider {
             if let parts = localSequence(goal) {
                 return await runLocal(parts, mine, dry, input, mark)
