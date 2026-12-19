@@ -23,6 +23,8 @@ public actor TypedSession: Replanning {
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
     private var requests = 0
+    private var running: UUID?
+    private nonisolated let attached = Mutex<ActionRunner?>(nil)
 
     /// - Parameters:
     ///   - apps: the apps installed on this Mac (see `TypedLoop`).
@@ -85,12 +87,30 @@ public actor TypedSession: Replanning {
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome
         }
+        attached.withLock { $0 = runner }
         loop.withLock { $0 = made }
     }
 
     public func replan(_ instruction: String) async {
         let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
+        if let command = RecoveryCommand.parse(instruction), let history, let runner = attached.withLock({ $0 }) {
+            let interrupted = running
+            if interrupted != nil || command == .stop {
+                current?.cancel()
+                await runner.stop()
+            }
+            if command == .stop { return }
+            let mark = await runner.mark
+            await begin(input) { [mode, onEvent] _ in
+                if mode.isDryRun { return .shown(["Local history command"]) }
+                guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
+                let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark)
+                onEvent(.notice(message))
+                return .done
+            }
+            return
+        }
         await begin(input) { await $0.start(instruction, input: input) }
     }
     public func continueTask() async {
@@ -111,9 +131,12 @@ public actor TypedSession: Replanning {
         await current?.value
         guard mine == requests else { return }
         mode.set(dryRun: dryRun())
+        let request = UUID()
+        running = request
+        defer { if running == request { running = nil } }
         let task = Task { [onEvent, log, dry = mode.isDryRun] in
             let end = await RequestTimeline.$current.withValue(timeline) {
-                await HistoryScope.$request.withValue(UUID()) { await work(loop) }
+                await HistoryScope.$request.withValue(request) { await work(loop) }
             }
             let token = Self.token(for: end), why = Self.why(for: end, noted: timeline.why)
             log?.log("request_end", ["end": .string(token), "why": why.map(JSONValue.string) ?? .null])

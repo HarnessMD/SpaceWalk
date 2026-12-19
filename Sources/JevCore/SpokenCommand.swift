@@ -20,6 +20,7 @@ public enum SpokenCommand {
         for ask in politeAsks where plain[i...].starts(with: ask) { i += ask.count; break }
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
         let said = plain[i...]
+        if let text = rest(words[i...]), RecoveryCommand.parse(text) != nil { return text }
         guard let verb = said.first, said.count >= 2 || alone.contains(verb) else { return nil }
         if ["choose", "pick", "tick"].contains(verb) {
             let target = said.dropFirst().drop(while: { $0 == "the" })

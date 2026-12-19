@@ -218,7 +218,7 @@ enum Run {
         let liveStore = ContextStore()
         let liveRef = LiveLoopRef()
         let toLive: @Sendable (String) -> Void = { words in
-            if let live = liveRef.loop { live.final(words) } else { toPanel(words) }
+            if RecoveryCommand.parse(words) == nil, let live = liveRef.loop { live.final(words) } else { toPanel(words) }
         }
         let loop = VoiceLoop(
             provider: provider,
