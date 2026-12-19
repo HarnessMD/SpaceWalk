@@ -95,7 +95,7 @@ public actor TypedLoop {
     private var destination: DestinationCheck?
 
     /// Recheck only the destination, before selecting or executing a dependent step.
-    private func waitForDestination(_ next: @autoclosure () -> String, _ mine: Int, _ mark: Int) async -> End? {
+    private func waitForDestination(_ next: @autoclosure () -> String?, _ mine: Int, _ mark: Int) async -> End? {
         guard let check = destination else { return nil }
         let deadline = Mono.now() + 3
         while Mono.now() < deadline {
@@ -113,7 +113,7 @@ public actor TypedLoop {
             do { try await Task.sleep(for: .milliseconds(45)) } catch { return .cancelled }
         }
         guard await isCurrent(mine, mark) else { return .cancelled }
-        return because("destination_unchecked", .skipped(next()))
+        return because("destination_unchecked", next().map(End.skipped) ?? .notChecked)
     }
 
     private func run(_ pick: Pick) async -> ExecutionOutcome {
@@ -707,7 +707,7 @@ public actor TypedLoop {
         }
         var since = input
         while true {
-            if let stop = await waitForDestination(workflow?.label ?? "the next step", mine, mark) { return stop }
+            if let stop = await waitForDestination(workflow?.label, mine, mark) { return stop }
             let attempt = decider.capabilities.hosted ? HostedStep(input: since) : nil
             guard await isCurrent(mine, mark) else { return .cancelled }
             let front = await app()
@@ -1474,7 +1474,7 @@ extension TypedLoop {
         if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
         if outcome.verification.outcome == .unknown {
             if destination != nil {
-                if let stop = await waitForDestination("the next step", mine, mark) {
+                if let stop = await waitForDestination(nil, mine, mark) {
                     return stop == .cancelled ? .stop : .missed(why: "not_checked")
                 }
                 return .verified(app: nil, host: nil)
