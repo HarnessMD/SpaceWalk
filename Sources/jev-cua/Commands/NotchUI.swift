@@ -185,7 +185,7 @@ final class NotchWindow: NSObject, OverlayRenderer {
     /// The window may be closed, so a reason stays longer.
     func finish(_ notice: String?, unverified: Bool) {
         heard = false
-        transient = notice ?? (unverified ? "Finished" : "Done")
+        transient = notice ?? (unverified ? "Not checked" : "Done")
         done = notice != nil ? false : unverified ? nil : true
         scheduleFold(seconds: notice == "Stopped" ? 2 : notice == nil ? 1.8 : 4)
         update()

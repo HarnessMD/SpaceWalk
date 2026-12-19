@@ -14,7 +14,9 @@ extension MacPerception {
         guard !isPrivate(app, window: window, title: title) else { return nil }
         let field = AX.focusedField(pid: app.pid)
         guard field?.secure != true else { return nil }
-        return LiveFront(app: app, windowTitle: title, focusedRole: field?.role)
+        var front = LiveFront(app: app, windowTitle: title, focusedRole: field?.role)
+        if Browser.isBrowser(id) { front.browserWindow = browserIdentity(window) }
+        return front
     }
 
     /// A single matching window only. Never fall back to a display capture, including on a permission error.
