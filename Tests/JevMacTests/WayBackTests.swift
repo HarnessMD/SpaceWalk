@@ -37,3 +37,10 @@ extension WayBackTests {
         XCTAssertFalse(file.restore(redo: false))
     }
 }
+
+extension WayBackTests {
+    func testWindowLossRequiresDisappearance() {
+        XCTAssertTrue(WayBack.closedWindow(before: 2, after: 1, disappeared: true))
+        XCTAssertFalse(WayBack.closedWindow(before: 2, after: 1, disappeared: false))
+    }
+}

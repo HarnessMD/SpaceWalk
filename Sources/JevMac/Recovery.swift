@@ -76,6 +76,16 @@ extension WayBack {
                 past.removeLast()
                 continue
             }
+            if case .reopenWindow = entry.reverse, !redo {
+                if await apply(entry, redo: false) {
+                    changed += 1
+                    try? await Task.sleep(for: .milliseconds(120))
+                } else {
+                    reasons.append("I couldn’t reopen the closed window.")
+                }
+                past.removeLast()
+                continue
+            }
             let source = redo ? entry.before : entry.after
             let current = Context(manual.value)
             guard source.matches(current, for: entry.reverse) else {

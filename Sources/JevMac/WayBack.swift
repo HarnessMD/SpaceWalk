@@ -241,6 +241,10 @@ public actor WayBack: ActionHistory {
         }
     }
 
+    static func closedWindow(before: Int, after: Int, disappeared: Bool) -> Bool {
+        disappeared && before == after + 1
+    }
+
     private func inverse(_ action: Action, _ detail: String, _ a: Context, _ b: Context, _ change: SettingChange) -> Reverse {
         guard a.safe, b.safe, a.generation == b.generation else { return .unavailable }
         if let (old, new) = change.values { return .setting(old, new) }
@@ -252,9 +256,10 @@ public actor WayBack: ActionHistory {
         default: break
         }
         guard a.app.isSame(as: b.app) else { return .unavailable }
-        if let win = a.window, a.windows.contains(win), !b.windows.contains(win), a.windows.count == b.windows.count + 1 {
+        if Self.closedWindow(before: a.windows.count, after: b.windows.count,
+                             disappeared: a.window.map { a.windows.contains($0) && !b.windows.contains($0) } == true) {
             if Browser.isBrowser(a.app.bundleId) { return .reopen }
-            if a.document != nil { return .reopenWindow }
+            return .reopenWindow
         }
         if b.transient != nil, a.transient != b.transient { return .dismiss }
         if let file, file.record() { return .file(file) }
