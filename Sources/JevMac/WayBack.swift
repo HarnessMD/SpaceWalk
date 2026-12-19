@@ -93,7 +93,7 @@ public actor WayBack: ActionHistory {
         func matches(_ current: Context, for reverse: Reverse) -> Bool {
             guard safe, current.safe else { return false }
             switch reverse {
-            case .setting, .minimize: return true // checked directly against the saved target
+            case .setting, .minimize, .file: return true // checked directly against the saved target
             default: break
             }
             guard app.isSame(as: current.app), window == current.window,
@@ -142,7 +142,7 @@ public actor WayBack: ActionHistory {
     var approximate = false
 
     enum Reverse {
-        case edit, finder, activate, quit, selectTab, closeTab, reopen, back, forward
+        case edit, file(FinderMove), finder, activate, quit, selectTab, closeTab, reopen, back, forward
         case scroll(Motion), frame, minimize, full, closeWindow, reopenWindow, dismiss
         case setting(SystemWorkflow, SystemWorkflow)
         case unavailable
@@ -157,6 +157,7 @@ public actor WayBack: ActionHistory {
     }
     var past: [Entry] = []
     var future: [Entry] = []
+    private var file: FinderMove?
     private var pending: Context?
     private var active: UUID?
     private var irreversible: String?
@@ -204,10 +205,13 @@ public actor WayBack: ActionHistory {
         }
         pending = screen.unavailable || screen.blackedOut || screen.focusedField?.secure == true
             ? nil : Context(manual.value, scrolling: scrolling, closing: closing)
+        if let pending, pending.safe, pending.app.bundleId == "com.apple.finder", let win = pending.window {
+            file = FinderMove.selected(in: win)
+        } else { file = nil }
     }
 
     public func finish(_ action: Action, result: ExecutionOutcome, change: SettingChange) {
-        defer { pending = nil }
+        defer { pending = nil; file = nil }
         guard result.result.status == .acknowledged else { return }
         future.removeAll()
         guard let before = pending, let active else {
@@ -253,6 +257,7 @@ public actor WayBack: ActionHistory {
             if a.document != nil { return .reopenWindow }
         }
         if b.transient != nil, a.transient != b.transient { return .dismiss }
+        if let file, file.record() { return .file(file) }
         if b.finderUndo != nil, b.finderUndo != a.finderUndo { return .finder }
         if a.window != b.window, b.window != nil {
             switch action {

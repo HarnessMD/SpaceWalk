@@ -13,6 +13,7 @@ extension WayBack {
         let enabled: @Sendable () -> Bool = { [manual, generation = now.generation] in
             LiveInput.isAllowed() && manual.value == generation && !Task.isCancelled
         }
+        if case .file(let move) = entry.reverse { return enabled() && move.restore(redo: redo) }
         if case .setting(let old, let new) = entry.reverse {
             let task = SystemTask(app: now.app, enabled: enabled)
             return (try? await task.system(redo ? new : old, expecting: redo ? old : new)) != nil
