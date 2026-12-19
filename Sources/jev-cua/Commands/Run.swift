@@ -243,7 +243,6 @@ enum Run {
                 guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
                 let state = await runner.state
                 guard state == .paused || state == .stopped else { return false }
-                await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
                 return true
             },
             pick: { words in
@@ -1043,7 +1042,7 @@ final class RunUI: NSObject {
         default: nil
         }
         notch.checklist = notch.task == nil ? nil : plan?.line
-        if was != nil, activity == .ready { notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
+        if was != nil, activity == .ready { loop?.answered(); notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }

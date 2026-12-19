@@ -51,6 +51,7 @@ public final class VoiceLoop: @unchecked Sendable {
         var lastSound: TimeInterval?
         var pendingSpeech: (timing: SpeechTiming, words: String, sound: TimeInterval?)?
         var restored = false
+        var followUntil: TimeInterval = 0
 
         mutating func discardPending() {
             pendingSpeech?.timing.continued()
@@ -100,6 +101,10 @@ public final class VoiceLoop: @unchecked Sendable {
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
+    }
+
+    public func answered(at now: TimeInterval = Mono.now()) {
+        state.withLockUnchecked { $0.followUntil = now + 8 }
     }
 
     public var status: Status { state.withLockUnchecked { $0.status } }
@@ -389,10 +394,13 @@ public final class VoiceLoop: @unchecked Sendable {
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
-        let candidate = request == nil && !named && !SpokenCommand.isNo(phrase.text) ? await pick(phrase.text) : nil
-        let accepted = request ?? (SpokenCommand.confident(candidate) ? phrase.text : nil)
-        var allowed = accepted != nil
-        if allowed, !named, await needsName?() ?? false { allowed = false }
+        let follow = state.withLockUnchecked { (sound ?? phrase.lastChangeAt) < $0.followUntil }
+        let restricted = named ? false : await needsName?() ?? false
+        let needsPick = request == nil || restricted
+        let candidate = needsPick && !named && (!restricted || follow) && !SpokenCommand.isNo(phrase.text)
+            ? await pick(phrase.text) : nil
+        let accepted = needsPick ? (SpokenCommand.confident(candidate) ? phrase.text : nil) : request
+        let allowed = accepted != nil
 
         // Don't erase a continuation that arrived during the name check. Install
         // cancellation before releasing the same lock used for audio and words.
@@ -407,7 +415,7 @@ public final class VoiceLoop: @unchecked Sendable {
         guard consumed else { return }
         await session.endUtterance(reason: "phrase")
         publish()
-        if named && request == nil { notice("I’m listening"); return }
+        if named && request == nil { answered(); notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
         guard allowed, let request = accepted, !timing.cancelled else { return }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
