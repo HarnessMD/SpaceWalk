@@ -135,11 +135,19 @@ public actor TypedLoop {
         }
         guard hardPlanner != nil else { return outcome }
         let seen = pick.observation
-        protected = protected || seen.localOnly || ContextStore.blocked(seen.app.bundleId)
+        // Launching an app uses no content from the outgoing window. HARD checks
+        // the fresh front and tree below. Never release an earlier private interaction.
+        let privateOrigin = seen.localOnly || ContextStore.blocked(seen.app.bundleId)
+        if privateOrigin {
+            switch pick.candidate.action {
+            case .openApp: break
+            default: protected = true
+            }
+        }
         let failed = outcome.verification.outcome == .failed
         let result = failed ? "verification_failed:" + outcome.verification.evidence.rawValue
             : outcome.result.status == .failed ? "step_failed" : outcome.verification.outcome.rawValue
-        let step = HardContext.Step(id: pick.candidate.action.kind, target: pick.candidate.targetElementId, result: result)
+        let step = HardContext.Step(id: pick.candidate.action.kind, target: privateOrigin ? nil : pick.candidate.targetElementId, result: result)
         dispatched.insert(Self.replayKey(pick.candidate, on: seen))
         if Self.irreversible(pick.candidate, on: seen) { dispatched.insert("irreversible") }
         pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
@@ -1304,7 +1312,7 @@ extension TypedLoop {
                     await perception.invalidate()
                     let seen = await perception.observe(app: await app())
                     reasonCode = "hard_observation_withheld"
-                    guard !seen.localOnly, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
+                    guard !seen.localOnly, ContextStore.withheld(seen) == nil, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if let previous = pendingReadback, let last = history.last, last.result == "unknown",
                        miss == nil || miss?.result == "unchanged", !previous.sameScreen(as: seen) {
