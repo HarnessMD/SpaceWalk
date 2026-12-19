@@ -10,6 +10,10 @@ public enum OnDeviceModels {
     /// The picker and, when its runtime is installed too, the planner. Nil picker: no model on this Mac.
     public static func installed(apps: [Config.AppEntry] = [], log: RunLog? = nil) -> (picker: (any CommandPicker)?, planner: (any Planner)?) {
         let config = PickerConfig.resolve()
+        // A development launch with an alternate model must never evict the installed copies.
+        if config == PickerConfig.resolve(environment: [:]) {
+            Task.detached(priority: .utility) { try? CoreMLCommandPicker.pruneCache(config) }
+        }
         guard config.isInstalled else { return (nil, nil) }
         let picker = WarmingPicker(config: config, log: log)
         var modelLog: LocalModelLog?
