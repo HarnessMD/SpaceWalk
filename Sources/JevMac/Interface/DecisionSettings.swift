@@ -1,6 +1,8 @@
 import SwiftUI
 import class JevCore.HostedCostTracker
 import struct JevCore.HardModels
+import enum JevCore.LiveBrainSettings
+import class JevCore.VoiceTape
 import enum JevCore.DeciderBackendID
 
 public enum DecisionChoice: String, CaseIterable, Sendable {
@@ -276,7 +278,7 @@ public struct DecisionSettings: View {
     @ViewBuilder private var hosted: some View {
         Text("Each step sends \(selected.provider) your words, your custom instructions, and the text and button names in the window SpaceWalk sees. No pictures.")
         if selected == .gemini {
-            Text("Use a billing-enabled (paid tier) Google AI key so submitted text isn’t used to improve Google products.")
+            Text("With a free Google key, Google may use what SpaceWalk sends it, including your words, your voice and the text on your screen, to improve its products. SpaceWalk can’t tell a free key from a paid one. To avoid this, use a key from a Google project with billing turned on.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -404,6 +406,7 @@ private struct HardSettings: View {
     @State private var table = try? HardModels.load()
     @State private var provider = UserDefaults.standard.string(forKey: HardModels.provider) ?? ""
     @State private var vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+    @State private var live = LiveBrainSettings.isOn
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -415,6 +418,9 @@ private struct HardSettings: View {
                 Text("Gemini").tag(DeciderBackendID.geminiDecision2.rawValue)
             }
             Toggle("Vision · Include a picture of the active window", isOn: $vision)
+            Toggle("Live brain · One live model carries the request through, and hears what you say while you hold the talk key", isOn: $live)
+            Text("With a free Google key, Google may use what SpaceWalk sends it, including your words, your voice and the text on your screen, to improve its products. SpaceWalk can’t tell a free key from a paid one. To avoid this, use a key from a Google project with billing turned on.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let models = Binding($table) {
                 Grid(alignment: .leading) {
                     GridRow { Text("Provider"); Text("First attempt"); Text("Escalation") }
@@ -431,7 +437,7 @@ private struct HardSettings: View {
                 }
             } else { Text("The model list couldn’t be loaded.") }
             HStack {
-                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false }
+                Button("Restore defaults") { table = try? HardModels.load(defaults: true); provider = ""; vision = false; live = false }
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
@@ -439,6 +445,8 @@ private struct HardSettings: View {
                     UserDefaults.standard.set(data, forKey: HardModels.overrides)
                     UserDefaults.standard.set(provider, forKey: HardModels.provider)
                     UserDefaults.standard.set(vision, forKey: HardModels.vision)
+                    UserDefaults.standard.set(live, forKey: LiveBrainSettings.enabled)
+                    if !live { VoiceTape.microphone.clear() }
                     dismiss()
                 }.disabled(table?.valid != true)
             }

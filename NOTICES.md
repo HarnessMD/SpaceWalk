@@ -39,3 +39,11 @@ Model weights are never committed to this repository; they are downloaded with p
 ## Cuse and TipTour (MIT)
 
 The click ranking in StepCandidates adapts the rare-word scoring idea from [Cuse](https://github.com/muneebkhan08/Cuse/blob/main/Cuse/Jev/JevGrounding.swift), derived from TipTour. Copyright 2026 Muneeb Khan (Cuse), portions 2026 Milind Soni (TipTour) and 2025 Farza (Clicky). [MIT licence](LICENSES/Cuse-MIT.txt).
+
+## Spacedive (MIT)
+
+`Sources/JevCore/Live/Brain/` follows [abuzar0013/spacedive](https://github.com/abuzar0013/spacedive) at commit [`0190333`](https://github.com/abuzar0013/spacedive/tree/01903331d21f0cc3815e046718e47863a84d8f06) for the Gemini Live message shapes (`LiveClient`), the order in which a batch of tool calls is run and answered, and the table of how long the screen rests after each action (`Agent`). Copyright (c) 2026 Abuzar Akhtar. Full licence text: [LICENSES/Spacedive-MIT.txt](LICENSES/Spacedive-MIT.txt).
+
+## Open Skydive (MIT or Apache-2.0, used under MIT)
+
+`Sources/JevCore/Live/Brain/OpenAIWire.swift` follows [rikinshah787/open-skydive](https://github.com/rikinshah787/open-skydive) at commit [`0793688`](https://github.com/rikinshah787/open-skydive/tree/079368875624da78feb16c1e210181566b34ca36) for when `response.create` may be sent, and `BrainTools.swift` for clicking by name with the label read up to its first comma. Copyright (c) 2026 The Open Skydive contributors. Full licence text: [LICENSES/Open-Skydive-MIT.txt](LICENSES/Open-Skydive-MIT.txt).

@@ -284,6 +284,9 @@ enum Run {
         // Live mode (architecture 2026-12-19, sections 4-5): one context store every source writes into, and a decision
         // loop that wakes on words, screen changes and steps. Words go in as they are heard; the screen from key-down.
         let liveStore = ContextStore()
+        // Off unless the "Live brain" setting is on. Opening it sends none of the person's words.
+        let brain = LiveSession(store: credentials, costs: swappableDecider.costTracker, log: log)
+        let opened = OSAllocatedUnfairLock(initialState: "")
         let liveRef = LiveLoopRef()
         let toLive: @Sendable (String) -> Void = { words in
             if RecoveryCommand.parse(words) == nil, let live = liveRef.loop { live.final(words) } else { toPanel(words) }
@@ -295,6 +298,13 @@ enum Run {
             onStatus: { st in
                 // Only words for SpaceWalk: hands-free, `text` is empty for everything else it hears.
                 liveStore.write(words: st.holdToTalk || st.forMe ? st.text : "", isFinal: false)
+                // Hands-free there is no key-down: the first words open the live brain's socket, and nothing of them goes out.
+                if !st.holdToTalk, st.hearing, brain.isOn {
+                    let phrase = st.utteranceId + (st.forMe ? " for me" : "")
+                    if opened.withLock({ was in defer { was = phrase }; return was != phrase }) {
+                        Task { if st.forMe { await brain.warm() } else { await brain.hear() } }
+                    }
+                }
                 Task { @MainActor in
                     ui.apply(st)
                     startupRef.value?.updateVoiceHold(
@@ -422,7 +432,7 @@ enum Run {
                 hardPlanner: HardPlanner(store: credentials, costs: swappableDecider.costTracker, context: liveStore,
                                          preferred: { await swappableDecider.activeBackend },
                                          front: { await panelPerception.hardFront() },
-                                         capture: { await panelPerception.hardPicture($0) }),
+                                         capture: { await panelPerception.hardPicture($0) }, brain: brain, tape: .microphone),
                 decider: swappableDecider,
                 inner: MacExecutor(mode: staysDry ? .dryRun : .live, log: log, resolver: panelPerception,
                                    writer: ComposeWriter(store: credentials, costs: swappableDecider.costTracker)),
@@ -478,11 +488,14 @@ enum Run {
             liveRef.loop = live
             stopper.onHoldBegan = {
                 talkHeld.withLock { $0 = true }
+                if brain.isOn { VoiceTape.microphone.open() } else { VoiceTape.microphone.clear() }
+                Task { await brain.warm() }
                 Task { await live.begin() }
                 Task { @MainActor in feed.holdBegan() }
             }
             stopper.onHoldEnded = {
                 talkHeld.withLock { $0 = false }
+                VoiceTape.microphone.shut()
                 Task { @MainActor in feed.holdEnded() }
             }
             // Always on: the feed runs all the time, on changes.
@@ -846,7 +859,10 @@ final class Stopper: @unchecked Sendable {
             return h.activeHold
         }
         // Discard the utterance without committing a final segment on release.
-        if active { Task { await loop.setPaused(true, cancel: false) } }
+        if active {
+            VoiceTape.microphone.clear()
+            Task { await loop.setPaused(true, cancel: false) }
+        }
     }
 
     func keyUp(source: String) async {

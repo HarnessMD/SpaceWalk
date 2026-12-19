@@ -73,7 +73,7 @@ public enum DeciderBackendID: String, Codable, Sendable, CaseIterable, Equatable
         case .jev, .gpt6Luna:
             "Each step sends \(providerName) the text from the screen and accessibility tree (secure fields masked), plus your words and custom instructions. No screenshots."
         case .geminiDecision2:
-            "Each step sends Google the text from the screen and accessibility tree (secure fields masked, withheld controls excluded), plus your words and custom instructions. No screenshots. Use a billing-enabled (paid tier) Gemini key so submitted text is not used to improve Google products."
+            "Each step sends Google the text from the screen and accessibility tree (secure fields masked, withheld controls excluded), plus your words and custom instructions. No screenshots. With a free Google key, Google may use this to improve its products, and SpaceWalk can’t tell a free key from a paid one."
         }
     }
 }
@@ -283,6 +283,23 @@ public actor HostedCostTracker {
         rolloverIfNeeded()
         guard day == currentDayUTC, actual.isFinite, actual > 0 else { return }
         visionSpendUSD += actual - reserved
+        dailySpendUSD += actual - reserved
+    }
+
+    /// One turn of the live brain. The reservation stays if its usage never arrives.
+    func reserveLive(usd: Double, vision: Bool) -> String? {
+        rolloverIfNeeded()
+        guard usd > 0, dailySpendUSD + usd <= Double(dailyCapCents) / 100, !vision || visionSpendUSD + usd <= 1 else { return nil }
+        dailySpendUSD += usd
+        if vision { visionSpendUSD += usd }
+        callCount += 1
+        return currentDayUTC
+    }
+
+    /// Usage that no reservation covers is added in full.
+    func settleLive(day: String?, reserved: Double, actual: Double) {
+        rolloverIfNeeded()
+        guard actual.isFinite, actual >= 0, day == nil || day == currentDayUTC else { return }
         dailySpendUSD += actual - reserved
     }
 

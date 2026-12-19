@@ -116,6 +116,10 @@ public actor TypedLoop {
     }
 
     private var dispatched: Set<String> = []
+    /// What ran in this request and how it ended, in our words, for the live brain.
+    private var ran: [JSONValue] = []
+    /// The live brain gave this request back, so it goes the way it goes without one.
+    private var withoutBrain = false
 
     private var destination: DestinationCheck?
 
@@ -185,6 +189,12 @@ public actor TypedLoop {
         pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
             && !Self.irreversible(pick.candidate, on: seen) ? seen : nil
         history.append(step)
+        if hardPlanner?.brain?.isOn == true {
+            // A step that was refused did not run and may be tried again, unless it cannot be taken back.
+            if outcome.result.status == .acknowledged || Self.final(pick.candidate, on: seen) { dispatched.insert(Self.liveKey(pick.candidate, on: seen)) }
+            if Self.sends(pick.candidate, on: seen) { dispatched.insert("sent") }
+            if outcome.result.status == .acknowledged { ran.append(["step": .string(pick.candidate.plainWords), "result": .string(outcome.verification.outcome.rawValue)]) }
+        }
         if failed { miss = step }
         return outcome
     }
@@ -236,6 +246,7 @@ public actor TypedLoop {
         if running > 0, !dryRun() { recovery.finish(.cancelled) }
         pending?.cancel()
         epoch += 1
+        await hardPlanner?.brain?.cancel()
         await perception.readText(false)
     }
 
@@ -265,6 +276,7 @@ public actor TypedLoop {
         recovery.begin(raw)
         shown = []
         history = []; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
+        ran = []; withoutBrain = false
         let mine = epoch, dry = dryRun()
         running += 1
         let request = Task {
@@ -276,6 +288,13 @@ public actor TypedLoop {
                 self.miss = .init(id: last.id, target: last.target, result: "unchanged")
             }
             guard self.miss != nil else { return end }
+            if let end = await self.live(raw, hardPlanner, mine, dry, requestMark) { return end }
+            if hardPlanner.brain?.isOn == true, self.dispatched.isEmpty, await self.isCurrent(mine, requestMark) {
+                // Nothing ran yet, so today's path gets the request whole: it may not need a hosted model at all.
+                self.withoutBrain = true; self.miss = nil
+                let end = await self.queue(raw, mine, dry, input, requestMark)
+                guard self.miss != nil, mine == self.epoch, !Task.isCancelled else { return end }
+            }
             return await self.hard(raw, hardPlanner, mine, dry, requestMark)
         }
         let timer = Task {
@@ -489,6 +508,7 @@ public actor TypedLoop {
                 miss = nil
                 return end == .unchanged ? noMatch() : end
             case .plan:
+                if await brainTakes() { return escalate("live") }
                 guard let localPlanner else { return escalate("planner_missing") }
                 return await planPicked(goal, ids: first.shortlist, planner: localPlanner, mine, dry, mark) ?? escalate("plan_empty")
             case .easy: break
@@ -528,6 +548,7 @@ public actor TypedLoop {
         // planner whatever the picker's multi score: one pick would drop all but one step.
         if let picker, decider is EverydayDecider {
             if multiple && first?.routeHead == nil {
+                if await brainTakes() { return escalate("live") }
                 if let localPlanner, let planned = await planClauses(goal, clauses, picker, localPlanner, mine, dry, mark) { return planned }
                 if hardPlanner != nil, first != nil { return escalate("plan_empty") }
             } else if let first, let picked = await pickFirst(goal, picker, first, mine, dry, input, mark) {
@@ -984,6 +1005,12 @@ public actor TypedLoop {
                     return because("protected:\(seen.protectedFlag ?? "earlier_step"):no_local_match", .unreadable(app: seen.app.name))
                 }
                 answer = local
+            } else if decider is EverydayDecider, await brainTakes(), let local = EverydayDecider.localDecision(batch) {
+                answer = local
+            } else if await brainTakes() {
+                // No rule on this Mac takes these words: the live brain does, and not the model that decides one step at a time.
+                guard await isCurrent(mine, mark) else { return .cancelled }
+                return escalate("live")
             } else {
                 if trigger.kind == .request {
                     batch.observation.recentlyOnScreen = await perception.recentScreen(for: raw)
@@ -1201,6 +1228,7 @@ extension TypedLoop {
 
     private func noMatch() -> End {
         if RequestTimeline.current?.source == .handsFree { return because("picker_none", .cancelled) }
+        if hardPlanner?.brain?.isOn == true, !withoutBrain { return escalate("picker_none") }
         let sentence = "SpaceWalk didn’t find anything it can do for that."
         notice("Failed: " + sentence)
         return because("picker_none", .failed(sentence))
@@ -1309,6 +1337,124 @@ extension TypedLoop {
         miss = .init(id: "plan", target: nil, result: reason)
         return .unchanged
     }
+
+    /// Whether the live brain can be given this request now. Without a key or a network today's path goes on at once.
+    private func brainTakes() async -> Bool {
+        guard !withoutBrain, !protected, RequestTimeline.current?.source != .early, let brain = hardPlanner?.brain, brain.isOn else { return false }
+        return await brain.ready()
+    }
+
+    /// The live brain, when its setting is on. Nil: it could not be reached or had nothing, and `hard` goes on.
+    private func live(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End? {
+        guard let brain = planner.brain, brain.isOn, RequestTimeline.current?.source != .early, !protected else { return nil }
+        if let stop = await waitForDestination(nil, mine, mark) { return stop }
+        let timeline = RequestTimeline.current, perception = perception, app = app, vision = UserDefaults.standard.bool(forKey: HardModels.vision)
+        // What the rules on this Mac ran before they handed over. The model gets the whole request, so it is told, and held to it.
+        let before = dispatched
+        let body = BrainBody(goal: goal, dry: dry, limit: limits.steps, apps: apps, ran: ran,
+            isCurrent: { await self.isCurrent(mine, mark) }, front: { await planner.front() },
+            look: { await perception.invalidate(); return await perception.observe(app: await app()) },
+            fingerprint: { await perception.fingerprint(app: await app()) },
+            picture: { vision ? await planner.capture($0)?.jpeg : nil },
+            voice: { timeline?.source == .hold ? planner.tape?.take() : nil },
+            act: { candidate, span, seen, again in
+                if await self.ranAlready(candidate, on: seen, before: before, again: again) { return .already }
+                if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .stopped }
+                guard await self.isCurrent(mine, mark) else { return .stopped }
+                let outcome = await self.run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false, observation: seen, mark: mark, hard: true))
+                timeline?.stepRan()
+                if dry, outcome.result.status == .acknowledged { await self.show(candidate) }
+                return .ran(outcome, final: !dry && Self.final(candidate, on: seen))
+            },
+            arrived: { await self.arrived(mine, mark) },
+            stage: stage, timed: { timeline?.planStep(id: $0, tier: "live", attempt: $1, result: $2, ms: $3) })
+        timeline?.decided(tier: "live")
+        let end = await withTaskCancellationHandler { await BrainRun(brain: brain, body: body).run() } onCancel: { Task { await brain.cancel() } }
+        guard await isCurrent(mine, mark) else { return .cancelled }
+        switch end {
+        case .done(let say):
+            miss = nil
+            if dry, !shown.isEmpty { return .shown(shown.map(\.words)) }
+            if let say { notice(say) }
+            return .done
+        case .notChecked:
+            miss = nil
+            if dry, !shown.isEmpty { return .shown(shown.map(\.words)) }
+            timeline?.renote(why: "live_not_checked")
+            return .notChecked
+        case .skipped(let next):
+            miss = nil
+            timeline?.renote(why: "destination_unchecked")
+            return .skipped(next)
+        case .failed(let sentence):
+            timeline?.renote(why: "live_failed")
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        case .privateScreen:
+            // The rules on this Mac may do it without sharing anything.
+            if dispatched.isEmpty { return nil }
+            let sentence = "SpaceWalk can’t share this screen."
+            timeline?.renote(why: "live_private")
+            notice("Failed: " + sentence)
+            return .failed(sentence)
+        case .tooManySteps: return .tooManySteps
+        case .cancelled: return .cancelled
+        case .handOver(let why):
+            timeline?.planStep(id: "live", tier: "live", attempt: 1, result: "handed_over:" + why, ms: 0)
+            return nil
+        }
+    }
+
+    /// Nothing that ran before the live brain took over runs again, nor does a step that cannot be taken back and already
+    /// ran in this request. After a hand-over or a dropped connection, nothing is sent a second time in any other way.
+    private func ranAlready(_ c: Candidate, on seen: Observation, before: Set<String>, again: Bool) -> Bool {
+        let key = Self.liveKey(c, on: seen), sends = Self.sends(c, on: seen)
+        if before.contains(key), !c.action.repeatable { return true }
+        if dispatched.contains(key), sends || Self.final(c, on: seen) { return true }
+        return sends && (before.contains("sent") || (again && dispatched.contains("sent")))
+    }
+
+    /// Whether the app or tab that the last step opened is there. Nil when it opened none, or that was seen to work.
+    private func arrived(_ mine: Int, _ mark: Int) async -> Bool? {
+        guard destination != nil else { return nil }
+        return await waitForDestination(nil, mine, mark) == nil
+    }
+
+    /// Cannot be taken back, so only a check that saw it work counts. Enter in a search box is not one of these.
+    private static func final(_ c: Candidate, on seen: Observation) -> Bool { irreversible(c, on: seen) && !searches(c, on: seen) }
+
+    private static func searches(_ c: Candidate, on seen: Observation) -> Bool {
+        guard case .pressEnter = c.action, let field = seen.focusedField, !field.secure else { return false }
+        if field.role == "AXSearchField" { return true }
+        // Not "address": that is also a shipping or email address, and Enter there submits a form.
+        let names = Set([field.role, field.label ?? "", field.placeholder ?? ""].flatMap(StepCandidates.tokens))
+        return !names.isDisjoint(with: ["search", "find", "filter", "url"])
+    }
+
+    /// Enter in a search box and Enter in a message are not the same step.
+    private static func liveKey(_ c: Candidate, on seen: Observation) -> String {
+        switch c.action {
+        case .pressEnter: break
+        // Its id says what kind of command it is, and its words which one: "volume up", "set volume to 40".
+        case .workflow, .pim, .systemWorkflow: return "live|" + c.action.kind + "|" + c.plainWords
+        default: return "live|" + replayKey(c, on: seen)
+        }
+        return "live|enter|" + seen.app.bundleId + "|" + (seen.focusedField?.label ?? seen.focusedField?.placeholder ?? "")
+    }
+
+    /// Something another person may get.
+    private static func sends(_ c: Candidate, on seen: Observation) -> Bool {
+        func says(_ text: String) -> Bool { let t = text.lowercased(); return ["send", "reply", "post", "submit", "forward", "publish"].contains { t.contains($0) } }
+        switch c.action {
+        case .pressEnter: return !searches(c, on: seen)
+        case .pim(.compose(let request)): return request.send || request.id == "gmail.send"
+        case .clickElement(let id): return says(seen.element(id: id)?.text ?? "")
+        case .menuItem(_, let path): return says(path)
+        default: return says(c.action.kind)
+        }
+    }
+
+    private func show(_ candidate: Candidate) { shown.append((candidate.action, candidate.plainWords)) }
 
     /// One deadline (start's timer), attempt count and replay guard across local and hosted work.
     private func hard(_ goal: String, _ planner: HardPlanner, _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
