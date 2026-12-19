@@ -159,6 +159,8 @@ public actor TypedLoop {
                     let front = await perception.observeApp(nil)
                     return !front.unavailable && (bundle.isEmpty ? front.app.name == name : front.app.bundleId == bundle)
                 }
+            case .workflow(.visit), .workflow(.back), .workflow(.forward), .workflow(.reload):
+                destination = outcome.destination
             case .workflow(.newTab), .workflow(.reopen), .workflow(.close), .workflow(.title), .workflow(.number), .workflow(.cycle):
                 // App identity alone cannot disambiguate tabs.
                 destination = outcome.destination ?? DestinationCheck { _ in false }

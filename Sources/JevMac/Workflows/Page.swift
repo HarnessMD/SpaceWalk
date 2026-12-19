@@ -83,21 +83,55 @@ extension BrowserEditTask {
     }
 
     func navigate(_ flow: BrowserEditWorkflow) async throws {
-        let page = Browser.webArea(pid: pid), url = Browser.documentURL(pid: pid)
         let command = flow == .reload ? "r" : flow == .back ? "[" : "]"
         if flow != .reload, let item = AX.menuItem(pid: pid, menu: "History", item: flow == .back ? "Back" : "Forward"),
            AX.bool(item, kAXEnabledAttribute) == false {
             throw WorkflowFailure("history", "No page in that direction.")
         }
-        try key(.character(command))
-        var loading = false
-        try await verify("navigation", "Couldn’t verify navigation.", timeout: 3) {
-            guard let current = Browser.webArea(pid: pid) else { loading = page != nil; return false }
-            if AX.bool(current, "AXLoaded") == false || AX.bool(current, "AXBusy") == true { loading = true; return false }
-            guard let now = Browser.address(of: current) else { return false }
-            if flow == .reload { return loading || page.map { !CFEqual($0, current) } == true }
-            return now != url
+        let action: BrowserEvents.Action = flow == .reload ? .reload : flow == .back ? .back : .forward
+        try await navigatePage(action) { try key(.character(command)) }
+    }
+
+    /// The browser can echo a new address before it replaces the old document.
+    /// Once a write is attempted, only read the destination, even on timeout.
+    func navigatePage(_ action: BrowserEvents.Action, keyboard: () async throws -> Void) async throws {
+        let page = PageStart(element: Browser.webArea(pid: pid), address: Browser.documentURL(pid: pid))
+        let before = try await browserState()
+        let pinned: BrowserEvents?
+        if let before, let command = before.command(action), command.utf8.count < 14000 {
+            pinned = before
+            // A missing reply is uncertain. Only readback may recover it.
+            guard let reply = try? await browserState(command: command), before.matchesTab(action, after: reply) else {
+                try Task.checkCancellation()
+                throw pendingPage(page, action, pinned: before, loading: false)
+            }
+        } else {
+            pinned = nil
+            try await keyboard()
         }
+        var loading = false
+        do {
+            try await verify("navigation", "Couldn’t verify navigation.", timeout: 3) {
+                page.ready(action, pid: pid, loading: &loading)
+            }
+        } catch is WorkflowFailure {
+            throw pendingPage(page, action, pinned: pinned, loading: loading)
+        }
+    }
+
+    private func pendingPage(_ page: PageStart, _ action: BrowserEvents.Action,
+                             pinned: BrowserEvents?, loading: Bool) -> UncheckedInput {
+        UncheckedInput(destination: DestinationCheck { [self] deadline in
+            var observed = loading
+            guard Mono.now() < deadline, (try? checkWindow()) != nil,
+                  page.ready(action, pid: pid, loading: &observed) else { return false }
+            if let pinned {
+                guard Mono.now() < deadline,
+                      let now = try? await browserState(limit: min(2, deadline - Mono.now())),
+                      pinned.matchesTab(action, after: now) else { return false }
+            }
+            return (try? checkWindow()) != nil
+        })
     }
 
     func scroll(_ flow: BrowserEditWorkflow) async throws {
@@ -126,6 +160,39 @@ extension BrowserEditTask {
             try await verify("scroll", "Scroll position unavailable.", moved)
         } catch is WorkflowFailure {
             throw UncheckedInput()
+        }
+    }
+}
+
+// Immutable reference retained only to compare the document before and after reload.
+private struct PageStart: @unchecked Sendable {
+    let element: AXUIElement?
+    let address: String?
+
+    func ready(_ action: BrowserEvents.Action, pid: pid_t, loading: inout Bool) -> Bool {
+        guard let current = Browser.webArea(pid: pid) else {
+            if element != nil { loading = true }
+            return false
+        }
+        if AX.bool(current, "AXLoaded") == false || AX.bool(current, "AXBusy") == true {
+            loading = true
+            return false
+        }
+        guard let now = Browser.documentURL(pid: pid) else { return false }
+        switch action {
+        case .visit(let url):
+            guard let host = url.host?.lowercased(), let page = URL(string: now),
+                  let destination = page.host?.lowercased() else { return false }
+            // A different page on the same host can still be visible during a root visit.
+            if now == address && !loading && element.map({ CFEqual($0, current) }) == true {
+                guard (page.path.isEmpty ? "/" : page.path) == (url.path.isEmpty ? "/" : url.path),
+                      page.query == url.query, page.fragment == url.fragment else { return false }
+            }
+            return (destination == host || destination == "www." + host)
+                && (url.path.isEmpty || url.path == page.path) && (url.query == nil || url.query == page.query)
+        case .reload: return loading || element.map { !CFEqual($0, current) } == true
+        case .back, .forward: return now != address
+        default: return false
         }
     }
 }
