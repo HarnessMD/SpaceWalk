@@ -1,4 +1,5 @@
 import Combine
+import CoreAudio
 import CoreGraphics
 import Foundation
 import JevCore
@@ -70,6 +71,33 @@ public final class HandsFree: ObservableObject {
     private let findOtherApp: () -> MicrophoneUse.App?
     private var timer: Timer?
     private var starting = false
+    private var recovering = false
+    private var device: AudioDeviceID?
+
+    private func checkInput() {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                  mScope: kAudioObjectPropertyScopeGlobal,
+                                                  mElement: kAudioObjectPropertyElementMain)
+        var current: AudioDeviceID = 0
+        var size = UInt32(MemoryLayout.size(ofValue: current))
+        if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &current) == noErr {
+            if let device, device != current { loop.deviceChanged() }
+            device = current
+        }
+        let now = Mono.now()
+        guard listening, !recovering, now >= retryAt, let reason = loop.recoveryReason(now: now) else { return }
+        recovering = true
+        log.log("speech_restart", ["reason": .string(reason)])
+        Task {
+            defer { recovering = false }
+            do { try await loop.recover() }
+            catch {
+                retryAt = Mono.now() + 5
+                log.log("speech_restart_failed", [:])
+            }
+            apply()
+        }
+    }
     private var retryAt: TimeInterval = 0
 
     public init(isOn: Bool, loop: VoiceLoop, startup: LocalModelStartupHost, log: RunLog, otherApp: @escaping () -> MicrophoneUse.App? = MicrophoneUse.byAnotherApp) {
@@ -142,6 +170,7 @@ public final class HandsFree: ObservableObject {
     }
 
     private func tick() {
+        if isOn { checkInput() }
         let other = isOn ? findOtherApp() : nil
         if other != otherApp {
             loop.requireName(other != nil)

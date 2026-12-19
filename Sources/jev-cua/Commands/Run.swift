@@ -184,12 +184,15 @@ enum Run {
             Task { @MainActor in ui.apply(ev) }
         }
 
-        let provider: any SpeechProvider
-        switch args.string("provider") ?? "dictation" {
-        case "sfspeech": provider = try SFSpeechProvider(audio: audio)
-        case "transcriber": provider = SpeechTranscriberProvider(audio: audio, module: .transcriber(fast: false))
-        default: provider = SpeechTranscriberProvider(audio: audio, module: .dictation)
+        let kind = args.string("provider") ?? "dictation"
+        let makeProvider: @Sendable (AudioInput) throws -> any SpeechProvider = { audio in
+            switch kind {
+            case "sfspeech": return try SFSpeechProvider(audio: audio)
+            case "transcriber": return SpeechTranscriberProvider(audio: audio, module: .transcriber(fast: false))
+            default: return SpeechTranscriberProvider(audio: audio, module: .dictation)
+            }
         }
+        let provider = try makeProvider(audio)
         // With the panel, what is said in one hold is a request for it, like a typed one. A spoken "stop"
         // still goes to the session, which stops the panel's task through the shared lock (#69).
         let typedRef = TypedPanelRef()
@@ -237,6 +240,7 @@ enum Run {
                 }
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
+            replacement: makeProvider,
             onRequest: args.flag("panel") ? toLive : nil,
             onMute: { Task { @MainActor in handsFreeRef.value?.sleep(true) } },
             needsName: {
