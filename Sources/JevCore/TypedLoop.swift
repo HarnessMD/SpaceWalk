@@ -334,6 +334,7 @@ public actor TypedLoop {
         }
         if decider is EverydayDecider {
             let command = StepCandidates.tokens(SpokenCommand.shortcut(goal))
+            if Playback.withdrawn(command) { return .cancelled }
             if Playback.game(command) { return noMatch() }
             if command == ["play"] || command == ["play", "it"] {
                 let seen = await perception.observe(app: await app())
