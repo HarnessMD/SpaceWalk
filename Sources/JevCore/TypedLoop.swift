@@ -1414,23 +1414,40 @@ extension TypedLoop {
                                      payload: payload, expectedPostcondition: "field changed")
                 return await localStep(type, on: seen, span: span, tier: "local_shortcut", steps: ["Type"], mine, dry, mark)
             }
-            guard !seen.truncated else { return nil }
             let name = words.dropFirst().joined(separator: " ")
             let hits = seen.elements.filter {
                 !$0.secure && !$0.isRecognisedText && ["button", "link", "tab", "menuitem"].contains($0.role.lowercased())
                     && BrainHands.fold($0.text) == name
             }
             let menus = seen.menus.filter { BrainHands.fold($0.path.components(separatedBy: " › ").last ?? "") == name }
-            guard hits.count + menus.count == 1 else { return nil }
-            let candidate: Candidate
-            if let hit = hits.first, hit.hasTwin != true {
-                candidate = Candidate(id: "local_press", snapshotId: seen.snapshotId, action: .clickElement(elementId: hit.id),
-                                      targetElementId: hit.id, expectedPostcondition: "verified screen change", label: hit.text)
-            } else if let menu = menus.first {
-                candidate = Candidate(id: "local_menu", snapshotId: seen.snapshotId, action: .menuItem(id: menu.id, path: menu.path),
-                                      expectedPostcondition: "verified screen change", label: menu.path)
-            } else { return nil }
-            return await localStep(candidate, on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark)
+            let candidate: Candidate?
+            if seen.truncated || hits.count + menus.count != 1 { candidate = nil }
+            else if let hit = hits.first {
+                candidate = hit.hasTwin == true ? nil
+                    : Candidate(id: "local_press", snapshotId: seen.snapshotId, action: .clickElement(elementId: hit.id),
+                                targetElementId: hit.id, expectedPostcondition: "verified screen change", label: hit.text)
+            } else {
+                candidate = menus.first.map {
+                    Candidate(id: "local_menu", snapshotId: seen.snapshotId, action: .menuItem(id: $0.id, path: $0.path),
+                              expectedPostcondition: "verified screen change", label: $0.path)
+                }
+            }
+            if let candidate {
+                let end = await localStep(candidate, on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark)
+                // Sent, but nothing showed that it worked: neither done nor pressed again.
+                return end == .done && history.last?.result == "unknown" ? .notChecked : end
+            }
+            guard verb == "press", hits.isEmpty, menus.isEmpty else { return nil }
+            // "press enter" names a key, not a control.
+            let key: Action? = switch name {
+            case "enter", "return", "enter key", "return key": seen.focusedField?.secure == true ? nil : .pressEnter
+            case "escape", "esc", "escape key": .pressEscape
+            default: nil
+            }
+            if let key {
+                return await localStep(Candidate(id: "local_key", snapshotId: seen.snapshotId, action: key, expectedPostcondition: "the screen changed"),
+                                       on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark)
+            }
         }
         guard decider is EverydayDecider, RequestGuard.inspect(goal) == .proceed,
               !hasSecondCommand(goal), Questions.goalClauses(goal, preservingPIM: true).count == 1,

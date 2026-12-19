@@ -58,14 +58,14 @@ struct BrainRun: Sendable {
         var seen: Observation
         var front: LiveFront
         // Screen changes after a later step cannot confirm an earlier press.
-        var unknownPresses: [(window: LiveFront, control: String)] = []
+        var unknownPresses: [(window: LiveFront, control: String, frame: Frame?)] = []
         var picture: HardPicture?
         var written: Set<String> = []
         var draftWritten = false
         var draftTargets: [Element] = []
         var lookedAfterMiss = false
         // An unknown result or possible send stays blocked for this request.
-        var points: [(app: String, point: ScreenPoint, before: Observation, permanent: Bool)] = []
+        var points: [(app: String, point: ScreenPoint, before: Observation, permanent: Bool, unknown: Bool)] = []
         var checklist: [String] = []
         var completed = 0
         var response = ""
@@ -294,6 +294,9 @@ struct BrainRun: Sendable {
                     guard let frame = state.picture, !state.points.contains(where: {
                         $0.app == state.seen.app.bundleId && hypot($0.point.x - p.x, $0.point.y - p.y) <= 20
                             && ($0.permanent || $0.before.sameScreen(as: state.seen))
+                    }), !state.unknownPresses.contains(where: {
+                        // The same control, pressed by name before.
+                        $0.frame?.holds(p) == true && $0.window.sameWindow(as: state.front)
                     }) else {
                         missed = "SpaceWalk couldn’t safely repeat this click."
                         said["result"] = "Use another control."
@@ -315,14 +318,18 @@ struct BrainRun: Sendable {
                 guard !state.adrift else { return .over(.skipped(candidate.plainWords), results) }
                 guard state.steps < body.limit else { return .over(.tooManySteps, results) }
                 let control: String?
+                var pressed: Frame?
                 switch candidate.action {
                 case .clickElement(let id):
-                    control = state.seen.element(id: id).map { $0.role + "|" + BrainHands.fold($0.text) }
+                    let element = state.seen.element(id: id)
+                    control = element.map { $0.role + "|" + BrainHands.fold($0.text) }
+                    pressed = element?.frame
                 case .menuItem(_, let path): control = "menu|" + BrainHands.fold(path)
                 default: control = nil
                 }
                 let window = state.front
-                if let control, state.unknownPresses.contains(where: { $0.control == control && $0.window.sameWindow(as: window) }) {
+                if let control, state.unknownPresses.contains(where: { $0.control == control && $0.window.sameWindow(as: window) })
+                    || state.points.contains(where: { $0.unknown && $0.app == state.seen.app.bundleId && pressed?.holds($0.point) == true }) {
                     said["result"] = "This press was sent but not confirmed. Do not press it again. Look or report what could not be checked."
                     state.checked = false
                     broken = true
@@ -392,7 +399,7 @@ struct BrainRun: Sendable {
                 if case .gesture(.point(let point, _)) = candidate.brainInput {
                     let maySend = body.goal.range(of: #"(?i)\b(send|submit|post|publish|reply|forward)\b"#, options: .regularExpression) != nil
                     let uncertain = outcome.verification.outcome != .verified && !moved
-                    state.points.append((before.app.bundleId, point, before, maySend || uncertain))
+                    state.points.append((before.app.bundleId, point, before, maySend || uncertain, uncertain))
                 }
                 // Only evidence that it did not happen is a failure. Nothing to see is "not checked".
                 if outcome.verification.outcome == .failed {
@@ -412,7 +419,7 @@ struct BrainRun: Sendable {
                 } else {
                     said["result"] = "Sent, but nothing changed on the screen that SpaceWalk can see."
                     state.checked = false
-                    if let control { state.unknownPresses.append((window, control)) }
+                    if let control { state.unknownPresses.append((window, control, pressed)) }
                     // What comes next was planned for a screen that may not be there.
                     broken = !Self.mayRepeat(candidate.action) && candidate.targetElementId != nil
                     note("unseen")
@@ -489,4 +496,8 @@ struct BrainRun: Sendable {
         let one = (text ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return one.isEmpty ? nil : BrainFacts.clip(one, 120)
     }
+}
+
+private extension Frame {
+    func holds(_ p: ScreenPoint) -> Bool { p.x >= x && p.x <= x + width && p.y >= y && p.y <= y + height }
 }
