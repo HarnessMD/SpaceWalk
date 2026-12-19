@@ -85,6 +85,8 @@ public actor TypedLoop {
     private let app: @Sendable () async -> AppIdentity?
     private let execute: Run
     private var history: [HardContext.Step] = []
+    // A late change can confirm the last acknowledged input on the next planning look.
+    private var pendingReadback: Observation?
     private var miss: HardContext.Step?
     private var protected = false
     private var dispatched: Set<String> = []
@@ -101,6 +103,8 @@ public actor TypedLoop {
         let step = HardContext.Step(id: pick.candidate.action.kind, target: pick.candidate.targetElementId, result: result)
         dispatched.insert(Self.replayKey(pick.candidate, on: seen))
         if Self.irreversible(pick.candidate, on: seen) { dispatched.insert("irreversible") }
+        pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
+            && !Self.irreversible(pick.candidate, on: seen) ? seen : nil
         history.append(step)
         if failed { miss = step }
         return outcome
@@ -179,7 +183,7 @@ public actor TypedLoop {
         guard let raw = RequestGuard.resolved(transcript) else { words = nil; return .cancelled }
         words = raw
         shown = []
-        history = []; miss = nil; protected = false; dispatched = []
+        history = []; pendingReadback = nil; miss = nil; protected = false; dispatched = []
         let mine = epoch, dry = dryRun()
         running += 1
         let request = Task {
@@ -204,6 +208,7 @@ public actor TypedLoop {
         if end == .cancelled {
             RequestTimeline.current?.note(why: mine != epoch ? "superseded" : SpeechTiming.current?.cancelled == true ? "kept_speaking" : Task.isCancelled ? "task_cancelled" : "interrupted")
         }
+        if mine == epoch { pendingReadback = nil }
         running -= 1
         if running == 0 { await perception.readText(false) }
         guard dry, mine == epoch, end != .tooSlow, end != .timedOut, !shown.isEmpty else { return end }
@@ -1236,7 +1241,8 @@ extension TypedLoop {
             guard !protected else { throw HardFailure.privateScreen }
             let provider = try await planner.provider()
             while await isCurrent(mine, mark) {
-                guard history.count < cap || (history.count == cap && history.last?.result == "verified" && miss == nil) else { return .tooManySteps }
+                let canFinish = pendingReadback != nil || (history.last?.canFinish == true && miss == nil)
+                guard history.count < cap || (history.count == cap && canFinish) else { return .tooManySteps }
                 let before = history.count
                 do {
                     guard let front = await planner.front(), ContextStore.withheld(front) == nil else { throw HardFailure.privateScreen }
@@ -1244,6 +1250,14 @@ extension TypedLoop {
                     await perception.invalidate()
                     let seen = await perception.observe(app: await app())
                     guard !seen.localOnly, !seen.unavailable, front.app.isSame(as: seen.app) else { throw HardFailure.privateScreen }
+                    guard await isCurrent(mine, mark) else { return .cancelled }
+                    if let previous = pendingReadback, let last = history.last, last.result == "unknown",
+                       miss == nil || miss?.result == "unchanged", !previous.sameScreen(as: seen) {
+                        history[history.count - 1] = .init(id: last.id, target: last.target, result: "changed")
+                        pendingReadback = nil
+                        miss = nil
+                    }
+                    if pendingReadback != nil, history.last?.result == "unknown" { return .notChecked }
                     store.write(tree: seen)
                     let snapshot = store.snapshot()
                     guard snapshot.tree?.snapshotId == seen.snapshotId, let latest = snapshot.front, latest.sameWindow(as: front),
@@ -1256,7 +1270,9 @@ extension TypedLoop {
                     let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if reply.done {
-                        guard history.last?.result == "verified", miss == nil else { throw HardFailure.invalid }
+                        guard history.last?.canFinish == true, miss == nil else {
+                            throw HardFailure.invalid
+                        }
                         return .done
                     }
                     guard history.count < cap else { return .tooManySteps }
@@ -1280,6 +1296,11 @@ extension TypedLoop {
                     case .stopped: return .cancelled
                     case .failed(let why, let step):
                         if why.hasSuffix(":not_checked") { return .notChecked }
+                        if why.hasSuffix(":unchanged"), pendingReadback != nil {
+                            // Let the next fresh look resolve delayed feedback, without dispatching again.
+                            miss = nil
+                            continue
+                        }
                         miss = .init(id: step?.id ?? "plan", target: step?.id == "click" ? step?.slots["value"] : nil, result: why)
                         throw HardFailure.invalid
                     }
@@ -1370,7 +1391,7 @@ extension TypedLoop {
         if outcome.verification.outcome == .failed { return .missed(why: "verification_failed:" + outcome.verification.evidence.rawValue) }
         if outcome.verification.outcome == .unknown {
             // A generic screen change cannot confirm a send or delete.
-            if Self.irreversible(candidate, on: seen) { return .missed(why: "not_checked") }
+            if pendingReadback == nil { return .missed(why: "not_checked") }
             _ = await settle(from: nil, mine)
             await perception.invalidate()
             let after = await perception.observe(app: await app())
@@ -1378,20 +1399,26 @@ extension TypedLoop {
                 return .missed(why: "unchanged")
             }
             if case .typeText(let text, _) = action, let preview = after.focusedField?.valuePreview,
-               !preview.contains(text) { return .missed(why: "text_not_found") }
-            history[history.count - 1] = .init(id: action.kind, target: target, result: "verified")
+               !preview.contains(text) { return .missed(why: "not_checked") }
+            pendingReadback = nil
+            history[history.count - 1] = .init(id: action.kind, target: target, result: "changed")
         }
         return .verified(app: seen.app, host: seen.pageHost)
     }
 
     private func replays(_ candidate: Candidate, on seen: Observation) -> Bool {
-        if case .pressEscape = candidate.action { return false }
         return dispatched.contains(Self.replayKey(candidate, on: seen))
             || (dispatched.contains("irreversible") && Self.irreversible(candidate, on: seen))
     }
 
     private static func replayKey(_ c: Candidate, on seen: Observation) -> String {
-        if case .typeText(let text, _) = c.action { return "type|" + text }
+        switch c.action {
+        case .typeText(let text, _), .workflow(.type(let text)), .workflow(.dictate(let text)):
+            return "type|" + text
+        case .workflow(.visit(let url)): return "url|" + url.absoluteString
+        case .openSite(let url, _): return "url|" + url
+        default: break
+        }
         return key(c, on: seen) ?? c.action.kind
     }
 
