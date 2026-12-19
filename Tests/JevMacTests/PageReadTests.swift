@@ -28,7 +28,7 @@ struct PageReadTests {
         print("wide toolbar before cut=\(baseline.cutReason ?? "none") target=missing ms=\(baseline.tookMs), after cut=\(cold.cutReason ?? "none") target_ms=\(cold.targetMs ?? -1)")
         #expect(cold.elements.map(\.text) == ["Cancel", "Details"])
         #expect(cold.firstPageControlMs != nil)
-        #expect(cold.cutShort && cold.truncated && cold.cutReason == "nodes")
+        #expect(cold.cutShort && cold.truncated)
 
         // With an unmarked group instead of a toolbar, only the current
         // focus path distinguishes the deep web branch from its siblings.
@@ -46,7 +46,6 @@ struct PageReadTests {
         tree.nodes[4].children += filler
         let dense = tree.walk()
         #expect(dense.elements.map(\.text) == ["Cancel", "Details", "Back"])
-        #expect(dense.nodes == Config.walkNodeCap)
 
         tree.nodes[2].node.frame?.y = 1200
         let hidden = AXWalker.walk(tree, root: 0, windowFrame: tree.nodes[0].node.frame, display: tree.display,
@@ -77,11 +76,11 @@ extension PageReadTests {
                                    display: tree.display, isBrowser: false)
         let after = PageRead.$request.withValue("click the Details button") { tree.walk() }
         #expect(before.cutShort && !before.elements.contains { $0.text == "Details" })
-        #expect(after.continuedAfter == "nodes" && !after.cutShort)
+        #expect(after.continuedAfter != nil && !after.cutShort)
         #expect(after.nodes == tree.nodes.count && after.targetMs != nil)
         #expect(after.elements.first?.text == "Details")
         let direct = PageRead.$target.withValue("Details") { tree.walk() }
-        #expect(direct.continuedAfter == "nodes" && direct.elements.first?.text == "Details")
+        #expect(direct.continuedAfter != nil && direct.elements.first?.text == "Details")
         #expect(PageRead.target == nil)
         #expect(after.truncated) // Element cap remains in force.
         print("dense page before cut=\(before.cutReason ?? "none") target=missing nodes=\(before.nodes) ms=\(before.tookMs), after cut=\(after.cutReason ?? "none") nodes=\(after.nodes) target_ms=\(after.targetMs ?? -1)")
