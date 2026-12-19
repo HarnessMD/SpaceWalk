@@ -1257,9 +1257,10 @@ final class RunUI: NSObject {
     }
 
     private func recordNotice(_ text: String) {
-        let failed = text.hasPrefix("Failed") || text == "Say SpaceWalk first"
+        let failed = text.hasPrefix("Failed")
+        let ignored = text == "Say SpaceWalk first"   // a hint: nothing was tried, so nothing failed
         let unchecked = text.hasPrefix("Not checked") || text.hasPrefix("Done, not checked")
-        let state = failed ? "failed" : unchecked ? "not_checked" : text == "Got it" ? "working" : "done"
+        let state = failed ? "failed" : ignored ? "ignored" : unchecked ? "not_checked" : text == "Got it" ? "working" : "done"
         recordNotch(text, state: state, code: failed ? "failure_detail" : "notice")
     }
 

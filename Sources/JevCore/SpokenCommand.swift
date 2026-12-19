@@ -13,8 +13,13 @@ public enum SpokenCommand {
         likely(pick) && (pick?.confidence ?? 0) >= 0.95
     }
 
+    /// Accepted as the whole phrase only, so "play with the dog" stays out.
+    private static let wholeMusicCommands: Set<String> = ["play music", "play some music", "play my music", "play a song",
+                                                          "pause", "pause the music", "next song", "previous song"]
+
     /// Only for ordinary unnamed speech outside the follow-up window.
     public static func acceptsUnnamed(_ text: String, matchesRule: Bool, pick: PickerResult?) -> Bool {
+        if wholeMusicCommands.contains(Transcript.normalize(text)) { return true }
         guard let pick else { return matchesRule }
         if matchesRule, text.range(of: #"(?i)\b(undo|take back)\b"#, options: .regularExpression) != nil,
            ["undo", "undo that", "undo this", "undo that change", "undo the last change",
