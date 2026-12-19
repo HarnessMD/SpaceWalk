@@ -6,6 +6,7 @@ public final class SpeechTiming: Sendable {
     @TaskLocal public static var current: SpeechTiming?
     let start: TimeInterval?
     private let early: Action?
+    var shortEndpoint: Bool { early != nil }
     private let ordinaryAt: TimeInterval
     private struct State {
         var cancelled = false
@@ -79,7 +80,39 @@ public final class SpeechTiming: Sendable {
 }
 
 extension SpokenCommand {
-    /// Only after request(in:) and the wake-name check. Match the entire request.
+    /// A short pause inside a join, correction or unfinished installed name.
+    public static func unfinished(_ request: String, apps: [Config.AppEntry]) -> Bool {
+        let phrase = Transcript.normalize(request, maxChars: .max)
+        let words = phrase.split(separator: " ")
+        guard words.count > 1, let last = words.last else { return false }
+        if ["and", "then", "to", "no", "actually", "aur", "phir"].contains(last) { return true }
+        guard let prefix = ["open ", "launch ", "switch to ", "go to "].first(where: { phrase.hasPrefix($0) }) else { return false }
+        let target = String(phrase.dropFirst(prefix.count))
+        var partial = false
+        for app in apps {
+            let name = Transcript.normalize(app.name, maxChars: .max)
+            if name == target { return false }
+            if name.hasPrefix(target) { partial = true }
+        }
+        return partial
+    }
+
+    /// Timing hint only. Never authorize an action or rewrite the request here.
+    public static func wholeAction(_ request: String, apps: [Config.AppEntry]) -> Action? {
+        var phrase = Transcript.normalize(request, maxChars: .max)
+        if phrase.hasSuffix(" please") { phrase.removeLast(" please".count) }
+        // Recognition can put the app before the verb. This only predicts timing.
+        // The original words still have to pass the gate and produce this exact action.
+        for suffix in [" kholo", " khol do"] where phrase.hasSuffix(suffix) {
+            phrase = "open " + phrase.dropLast(suffix.count)
+        }
+        switch phrase {
+        case "new tab", "open new tab", "open a new tab": return .workflow(.newTab)
+        case "go forward": return .workflow(.forward)
+        default: return earlyAction(phrase, apps: apps)
+        }
+    }
+
     public static func earlyAction(_ request: String, apps: [Config.AppEntry]) -> Action? {
         let phrase = Transcript.normalize(request, maxChars: .max)
         switch phrase {
