@@ -16,6 +16,8 @@ public protocol Perceiving: Sendable {
     func observe(app pinned: AppIdentity?) async -> Observation
     func invalidate() async
     func observeApp(_ pinned: AppIdentity?) async -> Observation
+    /// One entry per running regular process, including duplicate app names.
+    func regularApps() async -> [AppIdentity]
     func prepareFirstLook(app: AppIdentity?) async
     func recentScreen(for words: String) async -> [String]
     /// Whether two ids, each from its own look, stand for one and the same thing on the screen, whatever it
@@ -61,6 +63,7 @@ public enum UnderPoint: Sendable, Equatable {
 
 extension Perceiving {
     public func observeApp(_ pinned: AppIdentity?) async -> Observation { await observe(app: pinned) }
+    public func regularApps() async -> [AppIdentity] { [] }
     public func prepareFirstLook(app: AppIdentity?) async { await invalidate() }
     public func recentScreen(for words: String) async -> [String] { [] }
     public func frontPid() async -> Int32 { await observe().app.pid }

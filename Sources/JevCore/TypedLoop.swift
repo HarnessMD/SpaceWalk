@@ -455,21 +455,25 @@ public actor TypedLoop {
             if let verb = command.first, ["quit", "close", "quick", "quite", "clothes"].contains(verb),
                command.count > 1, !hasSecondCommand(goal) {
                 let seen = await perception.observeApp(await app())
-                let exact = verb == "quit" || verb == "close"
-                // Repair sound-alikes only after voice admission, for the full name of
-                // the running front app. Never infer an app from a partial name or room talk.
-                // "quiet" is left out: "quiet music" asks for less sound.
-                let voice = RequestTimeline.current?.source
-                let repair = (voice == .handsFree || voice == .hold) && seen.app.pid > 0
-                    && command.dropFirst().elementsEqual(StepCandidates.tokens(seen.app.name))
-                if exact || repair {
-                    let words = exact ? goal : "quit " + seen.app.name
-                    if let candidate = StepCandidates.closeRequest(words, apps: apps, screen: seen)?.first,
-                       case .closeApp(let bundle, _) = candidate.action, exact || bundle == seen.app.bundleId,
+                if verb == "quit" || verb == "close" {
+                    if let candidate = StepCandidates.closeRequest(goal, apps: apps, screen: seen)?.first,
                        !seen.unavailable, seen.app.bundleId != Config.lockScreenBundleId {
                         return await localStep(candidate, on: seen, tier: "local_shortcut",
                                                steps: [candidate.plainWords], mine, dry, mark)
                     }
+                } else if let voice = RequestTimeline.current?.source, voice == .handsFree || voice == .hold {
+                    // "quiet music" asks for less sound. For admitted sound-alikes, match
+                    // the full running name only, never an installed alias or a partial name.
+                    let matches = await perception.regularApps().filter {
+                        command.dropFirst().elementsEqual(StepCandidates.tokens($0.name))
+                    }
+                    guard matches.count == 1, let target = matches.first, target.pid > 0,
+                          StepCandidates.mayClose(target.bundleId), !seen.unavailable,
+                          seen.app.bundleId != Config.lockScreenBundleId else { return unmatched() }
+                    let entry = Config.AppEntry(option: "", name: target.name, bundleId: target.bundleId, spoken: "")
+                    let candidate = StepCandidates.quitCandidate(entry, on: seen)
+                    return await localStep(candidate, on: seen, tier: "local_shortcut",
+                                           steps: [candidate.plainWords], mine, dry, mark)
                 }
             }
             if Playback.withdrawn(command) { return .cancelled }
@@ -1259,6 +1263,10 @@ extension TypedLoop {
         if RequestTimeline.current?.source != .handsFree, hardPlanner?.brain?.isOn == true, !withoutBrain {
             return escalate("picker_none")
         }
+        return unmatched()
+    }
+
+    private func unmatched() -> End {
         let sentence = "SpaceWalk didn’t find anything it can do for that."
         notice("Failed: " + sentence)
         return because("picker_none", .failed(sentence))

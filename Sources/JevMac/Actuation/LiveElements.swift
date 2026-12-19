@@ -40,6 +40,7 @@ public final class LiveElements: Perceiving, SiteResolving, @unchecked Sendable 
         return o
     }
 
+    public func regularApps() async -> [AppIdentity] { await base.regularApps() }
     public func observeApp(_ pinned: AppIdentity?) async -> Observation { await base.observeApp(pinned) }
     public func prepareFirstLook(app: AppIdentity?) async { await base.prepareFirstLook(app: app) }
     public func recentScreen(for words: String) async -> [String] { await base.recentScreen(for: words) }
