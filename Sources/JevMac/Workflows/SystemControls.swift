@@ -3,18 +3,21 @@ import IOKit.ps
 import JevCore
 
 extension SystemTask {
-    func system(_ flow: SystemWorkflow) async throws -> String {
+    func system(_ flow: SystemWorkflow, expecting expected: SystemWorkflow? = nil) async throws -> String {
         let failure = SystemFailure("readback", "The system setting couldn’t be verified.")
         switch flow {
         case .volume, .adjust, .mute, .dark:
             let script: String
+            let read: String
             switch flow {
             case .mute(let state):
+                read = "set priorValue to output muted of (get volume settings)"
                 script = """
                 set volume \(state == .off ? "with" : "without") output muted
-                return (output muted of (get volume settings)) is \(state == .off)
+                set checkedValue to (output muted of (get volume settings)) is \(state == .off)
                 """
             case .dark(let state):
+                read = "tell application \"System Events\" to tell appearance preferences to set priorValue to dark mode"
                 let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
                 guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
                     throw SystemFailure("automation", "System Events automation is unavailable.")
@@ -22,10 +25,11 @@ extension SystemTask {
                 script = """
                 tell application "System Events" to tell appearance preferences
                     set dark mode to \(state == .on)
-                    return (dark mode) is \(state == .on)
+                    set checkedValue to (dark mode) is \(state == .on)
                 end tell
                 """
             default:
+                read = "set priorValue to output volume of (get volume settings)"
                 let level: String
                 if case .volume(let percent) = flow { level = String(percent) }
                 else { level = "(output volume of (get volume settings)) " + (flow == .adjust(.up) ? "+ 6" : "- 6") }
@@ -34,11 +38,37 @@ extension SystemTask {
                 if levelWanted > 100 then set levelWanted to 100
                 if levelWanted < 0 then set levelWanted to 0
                 set volume output volume levelWanted
-                return (output volume of (get volume settings)) is levelWanted
+                set checkedValue to (output volume of (get volume settings)) is levelWanted
                 """
             }
-            // Only validated numbers and boolean literals enter Standard Additions.
-            guard try await run("/usr/bin/osascript", ["-e", "with timeout of 2 seconds\n\(script)\nend timeout"]) == "true" else { throw failure }
+            // Read and compare in the same process as the write. No user strings enter the script.
+            let guardLine: String
+            switch expected {
+            case .volume(let n): guardLine = "if priorValue is not \(n) then return \"changed\""
+            case .mute(let s): guardLine = "if priorValue is not \(s == .off) then return \"changed\""
+            case .dark(let s): guardLine = "if priorValue is not \(s == .on) then return \"changed\""
+            default: guardLine = ""
+            }
+            let source = """
+            with timeout of 2 seconds
+                \(read)
+                \(guardLine)
+                \(script)
+                if checkedValue then return priorValue as text
+                return "failed"
+            end timeout
+            """
+            let old = try await run("/usr/bin/osascript", ["-e", source])
+            switch flow {
+            case .mute where Bool(old) != nil: SettingChange.current?.record(.mute(old == "true" ? .off : .on), flow)
+            case .dark where Bool(old) != nil: SettingChange.current?.record(.dark(old == "true" ? .on : .off), flow)
+            case .volume, .adjust:
+                guard let n = Int(old) else { throw failure }
+                let next = flow == .adjust(.up) ? min(100, n + 6) : max(0, n - 6)
+                if case .volume = flow { SettingChange.current?.record(.volume(n), flow) }
+                else { SettingChange.current?.record(.volume(n), .volume(next)) }
+            default: throw failure
+            }
         case .battery:
             guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
                   let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { throw failure }
@@ -68,13 +98,13 @@ extension SystemTask {
             guard let result = try? JSONDecoder().decode([String: String].self, from: Data(output.utf8)),
                   result["focus"]?.caseInsensitiveCompare(name) == .orderedSame, result["until"] == String(expiry) else { throw failure }
         case .wifi, .bluetooth, .brightness, .focus, .audio:
-            try await controlCenter(flow)
+            try await controlCenter(flow, expecting: expected)
         default: throw failure
         }
         return "Done."
     }
 
-    private func controlCenter(_ flow: SystemWorkflow) async throws {
+    private func controlCenter(_ flow: SystemWorkflow, expecting expected: SystemWorkflow?) async throws {
         let failure = SystemFailure("control_center", "I couldn’t verify that control in Control Center.")
         guard let running = Apps.running(bundleId: "com.apple.controlcenter") else { throw failure }
         let pid = running.processIdentifier
@@ -105,6 +135,10 @@ extension SystemTask {
             }),
                   let minimum = AX.attr(slider, kAXMinValueAttribute) as? Double,
                   let maximum = AX.attr(slider, kAXMaxValueAttribute) as? Double, maximum > minimum else { throw failure }
+            guard let prior = AX.attr(slider, kAXValueAttribute) as? Double,
+                  minimum.isFinite, maximum.isFinite, prior.isFinite, (minimum...maximum).contains(prior) else { throw failure }
+            let previous = SystemWorkflow.brightness(Int(((prior - minimum) * 100 / (maximum - minimum)).rounded()))
+            guard expected == nil || expected == previous else { throw failure }
             let target = minimum + (maximum - minimum) * Double(percent) / 100
             try check()
             guard AXUIElementSetAttributeValue(slider, kAXValueAttribute as CFString, NSNumber(value: target)) == .success else { throw failure }
@@ -112,6 +146,7 @@ extension SystemTask {
                 guard let value = AX.attr(slider, kAXValueAttribute) as? Double else { return false }
                 return abs(value - target) <= (maximum - minimum) * 0.01
             }
+            SettingChange.current?.record(previous, flow)
             return
         }
         let name: String, desired: Bool
@@ -135,7 +170,28 @@ extension SystemTask {
         guard let item = control(name) else { throw failure }
         func state() -> Bool? { AX.bool(item, kAXValueAttribute) ?? AX.bool(item, kAXSelectedAttribute) }
         guard let before = state() else { throw failure }
+        let prior: SystemWorkflow?
+        let stateBefore: SystemWorkflow.State = before ? .on : .off
+        switch flow {
+        case .wifi: prior = .wifi(stateBefore)
+        case .bluetooth: prior = .bluetooth(stateBefore)
+        case .focus: prior = .focus(name, stateBefore)
+        case .audio:
+            // Only a unique, selected peer in this output list identifies the prior device.
+            let peers = AX.element(item, kAXParentAttribute).map(AX.children) ?? []
+            let selected = peers.filter {
+                AX.string($0, kAXRoleAttribute) == AX.string(item, kAXRoleAttribute)
+                    && (AX.bool($0, kAXValueAttribute) ?? AX.bool($0, kAXSelectedAttribute)) == true
+            }
+            if selected.count == 1, let peer = selected.first,
+               let title = label(peer).split(separator: ",").first, control(String(title)) == peer {
+                prior = .audio(String(title))
+            } else { prior = nil }
+        default: prior = nil
+        }
+        guard expected == nil || prior == expected else { throw failure }
         if before != desired { try press(item) }
         try await wait("switch", failure.detail) { state() == desired }
+        if let prior { SettingChange.current?.record(prior, flow) }
     }
 }

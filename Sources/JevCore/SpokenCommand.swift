@@ -36,10 +36,11 @@ public enum SpokenCommand {
     }
 
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
-    public static func request(in raw: String) -> String? {
+    public static func request(in raw: String, recentRequest: Bool = false) -> String? {
         var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
         var plain = words.map(Transcript.normalizeToken)
         // "open notes, SpaceWalk": the name at the end goes, and what is left must still start like a command.
+        let originalCount = words.count
         for n in [1, 2] where plain.count > n && name(plain[(plain.count - n)...]) == n { words.removeLast(n); plain.removeLast(n); break }
         var i = 0
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
@@ -51,6 +52,11 @@ public enum SpokenCommand {
         for ask in politeAsks where plain[i...].starts(with: ask) { i += ask.count; break }
         while i < plain.count, fillers.contains(plain[i]) { i += 1 }
         let said = plain[i...]
+        if let text = rest(words[i...]), let recovery = RecoveryCommand.parse(text) {
+            let named = words.count != originalCount
+            let standard = ["undo", "redo", "go back"].contains(Transcript.normalize(text))
+            return named || recentRequest || standard || recovery == .stop ? text : nil
+        }
         guard let verb = said.first, said.count >= 2 || alone.contains(verb) else { return nil }
         if ["choose", "pick", "tick"].contains(verb) {
             let target = said.dropFirst().drop(while: { $0 == "the" })

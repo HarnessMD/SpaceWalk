@@ -258,6 +258,13 @@ enum Run {
         let toPanel: @Sendable (String) -> Void = { words in
             Task { @MainActor in
                 if let typed = typedRef.value {
+                    if RecoveryCommand.parse(words) == .close, typed.window.isVisible,
+                       typed.window.isKeyWindow || !ui.hasNotch {
+                        await typed.stopIfActing()
+                        typed.window.orderOut(nil)
+                        ui.apply(.notice("Closed the panel."))
+                        return
+                    }
                     if !ui.hasNotch { typed.show() }   // nothing runs out of sight
                     // The chord ends on the first release. The other key can still be down.
                     let shortcut = startupRef.value?.shortcut ?? .defaultShortcut
@@ -279,7 +286,7 @@ enum Run {
         let liveStore = ContextStore()
         let liveRef = LiveLoopRef()
         let toLive: @Sendable (String) -> Void = { words in
-            if let live = liveRef.loop { live.final(words) } else { toPanel(words) }
+            if RecoveryCommand.parse(words) == nil, let live = liveRef.loop { live.final(words) } else { toPanel(words) }
         }
         let loop = VoiceLoop(
             provider: provider,
@@ -298,6 +305,10 @@ enum Run {
                 }
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
+            acceptsFollowUp: {
+                guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
+                return await runner.acceptsFollowUp
+            },
             replacement: makeProvider,
             onRequest: args.flag("panel") ? toLive : nil,
             onMute: { Task { @MainActor in handsFreeRef.value?.sleep(true) } },

@@ -5,7 +5,7 @@ import JevMac
 /// `jev-cua ask "<request>" [--models-dir D]`
 /// One request down the same path as the agent panel (`TypedPanel`, `PanelHost.submit`) with the real
 /// screen and the local model, without the panel's window. Always a dry run: nothing is sent. It fails
-/// unless the model was asked, so it shows whether a build can decide anything at all.
+/// unless the model was asked or the panel recognized an entirely local recovery command.
 enum Ask {
     @MainActor
     static func run(_ args: Args) async throws {
@@ -14,6 +14,23 @@ enum Ask {
         let log = try RunLog(runsRoot: cwd.appending(path: "runs"), redact: args.flag("redact"))
         defer { log.close() }
         let model = FluidUseDecision2Backend(model: .eos, modelsRootDirectory: Run.resolveModelsDirectory(args))
+        if let command = RecoveryCommand.parse(words) {
+            let panel = TypedPanel(perception: MacPerception(log: log), decider: EosDecider(backend: model),
+                                   inner: nil, dryRun: true, log: log)
+            panel.host.submit(words)
+            await panel.host.pending?.value
+            await panel.host.sync()
+            guard log.summary?.decisions.isEmpty != false else { throw UsageError("Unexpected model decision") }
+            if command == .stop, await panel.host.runner.state == .stopped {
+                print("Stopped.")
+                return
+            }
+            guard let line = panel.host.notice, line.hasPrefix("Dry run") else {
+                throw UsageError("Expected a local recovery decision")
+            }
+            print(line)
+            return
+        }
         guard model.installedSnapshotDirectory() != nil else { throw UsageError("the local model isn't installed; open SpaceWalk and choose Set up") }
         let began = Mono.now()
         try await model.prepare()

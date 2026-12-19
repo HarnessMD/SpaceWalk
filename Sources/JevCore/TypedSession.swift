@@ -6,6 +6,8 @@ import Synchronization
 ///
 /// The panel's host builds the runner, so the runner is attached afterwards, before the first request.
 public actor TypedSession: Replanning {
+    private nonisolated let lastAnswer = Mutex<String?>(nil)
+    private let history: (any ActionHistory)?
     private let perception: any Perceiving
     private let decider: any Decider
     private let customInstructions: String
@@ -22,6 +24,8 @@ public actor TypedSession: Replanning {
     private nonisolated let loop = Mutex<TypedLoop?>(nil)
     private var current: Task<Void, Never>?
     private var requests = 0
+    private var running: UUID?
+    private nonisolated let attached = Mutex<ActionRunner?>(nil)
 
     /// - Parameters:
     ///   - apps: the apps installed on this Mac (see `TypedLoop`).
@@ -32,15 +36,19 @@ public actor TypedSession: Replanning {
     ///     being done. The runner sends its own events.
     ///   - picker, localPlanner: the trained on-device models (`TypedLoop`). Nil keeps today's path.
     public init(perception: any Perceiving, decider: any Decider, customInstructions: String = "", limits: TypedLoop.Limits = TypedLoop.Limits(), apps: [Config.AppEntry] = [], dryRun: @autoclosure @escaping @Sendable () -> Bool = false, log: RunLog? = nil,
-                picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, hardPlanner: HardPlanner? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+                picker: (any CommandPicker)? = nil, localPlanner: (any Planner)? = nil, hardPlanner: HardPlanner? = nil, history: (any ActionHistory)? = nil, onEvent: @escaping @Sendable (SessionEvent) -> Void = { _ in }) {
+        self.history = history
         self.log = log
         self.picker = picker; self.localPlanner = localPlanner; self.hardPlanner = hardPlanner
         self.perception = perception; self.decider = log.map { LoggedDecider(inner: decider, log: $0) } ?? decider; self.customInstructions = customInstructions; self.limits = limits; self.apps = apps; self.dryRun = dryRun; self.onEvent = onEvent
     }
 
     public nonisolated func attach(_ runner: ActionRunner) {
-        let onEvent = onEvent, mode = mode, log = log
-        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { onEvent(.notice($0)) }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner, hardPlanner: hardPlanner) { pick in
+        let onEvent = onEvent, mode = mode, log = log, history = history
+        let made = TypedLoop(perception: perception, decider: EverydayDecider(inner: decider), customInstructions: customInstructions, limits: limits, apps: apps, dryRun: mode.isDryRun, log: log, notice: { [weak self] message in
+            if !message.hasPrefix("Failed:") { self?.lastAnswer.withLock { $0 = message } }
+            onEvent(.notice(message))
+        }, stage: { onEvent(.stage($0)) }, checklist: { onEvent(.plan($0)) }, mark: { await runner.mark }, app: { await runner.taskApp }, picker: picker, localPlanner: localPlanner, hardPlanner: hardPlanner) { pick in
             let id = Ident.make("d"), at = Mono.now(), timeline = RequestTimeline.current
             // Named the moment it is picked: the runner's own look and the cursor's travel come after.
             onEvent(.stage(pick.candidate.plainWords))
@@ -60,8 +68,13 @@ public actor TypedSession: Replanning {
                                          "asked": .bool(first.asked), "dry_run": .bool(dry)])
             }
             defer { mode.stepEnds() }
-            var outcome = await GatedExecutor(runner: runner, span: { _ in pick.span })
-                .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
+            if !mode.isDryRun { await history?.prepare(pick.candidate.action, on: pick.observation) }
+            let change = SettingChange()
+            var outcome = await SettingChange.$current.withValue(change) {
+                await GatedExecutor(runner: runner, span: { _ in pick.span })
+                    .execute(pick.candidate, observation: pick.observation, riskHigh: pick.riskHigh, unsure: pick.unsure, since: pick.mark)
+            }
+            if !mode.isDryRun { await history?.finish(pick.candidate.action, result: outcome, change: change) }
             outcome.result.dispatchId = id; outcome.verification.dispatchId = id
             // `detail` is a sentence of ours. What was read back (`observed`) can hold the typed text, so it stays out.
             if pick.hard {
@@ -78,12 +91,50 @@ public actor TypedSession: Replanning {
                                           dispatchedAt: at, status: outcome.result.status), outcome))
             return outcome
         }
+        attached.withLock { $0 = runner }
         loop.withLock { $0 = made }
     }
 
     public func replan(_ instruction: String) async {
         let input = SpeechTiming.current?.start ?? RequestTiming.submitted ?? Mono.now()
         log?.log("request", ["chars": .number(Double(instruction.count)), "dry_run": .bool(dryRun())])
+        if let command = RecoveryCommand.parse(instruction), let history, let runner = attached.withLock({ $0 }) {
+            let interrupted = running
+            if command == .stop {
+                current?.cancel()
+                await runner.stop()
+                log?.log("request_end", ["end": .string("cancelled"), "why": .string("stop")])
+                onEvent(.notice("Stopped."))
+                return
+            }
+            if interrupted != nil {
+                current?.cancel()
+                await runner.interruptForRecovery()
+            }
+            let mark = await runner.mark
+            await begin(input) { [weak self, mode, onEvent] loop in
+                if mode.isDryRun { return .shown([command.dryRunLabel]) }
+                guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
+                switch command {
+                case .showAgain:
+                    onEvent(.notice(self?.lastAnswer.withLock { $0 } ?? "No answer to show yet."))
+                    return .done
+                case .retry, .carryOn, .more: return await loop.followUp(command, input: input)
+                default: break
+                }
+                guard let message = await history.recover(command, interrupted: interrupted, runner: runner, mark: mark) else {
+                    guard await runner.mark == mark, !Task.isCancelled else { return .cancelled }
+                    switch command {
+                    case .undo(1): return await loop.start("undo", input: input)
+                    case .back: return await loop.start("go back", input: input)
+                    default: return .cancelled
+                    }
+                }
+                onEvent(.notice(message))
+                return .done
+            }
+            return
+        }
         await begin(input) { await $0.start(instruction, input: input) }
     }
     public func continueTask() async {
@@ -104,8 +155,13 @@ public actor TypedSession: Replanning {
         await current?.value
         guard mine == requests else { return }
         mode.set(dryRun: dryRun())
+        let request = UUID()
+        running = request
+        defer { if running == request { running = nil } }
         let task = Task { [onEvent, log, dry = mode.isDryRun] in
-            let end = await RequestTimeline.$current.withValue(timeline) { await work(loop) }
+            let end = await RequestTimeline.$current.withValue(timeline) {
+                await HistoryScope.$request.withValue(request) { await work(loop) }
+            }
             let token = Self.token(for: end), why = Self.why(for: end, noted: timeline.why)
             log?.log("request_end", ["end": .string(token), "why": why.map(JSONValue.string) ?? .null])
             log?.log("timeline", timeline.fields(end: token, why: why, dryRun: dry))

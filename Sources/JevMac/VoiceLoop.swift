@@ -37,6 +37,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let notice: @Sendable (String) -> Void
     private let onWake: @Sendable () -> Void
     private let onMute: (@Sendable () -> Void)?
+    private let acceptsFollowUp: @Sendable () async -> Bool
     private let needsName: (@Sendable () async -> Bool)?
     private let onNo: (@Sendable () -> Void)?
     private let onStatus: @Sendable (Status) -> Void
@@ -107,6 +108,7 @@ public final class VoiceLoop: @unchecked Sendable {
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
                 apps: [Config.AppEntry] = [],
+                acceptsFollowUp: @escaping @Sendable () async -> Bool = { false },
                 replacement: (@Sendable (AudioInput) throws -> any SpeechProvider)? = nil,
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
                 onWake: @escaping @Sendable () -> Void = {},
@@ -118,6 +120,7 @@ public final class VoiceLoop: @unchecked Sendable {
         self.replacement = replacement
         self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
+        self.acceptsFollowUp = acceptsFollowUp
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
@@ -511,7 +514,20 @@ public final class VoiceLoop: @unchecked Sendable {
             return
         }
         guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
-        let (named, request) = SpokenCommand.addressed(phrase.text)
+        let (named, parsed) = SpokenCommand.addressed(phrase.text)
+        var request = parsed
+        // Keep unnamed recovery phrases out of the general picker outside the follow-up window.
+        if request == nil, ordinary, phrase.allFinal,
+           let followUp = SpokenCommand.request(in: phrase.text, recentRequest: true),
+           RecoveryCommand.parse(followUp) != nil {
+            guard await acceptsFollowUp() else {
+                state.withLockUnchecked { s in
+                    if s.assembler == phrase, s.lastSound == sound { Self.clearPhrase(&s) }
+                }
+                return
+            }
+            request = followUp
+        }
         let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
@@ -530,7 +546,9 @@ public final class VoiceLoop: @unchecked Sendable {
         let candidate: PickerResult?
         let accepted: String?
         let suggestName: Bool
-        if !named && mention == nil && !follow && !restricted && !SpokenCommand.isNo(body) {
+        // A recovery phrase has already passed its own rule above. The picker doesn't know these.
+        let recovery = request.flatMap(RecoveryCommand.parse) != nil
+        if !named && mention == nil && !follow && !restricted && !recovery && !SpokenCommand.isNo(body) {
             candidate = await pick(body)
             let pass = SpokenCommand.acceptsUnnamed(body, matchesRule: request != nil, pick: candidate)
             accepted = pass ? (request ?? body) : nil
