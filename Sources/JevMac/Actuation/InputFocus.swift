@@ -57,6 +57,9 @@ struct InputFocus: @unchecked Sendable {
         return nil
     }
 
+    /// In a sheet, menu or popover itself, so one that is open does not cover it.
+    static func inOverlay(_ item: AXUIElement?) -> Bool { item.flatMap { ancestor($0, roles: overlays) } != nil }
+
     private static let overlays: Set<String> = [kAXSheetRole, kAXMenuRole, "AXPopover"]
     private static func modal(_ window: AXUIElement) -> Bool {
         AX.bool(window, kAXModalAttribute) == true ||
@@ -92,9 +95,9 @@ struct InputFocus: @unchecked Sendable {
             let keyboard = AX.element(root, kAXFocusedUIElementAttribute)
             let overlay = keyboard.flatMap { ancestor($0, roles: overlays) }
             // A sheet can be the top-level owner of its controls while its parent stays key.
-            let inOverlay = overlay != nil && target.flatMap { ancestor($0.ref, roles: overlays) } == overlay
-            if let key, let requested, key != requested, !inOverlay, overlay != nil || modal(key) { return false }
-            guard let window = (inOverlay ? key : requested) ?? key ?? AX.element(root, kAXMainWindowAttribute)
+            let sameOverlay = overlay != nil && target.flatMap { ancestor($0.ref, roles: overlays) } == overlay
+            if let key, let requested, key != requested, !sameOverlay, overlay != nil || modal(key) { return false }
+            guard let window = (sameOverlay ? key : requested) ?? key ?? AX.element(root, kAXMainWindowAttribute)
                     ?? (AX.attr(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return false }
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.pid
             // A Space transition can report the destination as key before it is on screen.
@@ -115,7 +118,7 @@ struct InputFocus: @unchecked Sendable {
                 }
                 return false
             }
-            if overlay != nil, target != nil, !inOverlay { return false }
+            if overlay != nil, target != nil, !sameOverlay { return false }
             if Blackout().covers(bundleId: app.bundleId, title: AX.string(window, kAXTitleAttribute)) { return false }
             if let keyboard, AX.string(keyboard, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return false }
             // Both the panel and direct executor resolve the target before acquisition.
@@ -126,7 +129,7 @@ struct InputFocus: @unchecked Sendable {
                 guard AX.bool(target.ref, kAXEnabledAttribute) != false else { return false }
             }
             if target != nil, overlay == nil, !modal(window) {
-                guard !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole })
+                guard inOverlay(target?.ref) || !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole })
                 else { return false }
                 ready = InputFocus(window: window, keyboard: keyboard)
                 return true

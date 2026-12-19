@@ -245,15 +245,19 @@ public struct CGEventSink: EventSink {
                             resolve: @escaping @Sendable (String) async -> AXUIElement?) -> CGEventSink {
         CGEventSink(targetPid: targetPid,
                     presser: { id in
+                        // No answer in time can still be a press (a slow Send). False would click it again with the pointer.
+                        func sent(_ result: AXError) -> Bool { result == .success || result == .cannotComplete }
                         guard let el = await resolve(id) else { return false }
                         if AX.string(el, kAXRoleAttribute) == kAXComboBoxRole,
                            AX.actions(el).contains(kAXShowMenuAction) {
-                            return AXUIElementPerformAction(el, kAXShowMenuAction as CFString) == .success
+                            return sent(AXUIElementPerformAction(el, kAXShowMenuAction as CFString))
                         }
                         // Text fields often support AXFocused but no press action. Confirm
                         // the caret moved before treating this as a successful click.
                         guard [kAXTextFieldRole, kAXTextAreaRole].contains(AX.string(el, kAXRoleAttribute) ?? ""),
-                              !AX.actions(el).contains(kAXPressAction) else { return AX.press(el) }
+                              !AX.actions(el).contains(kAXPressAction) else {
+                            return sent(AXUIElementPerformAction(el, kAXPressAction as CFString))
+                        }
                         guard let pid = targetPid(), let window = AX.element(el, kAXWindowAttribute),
                               InputFocus.isKey(window, pid: pid), LiveInput.isAllowed(),
                               AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }

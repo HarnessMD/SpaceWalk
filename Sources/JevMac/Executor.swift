@@ -681,7 +681,7 @@ public actor MacExecutor: Executing {
         }
         if let window = AX.element(r.ref, kAXWindowAttribute) {
             guard window == AX.focusedWindow(AX.app(r.pid)),
-                  !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole }) else {
+                  InputFocus.inOverlay(r.ref) || !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole }) else {
                 return (false, "window changed or sheet opened", nil)
             }
         }
