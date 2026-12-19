@@ -183,7 +183,7 @@ public actor HardPlanner {
         throw HardFailure.missingKey
     }
 
-    func next(_ request: HardContext, image: HardPicture?, provider: DeciderBackendID, escalation: Bool) async throws -> HardReply {
+    func next(_ request: HardContext, image: HardPicture?, provider: DeciderBackendID, escalation: Bool, quick: Bool = false) async throws -> HardReply {
         guard provider == .geminiDecision2 || provider == .gpt6Luna,
               let key = try? await store.load(for: provider), !key.isEmpty else { throw HardFailure.missingKey }
         let table = try HardModels.load()
@@ -193,7 +193,7 @@ public actor HardPlanner {
         let model = escalation ? models.escalation : models.hard
         let picture = UserDefaults.standard.bool(forKey: HardModels.vision) ? image : nil
         let outputLimit = escalation ? 2048 : 1024
-        let req = try Self.request(request, picture, model, google, key, timeout: escalation ? 4 : 10, outputLimit: outputLimit)
+        let req = try Self.request(request, picture, model, google, key, timeout: quick ? 4 : 10, outputLimit: outputLimit)
         try Task.checkCancellation()
         guard let day = await costs.reserveHard(bytes: req.httpBody?.count ?? 0, backend: provider, vision: picture != nil, outputLimit: outputLimit) else {
             throw HardFailure.budget
@@ -337,9 +337,10 @@ public actor HardPlanner {
             }
             guard let content = choices[0]["content"] as? Object, let parts = content["parts"] as? [Object] else { throw HardIssue.envelope }
             let answers = parts.filter { $0["thought"] as? Bool != true && ($0["text"] as? String != "" || $0["functionCall"] != nil) }
-            guard answers.count == 1, let answer = answers.first else { throw HardIssue.ambiguous }
+            // Words beside a single call only describe it; the call is the answer.
+            let called = answers.filter { $0["functionCall"] != nil }
+            guard called.count == 1 || (called.isEmpty && answers.count == 1), let answer = called.first ?? answers.first else { throw HardIssue.ambiguous }
             if let call = answer["functionCall"] as? Object {
-                guard answer["text"] == nil else { throw HardIssue.ambiguous }
                 guard let name = call["name"] as? String, let args = call["args"] as? Object else { throw HardIssue.schema }
                 if let image { data = try native(name, args, image) }
                 else if name == "computer_use" { data = try JSONSerialization.data(withJSONObject: args) }

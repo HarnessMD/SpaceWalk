@@ -1517,6 +1517,8 @@ extension TypedLoop {
         let timeline = RequestTimeline.current
         let store = timeline?.context ?? planner.context
         var second = false
+        // Only the try right after an unusable reply is short. Later steps get the full time.
+        var quick = false
         let cap = min(12, limits.steps)
         // Only fixed tokens and step rejection codes from hardStep. Never error descriptions or slots.
         var reasonCode = "hard_private"
@@ -1528,10 +1530,10 @@ extension TypedLoop {
             timeline?.renote(why: "hard_step_limit")
             return .tooManySteps
         }
-        func failure(_ reason: String, _ sentence: String) -> End {
+        func failure(_ reason: String, _ sentence: String, always: Bool = false) -> End {
             record(reason)
             timeline?.renote(why: reason)
-            if acted { return .notChecked }
+            if acted, !always { return .notChecked }
             notice("Failed: " + sentence)
             return .failed(sentence)
         }
@@ -1577,7 +1579,8 @@ extension TypedLoop {
                     guard let current = await planner.front(), current.sameWindow(as: front),
                           current.focusedRole == front.focusedRole, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
                     reasonCode = "hard_request_setup"
-                    let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
+                    let reply = try await planner.next(context, image: image, provider: provider, escalation: second, quick: quick)
+                    quick = false
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if reply.done {
                         guard history.last?.canFinish == true, miss == nil else {
@@ -1651,6 +1654,7 @@ extension TypedLoop {
                     record(reasonCode)
                     // A reply error does not invalidate evidence from a completed step.
                     second = true
+                    quick = issue != nil
                     stage("Trying a better plan")
                 }
             }
@@ -1658,8 +1662,8 @@ extension TypedLoop {
         } catch {
             guard await isCurrent(mine, mark) else { return .cancelled }
             switch error {
-            case HardFailure.missingKey: return failure("hard_no_key", "Save an OpenAI or Gemini key in Settings for this request.")
-            case HardFailure.budget: return failure("hard_budget", "This request would exceed the daily limit.")
+            case HardFailure.missingKey: return failure("hard_no_key", "Save an OpenAI or Gemini key in Settings for this request.", always: true)
+            case HardFailure.budget: return failure("hard_budget", "This request would exceed the daily limit.", always: true)
             default: return failure(reasonCode, "SpaceWalk can’t share this screen.")
             }
         }
