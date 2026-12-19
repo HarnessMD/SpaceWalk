@@ -57,14 +57,14 @@ enum Playback {
         return value.range(of: #"\bvolume\b|^(?:it|this|that|them|this song|that song|from the beginning|(?:the )?(?:first|second|third|next|previous|last) (?:one|song|track))(?: again)?$"#, options: .regularExpression) != nil
     }
 
-    // A standalone "Nevermind" can be the title. A repair inside a longer phrase
-    // must not turn the entire transcript into a search.
+    // A title can be or begin with one of these words ("Nevermind", "No Scrubs"). A repair
+    // after its start must not turn the entire transcript into a search.
     private static func interrupted(_ words: [String]) -> Bool {
         if words.last == "by" || words.last == "the" { return true }
         let title = words.joined(separator: " ")
         let marker = #"\b(?:wait|forget it|never ?mind|never mine|no|actually|sorry|instead|i mean)\b"#
         guard let match = title.range(of: marker, options: .regularExpression) else { return false }
-        return match != (title.startIndex..<title.endIndex)
+        return match.lowerBound != title.startIndex
     }
 
     // A picker can drop a trailing "no" from its slot and execute the old title anyway.
