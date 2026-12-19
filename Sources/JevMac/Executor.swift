@@ -332,7 +332,10 @@ public actor MacExecutor: Executing {
         default: break
         }
         var target: ElementRef?
-        if let id = candidate.targetElementId {
+        let id: String?
+        if case .clickElement(let elementId) = candidate.action { id = elementId }
+        else { id = candidate.targetElementId }
+        if let id {
             target = await resolver?.resolve(elementId: id, snapshotId: seen.snapshotId)
             guard let target, !target.element.secure else { return false }
         }
@@ -667,35 +670,28 @@ public actor MacExecutor: Executing {
 
     // MARK: Elements (Phase 4)
 
-    /// Semantic freshness guard (plan 9.3): the element must still be there with the same role
-    /// and label (or frame), and the point at its centre must hit it or a descendant, else
-    /// something is covering it and the click is refused with a re-observe.
+    /// AXPress addresses the element itself. Only clickFrame needs a clear centre.
     private func fresh(_ r: ElementRef) -> (ok: Bool, why: String, frame: Frame?) {
         let role = AX.normalizeRole(AX.string(r.ref, kAXRoleAttribute) ?? "", subrole: AX.string(r.ref, kAXSubroleAttribute))
         guard !role.isEmpty else { return (false, "element gone", nil) }
         guard role == r.element.role else { return (false, "role changed to \(role)", nil) }
+        guard AX.bool(r.ref, kAXEnabledAttribute) != false,
+              AX.string(r.ref, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else {
+            return (false, "disabled or secure target", nil)
+        }
+        if let window = AX.element(r.ref, kAXWindowAttribute) {
+            guard window == AX.focusedWindow(AX.app(r.pid)),
+                  InputFocus.inOverlay(r.ref) || !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole }) else {
+                return (false, "window changed or sheet opened", nil)
+            }
+        }
         let frame = AX.frame(r.ref)
         let title = (AX.string(r.ref, kAXTitleAttribute) ?? AX.string(r.ref, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let sameLabel = r.element.text.isEmpty || title.isEmpty || title.hasPrefix(String(r.element.text.prefix(20)))
         let sameFrame = frame.map { abs($0.x - r.element.frame.x) < 2 && abs($0.y - r.element.frame.y) < 2 } ?? false
         guard sameLabel || sameFrame else { return (false, "label and frame changed", frame) }
         guard let f = frame, f.width >= 1, f.height >= 1 else { return (true, "no frame (off-screen press)", nil) }
-        var hit: AXUIElement?
-        let (cx, cy) = f.center
-        if AXUIElementCopyElementAtPosition(AX.app(r.pid), Float(cx), Float(cy), &hit) == .success, let hit {
-            if CFEqual(hit, r.ref) { return (true, "hit-test ok", f) }
-            if let hf = AX.frame(hit), hf.x >= f.x - 1, hf.y >= f.y - 1, hf.x + hf.width <= f.x + f.width + 1, hf.y + hf.height <= f.y + f.height + 1 {
-                return (true, "hit-test inside", f)
-            }
-            let hitRole = AX.string(hit, kAXRoleAttribute) ?? "?"
-            if hitRole == kAXSheetRole || hitRole == kAXWindowRole { return (false, "covered by a \(hitRole)", f) }
-            // Some apps hit-test to a container; accept when the hit element contains ours.
-            if let hf = AX.frame(hit), hf.x <= f.x + 1, hf.y <= f.y + 1, hf.x + hf.width >= f.x + f.width - 1, hf.y + hf.height >= f.y + f.height - 1 {
-                return (true, "hit-test container", f)
-            }
-            return (false, "covered by \(hitRole)", f)
-        }
-        return (true, "hit-test unavailable", f)
+        return (true, "target unchanged", f)
     }
 
     private func clickElement(_ c: Candidate, _ t0: TimeInterval, elementId: String, observation: Observation) async -> ExecutionOutcome {
@@ -709,7 +705,7 @@ public actor MacExecutor: Executing {
         let f = fresh(r)
         guard f.ok else { return outcome(c, t0, .failed, "stale target: \(f.why)", .failed, .snapshotDiff, f.why, "re-observe") }
         if let sub = AX.string(r.ref, kAXSubroleAttribute), Self.windowButtons.contains(sub) {
-            return await windowButton(c, t0, r, frame: f.frame)
+            return await windowButton(c, t0, r)
         }
         let app = AX.app(r.pid)
         let focusBefore = AX.element(app, kAXFocusedUIElementAttribute)
@@ -718,45 +714,38 @@ public actor MacExecutor: Executing {
         // Baselines for the page evidence, taken before the press.
         let isBrowser = Browser.isBrowser(front.bundleId)
         let urlBefore = isBrowser ? Browser.currentURL(pid: r.pid) : nil
-        let pageTextBefore = isBrowser && r.element.role == "button" ? Browser.pageTextDigest(pid: r.pid) : nil
+        let pageControl = isBrowser && ["button", "link"].contains(r.element.role)
+        let pageTextBefore = pageControl ? Browser.pageTextDigest(pid: r.pid) : nil
         let actions = Set(AX.actions(r.ref))
+        guard mode == .live, !Task.isCancelled, Apps.frontmost().pid == r.pid,
+              AX.focusedWindow(app) == windowBefore, fresh(r).ok else {
+            return outcome(c, t0, .failed, "target changed before press", .failed, .snapshotDiff, "", "re-observe")
+        }
         var how = "AXPress"
-        var pressed = AX.press(r.ref)
-        if !pressed, actions.contains(kAXConfirmAction) { pressed = AXUIElementPerformAction(r.ref, kAXConfirmAction as CFString) == .success; how = "AXConfirm" }
-        if !pressed, actions.contains(kAXShowMenuAction) { pressed = AXUIElementPerformAction(r.ref, kAXShowMenuAction as CFString) == .success; how = "AXShowMenu" }
-        if !pressed, let frame = f.frame {
-            // Fallback: a synthetic click at the centre, only after a verified AX refusal.
+        var result = AXUIElementPerformAction(r.ref, kAXPressAction as CFString)
+        // A timeout may mean the app acted but did not reply. Only a definite
+        // refusal permits an alternative, never a slow or unchanged page.
+        for action in [kAXConfirmAction, kAXShowMenuAction] where result == .actionUnsupported && actions.contains(action) {
+            result = AXUIElementPerformAction(r.ref, action as CFString)
+            how = action
+        }
+        if result == .actionUnsupported, let frame = clickFrame(r) {
             let (cx, cy) = frame.center
             Keys.click(at: CGPoint(x: cx, y: cy))
-            pressed = true; how = "click at centre"
+            result = .success
+            how = "click at centre"
         }
-        guard pressed else { return outcome(c, t0, .failed, "press refused", .failed, .snapshotDiff, f.why, "re-observe") }
-        // In a browser a link or button click is expected to change the page: a page button
-        // usually changes the page's text in place, a link changes the URL. AXPress on web
-        // content is sometimes ignored; a real click follows a verified no-op.
+        guard result == .success || result == .cannotComplete else {
+            return outcome(c, t0, .failed, "press refused", .failed, .snapshotDiff, f.why, "re-observe")
+        }
         if let before = pageTextBefore {
-            if let _ = await waitFor(timeoutMs: 900, { () -> Bool? in Browser.pageTextDigest(pid: r.pid) != before ? true : nil }) {
-                return outcome(c, t0, .acknowledged, how, .verified, .snapshotDiff, "page text changed", "")
+            let change = await waitFor(timeoutMs: 600) { () -> VerificationEvidence? in
+                if let url = Browser.currentURL(pid: r.pid), url != urlBefore { return .url }
+                return Browser.pageTextDigest(pid: r.pid) != before ? .snapshotDiff : nil
             }
-        }
-        if isBrowser, r.element.role == "link" || r.element.role == "button" {
-            if let u = await waitFor(timeoutMs: r.element.role == "link" ? 1500 : 600, { () -> String? in let u = Browser.currentURL(pid: r.pid); return u != urlBefore ? u : nil }) {
-                await Browser.waitForLoad(pid: r.pid)
-                return outcome(c, t0, .acknowledged, how, .verified, .url, String((URL(string: u)?.host ?? u).prefix(80)), "")
+            if let change {
+                return outcome(c, t0, .acknowledged, how, .verified, change, change == .url ? "URL changed" : "page text changed", "")
             }
-            if how == "AXPress", let frame = f.frame {
-                let (cx, cy) = frame.center
-                Keys.click(at: CGPoint(x: cx, y: cy))
-                how = "AXPress (no effect), then click at centre"
-                if let before = pageTextBefore, let _ = await waitFor(timeoutMs: 900, { () -> Bool? in Browser.pageTextDigest(pid: r.pid) != before ? true : nil }) {
-                    return outcome(c, t0, .acknowledged, how, .verified, .snapshotDiff, "page text changed", "")
-                }
-                if let u = await waitFor(timeoutMs: r.element.role == "link" ? 2000 : 600, { () -> String? in let u = Browser.currentURL(pid: r.pid); return u != urlBefore ? u : nil }) {
-                    await Browser.waitForLoad(pid: r.pid)
-                    return outcome(c, t0, .acknowledged, how, .verified, .url, String((URL(string: u)?.host ?? u).prefix(80)), "")
-                }
-            }
-            // Neither the page text nor the URL moved: a focus change is not evidence on a page.
             return outcome(c, t0, .acknowledged, how, .unknown, .snapshotDiff, "page text and URL unchanged", "observe again")
         }
         let changed = await waitFor(timeoutMs: 800) { () -> String? in
@@ -772,6 +761,13 @@ public actor MacExecutor: Executing {
         return outcome(c, t0, .acknowledged, how, .unknown, .snapshotDiff, "no observable change", "observe again")
     }
 
+    private func clickFrame(_ r: ElementRef) -> Frame? {
+        guard mode == .live, !Task.isCancelled, Apps.frontmost().pid == r.pid else { return nil }
+        let check = fresh(r)
+        guard check.ok, let frame = check.frame, InputFocus.exposed(r.ref, frame: frame) else { return nil }
+        return frame
+    }
+
     private static let windowButtons: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
 
     /// A window's own close, minimize, zoom, or full-screen button. Not page content, even in a
@@ -779,16 +775,16 @@ public actor MacExecutor: Executing {
     /// "page text changed" when Chrome's close button shut a window, 2026-09-28), and there is no
     /// second click, which after a close lands on whatever lies underneath, another window's
     /// close button when windows stack.
-    private func windowButton(_ c: Candidate, _ t0: TimeInterval, _ r: ElementRef, frame: Frame?) async -> ExecutionOutcome {
+    private func windowButton(_ c: Candidate, _ t0: TimeInterval, _ r: ElementRef) async -> ExecutionOutcome {
         let app = AX.app(r.pid)
         let window = AX.element(r.ref, kAXWindowAttribute)
         let countBefore = AX.windowCount(pid: r.pid)
         let focusedBefore = AX.focusedWindow(app)
         let frameBefore = window.flatMap(AX.frame)
         var how = "AXPress"
-        if !AX.press(r.ref) {
-            // A synthetic click only after a verified AX refusal, as for any control.
-            guard let frame else { return outcome(c, t0, .failed, "press refused", .failed, .snapshotDiff, "", "re-observe") }
+        let result = AXUIElementPerformAction(r.ref, kAXPressAction as CFString)
+        if result != .success && result != .cannotComplete {
+            guard result == .actionUnsupported, let frame = clickFrame(r) else { return outcome(c, t0, .failed, "press refused", .failed, .snapshotDiff, "", "re-observe") }
             let (cx, cy) = frame.center
             Keys.click(at: CGPoint(x: cx, y: cy))
             how = "click at centre"
@@ -816,7 +812,11 @@ public actor MacExecutor: Executing {
         let app = AX.app(r.pid)
         // Focus the field: set AXFocused, else press it, else click its centre.
         if AXUIElementSetAttributeValue(r.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
-            if !AX.press(r.ref), let frame = f.frame { let (cx, cy) = frame.center; Keys.click(at: CGPoint(x: cx, y: cy)) }
+            if AXUIElementPerformAction(r.ref, kAXPressAction as CFString) == .actionUnsupported,
+               let frame = clickFrame(r) {
+                let (cx, cy) = frame.center
+                Keys.click(at: CGPoint(x: cx, y: cy))
+            }
         }
         let focused = await InputFocus.poll { _ in
             AX.element(app, kAXFocusedUIElementAttribute) == r.ref &&
