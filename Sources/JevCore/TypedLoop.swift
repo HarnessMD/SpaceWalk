@@ -467,13 +467,16 @@ public actor TypedLoop {
                     let matches = await perception.regularApps().filter {
                         command.dropFirst().elementsEqual(StepCandidates.tokens($0.name))
                     }
-                    guard matches.count == 1, let target = matches.first, target.pid > 0,
-                          StepCandidates.mayClose(target.bundleId), !seen.unavailable,
-                          seen.app.bundleId != Config.lockScreenBundleId else { return unmatched() }
-                    let entry = Config.AppEntry(option: "", name: target.name, bundleId: target.bundleId, spoken: "")
-                    let candidate = StepCandidates.quitCandidate(entry, on: seen)
-                    return await localStep(candidate, on: seen, tier: "local_shortcut",
-                                           steps: [candidate.plainWords], mine, dry, mark)
+                    // No such app: "quick note buy milk" is a request of its own and goes on below.
+                    if let target = matches.first {
+                        guard matches.count == 1, target.pid > 0,
+                              StepCandidates.mayClose(target.bundleId), !seen.unavailable,
+                              seen.app.bundleId != Config.lockScreenBundleId else { return unmatched() }
+                        let entry = Config.AppEntry(option: "", name: target.name, bundleId: target.bundleId, spoken: "")
+                        let candidate = StepCandidates.quitCandidate(entry, on: seen)
+                        return await localStep(candidate, on: seen, tier: "local_shortcut",
+                                               steps: [candidate.plainWords], mine, dry, mark)
+                    }
                 }
             }
             if Playback.withdrawn(command) { return .cancelled }
