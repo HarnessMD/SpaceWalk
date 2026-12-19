@@ -61,7 +61,10 @@ final class TypedPanelUI {
         }
         // The user's input reaches the runner: takeover, Esc twice and the kill-switch hotkey.
         let runner = panel.host.runner
-        let monitor = dryRun ? nil : InputMonitor { observation in Task { await runner.observe(observation) } }
+        let monitor = dryRun ? nil : InputMonitor { [manual = panel.history.manual] observation in
+            manual.observe(observation)
+            Task { await runner.observe(observation) }
+        }
         guard monitor?.start() ?? true else {
             FileHandle.standardError.write(Data(Self.needsInputMonitoring.utf8))
             return nil
@@ -175,7 +178,10 @@ final class TypedPanelUI {
             return "Turn on SpaceWalk in System Settings > Privacy & Security > Accessibility, then try again."
         }
         let runner = panel.host.runner
-        let watch = InputMonitor { observation in Task { await runner.observe(observation) } }
+        let watch = InputMonitor { [manual = panel.history.manual] observation in
+            manual.observe(observation)
+            Task { await runner.observe(observation) }
+        }
         guard watch.start() else {
             return "SpaceWalk can't watch for you taking over. Turn it on in System Settings > Privacy & Security > Input Monitoring, then try again."
         }
