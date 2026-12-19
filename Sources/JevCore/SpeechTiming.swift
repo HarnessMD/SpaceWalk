@@ -6,6 +6,7 @@ public final class SpeechTiming: Sendable {
     @TaskLocal public static var current: SpeechTiming?
     let start: TimeInterval?
     private let early: Action?
+    var shortEndpoint: Bool { early != nil }
     private let ordinaryAt: TimeInterval
     private struct State {
         var cancelled = false
@@ -79,7 +80,59 @@ public final class SpeechTiming: Sendable {
 }
 
 extension SpokenCommand {
-    /// Only after request(in:) and the wake-name check. Match the entire request.
+    /// Commands that say nothing without their object: "open ... the calculator", "close ... this tab".
+    private static let needObject: Set<String> = [
+        "open", "launch", "close", "quit", "switch", "go", "scroll", "search", "google", "find", "click", "press", "tap",
+        "select", "choose", "pick", "type", "write", "play", "send", "email", "message", "text", "call", "reply", "delete",
+        "remove", "create", "make", "add", "new", "set", "turn", "show", "read", "remind", "put", "move", "start",
+    ]
+    private static let openEnded: Set<String> = [
+        "and", "then", "or", "to", "no", "actually", "aur", "phir", "um", "uh", "er", "the", "a", "an", "this", "that",
+        "my", "your", "for", "of", "with", "from", "at", "by",
+    ]
+    private static let leadIns: Set<String> = [
+        "can", "could", "would", "will", "you", "i", "want", "to", "please", "just", "now", "so", "ok", "okay", "hey",
+        "and", "then", "um", "uh", "er",
+    ]
+
+    /// A pause inside a command, so that a slow speaker is not cut off and half of it run: after a verb without its
+    /// object, a small word that must go on, a join, a correction, or part of an installed app's name.
+    public static func unfinished(_ request: String, apps: [Config.AppEntry]) -> Bool {
+        let phrase = Transcript.normalize(request, maxChars: .max)
+        let words = phrase.split(separator: " ").map(String.init)
+        guard let last = words.last, RecoveryCommand.parse(phrase) == nil else { return false }
+        if needObject.contains(last), words.dropLast().allSatisfy(leadIns.contains) { return true }
+        if ["turn on", "turn off", "switch on", "switch off", "look up"].contains(phrase) { return true }
+        guard words.count > 1 else { return false }
+        if openEnded.contains(last) { return true }
+        guard let prefix = ["open ", "launch ", "switch to ", "go to ", "quit ", "close "].first(where: { phrase.hasPrefix($0) }) else { return false }
+        var target = String(phrase.dropFirst(prefix.count))
+        if target.hasPrefix("the ") { target.removeFirst(4) }
+        var partial = false
+        for app in apps {
+            let name = Transcript.normalize(app.name, maxChars: .max)
+            if name == target { return false }
+            if name.hasPrefix(target) { partial = true }
+        }
+        return partial
+    }
+
+    /// Timing hint only. Never authorize an action or rewrite the request here.
+    public static func wholeAction(_ request: String, apps: [Config.AppEntry]) -> Action? {
+        var phrase = Transcript.normalize(request, maxChars: .max)
+        if phrase.hasSuffix(" please") { phrase.removeLast(" please".count) }
+        // Recognition can put the app before the verb. This only predicts timing.
+        // The original words still have to pass the gate and produce this exact action.
+        for suffix in [" kholo", " khol do"] where phrase.hasSuffix(suffix) {
+            phrase = "open " + phrase.dropLast(suffix.count)
+        }
+        switch phrase {
+        case "new tab", "open new tab", "open a new tab": return .workflow(.newTab)
+        case "go forward": return .workflow(.forward)
+        default: return earlyAction(phrase, apps: apps)
+        }
+    }
+
     public static func earlyAction(_ request: String, apps: [Config.AppEntry]) -> Action? {
         let phrase = Transcript.normalize(request, maxChars: .max)
         switch phrase {

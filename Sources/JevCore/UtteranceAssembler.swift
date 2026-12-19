@@ -18,6 +18,8 @@ public struct UtteranceAssembler: Sendable, Equatable {
     public private(set) var committed: [String] = []
     public private(set) var volatile = ""
     public private(set) var allFinal = false
+    /// A final copy of the same partial advances lastChangeAt but does not change the words.
+    public private(set) var wordsChangedAt: TimeInterval = 0
     public private(set) var lastChangeAt: TimeInterval = 0
     public private(set) var lastLoudAt: TimeInterval = 0
 
@@ -39,7 +41,7 @@ public struct UtteranceAssembler: Sendable, Equatable {
         let now = (text, allFinal)
         guard now != before else { return nil }
         lastChangeAt = at   // any recognizer activity (new words or a finalization) restarts the quiet clock
-        if now.0 != before.0 { finalSent = false }
+        if now.0 != before.0 { wordsChangedAt = at; finalSent = false }
         guard !text.isEmpty, now.0 != before.0 else { return nil }
         return TranscriptRevision(utteranceId: utteranceId, text: text, isFinal: false, at: at)
     }

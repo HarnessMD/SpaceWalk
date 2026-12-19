@@ -224,7 +224,8 @@ public actor LiveDecisionLoop {
         timeline?.context = store
         defer { early = nil; judged = nil; steady = nil }
         guard var e = early else {
-            log?.log("live_final", ["early": .bool(false)])
+            // "early" records a leading clause, independent of the single-command endpoint.
+            log?.log("live_final", ["early": .bool(false), "short_endpoint": .bool(SpeechTiming.current?.shortEndpoint == true)])
             return await dispatch(Request(words: text, early: false))
         }
         e.finalized = true; early = e

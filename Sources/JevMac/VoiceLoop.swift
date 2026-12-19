@@ -68,11 +68,15 @@ public final class VoiceLoop: @unchecked Sendable {
         var retryDelay: TimeInterval = 30
         var inputChanged = false
         var restarting = false
-        var pendingSpeech: (timing: SpeechTiming, words: String, sound: TimeInterval?)?
+        var pendingSpeech: (timing: SpeechTiming, words: String, sound: TimeInterval?, until: TimeInterval)?
+        // During the remainder of the ordinary window a revision can repeat the
+        // already dispatched clause. Only the unsent tail goes through the gate.
+        var dispatchedPrefix: (words: String, until: TimeInterval)?
         var restored = false
         var followUntil: TimeInterval = 0
 
         mutating func discardPending() {
+            dispatchedPrefix = nil
             pendingSpeech?.timing.continued()
             pendingSpeech = nil
         }
@@ -82,7 +86,13 @@ public final class VoiceLoop: @unchecked Sendable {
         mutating func continuePhrase(at time: TimeInterval) {
             guard let pending = pendingSpeech else { return }
             pendingSpeech = nil
-            guard pending.timing.continued(), !paused, !holdToTalk else { return }
+            guard !paused, !holdToTalk else { return }
+            guard pending.timing.continued() else {
+                if !pending.timing.cancelled && time < pending.until {
+                    dispatchedPrefix = (pending.words, pending.until)
+                }
+                return
+            }
             restored = true
             lastSound = pending.sound
             _ = assembler.apply(segmentText: pending.words, isFinal: true, at: time)
@@ -405,6 +415,20 @@ public final class VoiceLoop: @unchecked Sendable {
                 if SpokenCommand.isStop(text) { s.discardPending() }
                 else { s.continuePhrase(at: t.at) }
             }
+            if let prefix = s.dispatchedPrefix {
+                if t.isFinal || t.at >= prefix.until { s.dispatchedPrefix = nil }
+                if t.at < prefix.until {
+                    // Once a revision starts here, cover its eventual final copy too.
+                    if !t.isFinal { s.dispatchedPrefix?.until = .infinity }
+                    let said = Transcript.normalize(text, maxChars: .max)
+                    let sent = Transcript.normalize(prefix.words, maxChars: .max)
+                    if said == sent || said.hasPrefix(sent + " "),
+                       let tail = Transcript.stripConsumed(raw: text, consumedPrefix: prefix.words) {
+                        text = tail
+                    }
+                    s.restored = !text.isEmpty
+                }
+            }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
             if handsFree && s.sleeping { return nil }
             let addressed = handsFree ? SpokenCommand.addressed(s.assembler.text) : (named: false, request: nil)
@@ -498,7 +522,9 @@ public final class VoiceLoop: @unchecked Sendable {
     /// Hands-free: the voice stopped. The phrase goes to the panel if it is for SpaceWalk, and is forgotten either way.
     private func endPhrase(now: TimeInterval) async {
         let (phrase, sound, inactive, restored) = state.withLockUnchecked { s in
-            if s.pendingSpeech?.timing.pending == false { s.pendingSpeech = nil }
+            if let pending = s.pendingSpeech, !pending.timing.pending, now >= pending.until {
+                s.pendingSpeech = nil
+            }
             return (s.assembler, s.lastSound, s.paused || s.holdToTalk, s.restored)
         }
         guard !inactive, !phrase.text.isEmpty else { return }
@@ -515,8 +541,13 @@ public final class VoiceLoop: @unchecked Sendable {
             if wake { onWake() }
             return
         }
-        guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
+        // Start draining the recognizer while the silence window is still running.
+        // Even an exact match cannot run until its segment is final.
+        let quiet = now - (sound ?? phrase.wordsChangedAt)
+        guard ordinary || (!restored && quiet >= 0.18 && now - phrase.wordsChangedAt >= 0.15) else { return }
         let (named, parsed) = SpokenCommand.addressed(phrase.text)
+        if ordinary, phrase.quietMs(now: now) < 1200,
+           SpokenCommand.unfinished(parsed ?? phrase.text, apps: apps) { return }
         var request = parsed
         // Keep unnamed recovery phrases out of the general picker outside the follow-up window.
         if request == nil, ordinary, phrase.allFinal,
@@ -530,10 +561,11 @@ public final class VoiceLoop: @unchecked Sendable {
             }
             request = followUp
         }
-        let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
-        // A final chunk preceding the latest speech may still have a tail in the recognizer.
-        guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
+        let fast = ordinary ? nil : SpokenCommand.wholeAction(request ?? phrase.text, apps: apps)
+        guard ordinary || fast != nil else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
+        // A final chunk preceding the latest speech may still have a tail in the recognizer.
+        guard ordinary || (quiet >= 0.3 && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         let mention = named ? nil : SpokenCommand.removingMention(phrase.text)
         if !named && mention == nil && state.withLockUnchecked({ $0.nameOnly }) {
             state.withLockUnchecked { s in
@@ -564,14 +596,17 @@ public final class VoiceLoop: @unchecked Sendable {
             suggestName = (restricted && request != nil) || SpokenCommand.likely(candidate)
         }
         let allowed = accepted != nil
+        // Leave rejected words in the assembler until the ordinary boundary. A
+        // continuation can change the gate verdict. Never prompt on a prefix.
+        if !ordinary && !allowed { return }
 
         // Don't erase a continuation that arrived during the name check. Install
         // cancellation before releasing the same lock used for audio and words.
-        let timing = SpeechTiming(start: sound, early: fast,
-                                  ordinaryAt: max(sound ?? 0, phrase.lastChangeAt) + Self.phraseQuietMs / 1000)
+        let ordinaryAt = max(sound ?? 0, phrase.lastChangeAt) + Self.phraseQuietMs / 1000
+        let timing = SpeechTiming(start: sound, early: fast, ordinaryAt: ordinaryAt)
         let consumed = state.withLockUnchecked { s -> Bool in
             guard !s.paused, !s.sleeping, named || mention != nil || !s.nameOnly, !s.holdToTalk, s.assembler == phrase, s.lastSound == sound else { return false }
-            s.pendingSpeech = allowed && fast != nil ? (timing, phrase.text, sound) : nil
+            s.pendingSpeech = allowed && fast != nil ? (timing, phrase.text, sound, ordinaryAt) : nil
             Self.clearPhrase(&s)
             return true
         }
@@ -596,6 +631,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private static func clearPhrase(_ s: inout State) {
         s.assembler.close()
         s.restored = false
+        s.dispatchedPrefix = nil
         s.lastSound = nil
         s.status.text = ""; s.status.forMe = false; s.status.isFinal = false
         s.status.utteranceId = s.assembler.utteranceId
