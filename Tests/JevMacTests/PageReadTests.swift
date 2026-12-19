@@ -80,6 +80,9 @@ extension PageReadTests {
         #expect(after.continuedAfter == "nodes" && !after.cutShort)
         #expect(after.nodes == tree.nodes.count && after.targetMs != nil)
         #expect(after.elements.first?.text == "Details")
+        let direct = PageRead.$target.withValue("Details") { tree.walk() }
+        #expect(direct.continuedAfter == "nodes" && direct.elements.first?.text == "Details")
+        #expect(PageRead.target == nil)
         #expect(after.truncated) // Element cap remains in force.
         print("dense page before cut=\(before.cutReason ?? "none") target=missing nodes=\(before.nodes) ms=\(before.tookMs), after cut=\(after.cutReason ?? "none") nodes=\(after.nodes) target_ms=\(after.targetMs ?? -1)")
     }

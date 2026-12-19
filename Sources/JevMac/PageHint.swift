@@ -1,11 +1,18 @@
 import Foundation
+import JevCore
 
 /// Ordering only. Matching a label never authorizes an action.
 struct PageHint {
     let tabs: Bool
     let target: String?
 
-    init(_ request: String?) {
+    init(_ request: String?, label: String? = PageRead.target) {
+        if let label {
+            let name = Self.words(label)
+            tabs = false
+            target = name.isEmpty ? nil : name.joined(separator: " ")
+            return
+        }
         let words = Self.words(request ?? "")
         tabs = words.contains("tab") || words.contains("tabs")
         let verbs = ["click", "press", "tap", "select", "choose", "find", "open", "pick", "show"]

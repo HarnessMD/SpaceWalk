@@ -125,7 +125,7 @@ public enum AXWalker {
         var queue = [Visit(ref: root)], page: [Visit<S.Ref>] = [], dialogs: [Visit<S.Ref>] = []
         var toolbar: [Visit<S.Ref>] = []
         var head = 0, dialogHead = 0, toolbarHead = 0
-        let hint = PageHint(isBrowserWindow ? PageRead.request : nil)
+        let hint = isBrowserWindow ? PageHint(PageRead.request) : PageHint(nil, label: nil)
         var deadline = t0 + Config.walkTimeCapSeconds
         var nodeCap = Config.walkNodeCap
 
