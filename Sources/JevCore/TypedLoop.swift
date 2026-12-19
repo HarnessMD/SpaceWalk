@@ -86,6 +86,7 @@ public actor TypedLoop {
     private let app: @Sendable () async -> AppIdentity?
     private let execute: Run
     private var history: [HardContext.Step] = []
+    private var acted = false
     // A late change can confirm the last acknowledged input on the next planning look.
     private var pendingReadback: Observation?
     private var miss: HardContext.Step?
@@ -191,6 +192,7 @@ public actor TypedLoop {
         pendingReadback = outcome.result.status == .acknowledged && outcome.verification.outcome == .unknown
             && !Self.irreversible(pick.candidate, on: seen) ? seen : nil
         history.append(step)
+        if !dryRun(), outcome.result.status == .acknowledged { acted = true }
         if hardPlanner?.brain?.isOn == true {
             // A step that was refused did not run and may be tried again, unless it cannot be taken back.
             if outcome.result.status == .acknowledged || Self.final(pick.candidate, on: seen) { dispatched.insert(Self.liveKey(pick.candidate, on: seen)) }
@@ -285,7 +287,7 @@ public actor TypedLoop {
         words = raw
         recovery.begin(raw)
         shown = []
-        history = []; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
+        history = []; acted = false; destination = nil; pendingReadback = nil; miss = nil; protected = false; dispatched = []
         ran = []; withoutBrain = false
         let mine = epoch, dry = dryRun()
         running += 1
@@ -1171,6 +1173,12 @@ public actor TypedLoop {
                 progress.results.append("\(description): \(outcome.result.status.rawValue) (\(outcome.verification.outcome.rawValue))")
                 if !dryRun, progress.goal != nil,
                    outcome.verification.outcome == .failed || outcome.result.status != .acknowledged { return because(unverified, .unchanged) }
+                if !dryRun, outcome.verification.outcome == .unknown {
+                    switch pick.action {
+                    case .workflow(.button), .workflow(.link), .systemWorkflow(.close): return .notChecked
+                    default: break
+                    }
+                }
                 if routedStep {
                     if dryRun {
                         shown.append((pick.action, pick.plainWords))
@@ -1515,6 +1523,8 @@ extension TypedLoop {
         let timeline = RequestTimeline.current
         let store = timeline?.context ?? planner.context
         var second = false
+        // Only the try right after an unusable reply is short. Later steps get the full time.
+        var quick = false
         let cap = min(12, limits.steps)
         // Only fixed tokens and step rejection codes from hardStep. Never error descriptions or slots.
         var reasonCode = "hard_private"
@@ -1526,9 +1536,10 @@ extension TypedLoop {
             timeline?.renote(why: "hard_step_limit")
             return .tooManySteps
         }
-        func failure(_ reason: String, _ sentence: String) -> End {
+        func failure(_ reason: String, _ sentence: String, always: Bool = false) -> End {
             record(reason)
             timeline?.renote(why: reason)
+            if acted, !always { return .notChecked }
             notice("Failed: " + sentence)
             return .failed(sentence)
         }
@@ -1573,8 +1584,9 @@ extension TypedLoop {
                     reasonCode = "hard_front_changed"
                     guard let current = await planner.front(), current.sameWindow(as: front),
                           current.focusedRole == front.focusedRole, await isCurrent(mine, mark) else { throw HardFailure.privateScreen }
-                    reasonCode = "hard_invalid_reply"
-                    let reply = try await planner.next(context, image: image, provider: provider, escalation: second)
+                    reasonCode = "hard_request_setup"
+                    let reply = try await planner.next(context, image: image, provider: provider, escalation: second, quick: quick)
+                    quick = false
                     guard await isCurrent(mine, mark) else { return .cancelled }
                     if reply.done {
                         guard history.last?.canFinish == true, miss == nil else {
@@ -1582,6 +1594,11 @@ extension TypedLoop {
                             throw HardFailure.invalid
                         }
                         return .done
+                    }
+                    if reply.actions.isEmpty {
+                        record("hard_blocked")
+                        timeline?.renote(why: "hard_blocked")
+                        return acted ? .notChecked : .stuck
                     }
                     guard history.count < cap else { return limited() }
                     let steps = reply.actions.map { PlanStep(id: $0.action.rawValue, slots: ["value": $0.value]) }
@@ -1635,12 +1652,15 @@ extension TypedLoop {
                 catch HardFailure.budget { throw HardFailure.budget }
                 catch {
                     guard await isCurrent(mine, mark) else { return .cancelled }
-                    if case HardFailure.service = error { reasonCode = "hard_service" }
-                    if error is URLError { reasonCode = "hard_transport" }
-                    if second { return failure(reasonCode, "SpaceWalk couldn’t finish that request.") }
+                    let issue = error as? HardIssue
+                    if let issue { reasonCode = "hard_" + issue.rawValue }
+                    if second || issue?.retryable == false || reasonCode == "hard_request_setup" {
+                        return failure(reasonCode, "SpaceWalk couldn’t finish that request.")
+                    }
                     record(reasonCode)
-                    if history.count == before && miss == nil { miss = .init(id: "plan", target: nil, result: "invalid_reply") }
+                    // A reply error does not invalidate evidence from a completed step.
                     second = true
+                    quick = issue != nil
                     stage("Trying a better plan")
                 }
             }
@@ -1648,8 +1668,8 @@ extension TypedLoop {
         } catch {
             guard await isCurrent(mine, mark) else { return .cancelled }
             switch error {
-            case HardFailure.missingKey: return failure("hard_no_key", "Save an OpenAI or Gemini key in Settings for this request.")
-            case HardFailure.budget: return failure("hard_budget", "This request would exceed the daily limit.")
+            case HardFailure.missingKey: return failure("hard_no_key", "Save an OpenAI or Gemini key in Settings for this request.", always: true)
+            case HardFailure.budget: return failure("hard_budget", "This request would exceed the daily limit.", always: true)
             default: return failure(reasonCode, "SpaceWalk can’t share this screen.")
             }
         }
