@@ -670,35 +670,28 @@ public actor MacExecutor: Executing {
 
     // MARK: Elements (Phase 4)
 
-    /// Semantic freshness guard (plan 9.3): the element must still be there with the same role
-    /// and label (or frame), and the point at its centre must hit it or a descendant, else
-    /// something is covering it and the click is refused with a re-observe.
+    /// AXPress addresses the element itself. Only clickFrame needs a clear centre.
     private func fresh(_ r: ElementRef) -> (ok: Bool, why: String, frame: Frame?) {
         let role = AX.normalizeRole(AX.string(r.ref, kAXRoleAttribute) ?? "", subrole: AX.string(r.ref, kAXSubroleAttribute))
         guard !role.isEmpty else { return (false, "element gone", nil) }
         guard role == r.element.role else { return (false, "role changed to \(role)", nil) }
+        guard AX.bool(r.ref, kAXEnabledAttribute) != false,
+              AX.string(r.ref, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else {
+            return (false, "disabled or secure target", nil)
+        }
+        if let window = AX.element(r.ref, kAXWindowAttribute) {
+            guard window == AX.focusedWindow(AX.app(r.pid)),
+                  !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole }) else {
+                return (false, "window changed or sheet opened", nil)
+            }
+        }
         let frame = AX.frame(r.ref)
         let title = (AX.string(r.ref, kAXTitleAttribute) ?? AX.string(r.ref, kAXDescriptionAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let sameLabel = r.element.text.isEmpty || title.isEmpty || title.hasPrefix(String(r.element.text.prefix(20)))
         let sameFrame = frame.map { abs($0.x - r.element.frame.x) < 2 && abs($0.y - r.element.frame.y) < 2 } ?? false
         guard sameLabel || sameFrame else { return (false, "label and frame changed", frame) }
         guard let f = frame, f.width >= 1, f.height >= 1 else { return (true, "no frame (off-screen press)", nil) }
-        var hit: AXUIElement?
-        let (cx, cy) = f.center
-        if AXUIElementCopyElementAtPosition(AX.app(r.pid), Float(cx), Float(cy), &hit) == .success, let hit {
-            if CFEqual(hit, r.ref) { return (true, "hit-test ok", f) }
-            if let hf = AX.frame(hit), hf.x >= f.x - 1, hf.y >= f.y - 1, hf.x + hf.width <= f.x + f.width + 1, hf.y + hf.height <= f.y + f.height + 1 {
-                return (true, "hit-test inside", f)
-            }
-            let hitRole = AX.string(hit, kAXRoleAttribute) ?? "?"
-            if hitRole == kAXSheetRole || hitRole == kAXWindowRole { return (false, "covered by a \(hitRole)", f) }
-            // Some apps hit-test to a container; accept when the hit element contains ours.
-            if let hf = AX.frame(hit), hf.x <= f.x + 1, hf.y <= f.y + 1, hf.x + hf.width >= f.x + f.width - 1, hf.y + hf.height >= f.y + f.height - 1 {
-                return (true, "hit-test container", f)
-            }
-            return (false, "covered by \(hitRole)", f)
-        }
-        return (true, "hit-test unavailable", f)
+        return (true, "target unchanged", f)
     }
 
     private func clickElement(_ c: Candidate, _ t0: TimeInterval, elementId: String, observation: Observation) async -> ExecutionOutcome {

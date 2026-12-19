@@ -123,8 +123,7 @@ struct InputFocus: @unchecked Sendable {
             // keyboard focus in the web area. Untargeted keystrokes still need it.
             if let target {
                 guard AX.string(target.ref, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return false }
-                if let frame = AX.frame(target.ref), frame.width >= 1, frame.height >= 1,
-                   !exposed(target.ref, frame: frame) { return false }
+                guard AX.bool(target.ref, kAXEnabledAttribute) != false else { return false }
             }
             if target != nil, overlay == nil, !modal(window) {
                 guard !AX.children(window).contains(where: { AX.string($0, kAXRoleAttribute) == kAXSheetRole })
