@@ -134,7 +134,7 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
 
     /// The compiled model, kept in the user's caches after the first compile so later launches skip it. Its name carries the
     /// size and time of every file in the package, so new weights at the same path are compiled again and the old copy goes.
-    static func compiledModel(_ package: URL) throws -> URL {
+    private static func cacheName(_ package: URL) throws -> String {
         let files = FileManager.default
         // FNV-1a: stable across launches, unlike `hashValue`.
         func hash(_ text: String) -> UInt64 { text.utf8.reduce(14_695_981_039_346_656_037) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 } }
@@ -146,9 +146,33 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
         }
         let name = package.deletingPathExtension().lastPathComponent + "-"
         let place = "-" + String(hash(package.path) % 1_000_000_007, radix: 36) + ".mlmodelc"
+        return name + String(hash(parts.joined(separator: "|")), radix: 36) + place
+    }
+
+    /// Also prune on cache hits. An older install can have a different path suffix.
+    static func pruneCache(_ config: PickerConfig) throws {
+        let files = FileManager.default
+        guard let root = files.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let folder = root.appendingPathComponent("SpaceWalk", isDirectory: true)
+        guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else { return }
+        let click = config.directory.appendingPathComponent("click", isDirectory: true)
+        let packages = [config.package, click.appendingPathComponent("ClickQuery.mlpackage"),
+                        click.appendingPathComponent("ClickElements.mlpackage")]
+        let keep = try Set(packages.filter { files.fileExists(atPath: $0.path) }.map(cacheName))
+        for name in try files.contentsOfDirectory(atPath: folder.path) where !keep.contains(name) {
+            guard name.wholeMatch(of: /(?:Picker|ClickQuery|ClickElements)-[a-z0-9]{1,13}-[a-z0-9]{1,6}\.mlmodelc/) != nil else { continue }
+            let item = folder.appendingPathComponent(name)
+            guard let facts = try? files.attributesOfItem(atPath: item.path),
+                  facts[.type] as? FileAttributeType == .typeDirectory else { continue }
+            try? files.removeItem(at: item)
+        }
+    }
+
+    static func compiledModel(_ package: URL) throws -> URL {
+        let files = FileManager.default
         let folder = (files.urls(for: .cachesDirectory, in: .userDomainMask).first ?? files.temporaryDirectory)
             .appendingPathComponent("SpaceWalk", isDirectory: true)
-        let cached = folder.appendingPathComponent(name + String(hash(parts.joined(separator: "|")), radix: 36) + place, isDirectory: true)
+        let cached = folder.appendingPathComponent(try cacheName(package), isDirectory: true)
         if files.fileExists(atPath: cached.path) { return cached }
         let temporary = try MLModel.compileModel(at: package)
         do {
@@ -156,10 +180,6 @@ public final class CoreMLCommandPicker: CommandPicker, @unchecked Sendable {
             try files.moveItem(at: temporary, to: cached)
         } catch {
             return temporary   // compiled again next launch
-        }
-        for old in (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
-        where old.hasPrefix(name) && old.hasSuffix(place) && old != cached.lastPathComponent {
-            try? files.removeItem(at: folder.appendingPathComponent(old))
         }
         return cached
     }
