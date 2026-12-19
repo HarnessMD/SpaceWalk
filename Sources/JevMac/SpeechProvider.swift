@@ -57,6 +57,7 @@ public enum SpeechProviderError: Error, CustomStringConvertible {
 /// Tracks committed segments and the volatile tail for a provider. Not thread-safe on its own;
 /// each provider serializes access.
 struct TranscriptAccumulator {
+    var keepHistory = true
     private(set) var committed: [String] = []
     private(set) var volatile: String = ""
     private(set) var segment = 0
@@ -70,7 +71,7 @@ struct TranscriptAccumulator {
 
     mutating func finalize(text: String, at: TimeInterval) -> TranscriptEvent {
         let t = text.trimmingCharacters(in: .whitespaces)
-        if !t.isEmpty { committed.append(t) }
+        if keepHistory && !t.isEmpty { committed.append(t) }
         volatile = ""
         segment += 1
         return TranscriptEvent(at: at, segment: segment, committedText: committedText, volatileText: "", isFinal: true, segmentText: t)

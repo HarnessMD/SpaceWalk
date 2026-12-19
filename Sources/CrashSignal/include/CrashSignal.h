@@ -1,0 +1,1 @@
+void monitorCrashes(int descriptor);
