@@ -175,12 +175,7 @@ public actor TypedLoop {
     public func start(_ transcript: String, input: Double = Mono.now()) async -> End {
         pending?.cancel()
         epoch += 1
-        let raw: String
-        switch RequestGuard.inspect(transcript) {
-        case .cancel: words = nil; return .cancelled
-        case .replace(let correction): raw = correction
-        default: raw = transcript
-        }
+        guard let raw = RequestGuard.resolved(transcript) else { words = nil; return .cancelled }
         words = raw
         shown = []
         history = []; miss = nil; protected = false; dispatched = []
@@ -326,13 +321,19 @@ public actor TypedLoop {
     }
 
     private func queue(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
-        if RequestGuard.inspect(goal) == .hard {
+        let conditional = RequestGuard.inspect(goal) == .hard
+        if conditional || RequestGuard.ambiguousAction(goal) {
+            if !conditional && RequestTimeline.current?.source == .handsFree { return noMatch() }
             if hardPlanner != nil { return escalate("hard") }
-            let reason = "Add a model key to check that condition."
+            let reason = conditional ? "Add a model key to check that condition."
+                                     : "Add a model key to interpret that request."
             notice("Failed: " + reason)
             return .failed(reason)
         }
         if decider is EverydayDecider {
+            if let parts = localSequence(goal) {
+                return await runLocal(parts, mine, dry, input, mark)
+            }
             let command = StepCandidates.tokens(SpokenCommand.shortcut(goal))
             if Playback.withdrawn(command) { return .cancelled }
             if Playback.game(command) { return noMatch() }
@@ -1106,16 +1107,66 @@ extension TypedLoop {
             || BrowserEditWorkflow.match(goal) != nil || SiteShortcuts.video(goal) != nil
     }
 
-    /// Whether one exact local rule takes every word of the request. A second command after it ("… and email Sam the notes"),
-    /// or a rule that only guesses at free text (typing, clicking, writing), leaves the request to the route head.
-    private func wholeLocal(_ goal: String) -> Bool {
-        if router.keepsWhole(goal) || MailRoute.takesWhole(goal) { return true }
+    private func hasSecondCommand(_ goal: String) -> Bool {
         let verbs = "open|launch|start|close|quit|switch|go|show|find|search|google|look|play|pause|resume|stop|skip|click|press|tap|select|choose|pick"
             + "|check|type|enter|write|draft|compose|send|text|tell|message|email|mail|slack|reply|forward|call|ask|remind|add|create|make|set|turn"
             + "|put|take|record|capture|lock|sleep|mute|unmute|dim|raise|lower|move|copy|paste|cut|save|delete|remove|rename|download|book|schedule"
             + "|summari[sz]e|read|translate|fill|scroll|hide|minimi[sz]e|restart|print|share|attach|upload"
         let second = #"(?i)(?:\b(?:and|then|also|plus|before|after|while)\b|[,;.!?])\s+(?:(?:and|then|also|that|please|now|just|can you|could you)\s+)*(?:"# + verbs + #")\b"#
-        guard SpokenCommand.shortcut(goal).range(of: second, options: .regularExpression) == nil else { return false }
+        return SpokenCommand.shortcut(goal).range(of: second, options: .regularExpression) != nil
+    }
+
+    /// Validate every clause before starting the first. Keep dictated bodies intact.
+    private func localSequence(_ goal: String) -> [String]? {
+        guard !router.keepsWhole(goal) else { return nil }
+        var parts = Questions.goalClauses(goal, preservingPIM: true)
+        guard !parts.isEmpty, parts.count <= min(12, limits.steps) else { return nil }
+        for i in parts.indices {
+            let part = parts[i]
+            guard RequestGuard.inspect(part) == .proceed else { return nil }
+            if parts.count > 1, wholeLocal(part) || Playback.title(part) != nil { continue }
+            // A trailing determiner is an unfinished query, not an exact step.
+            guard !hasSecondCommand(part),
+                  part.range(of: #"(?i)\b(?:a|an|the|my|your|our|their)[.!?, ]*$"#, options: .regularExpression) == nil else { return nil }
+            // An unqualified question uses the default search site. Leave searches
+            // with a location, account or app to the existing scoped routes.
+            if let intro = part.range(of: #"(?i)^search for (?=(?:what|why|how|where|when|who|which)\s)"#, options: .regularExpression),
+               part.range(of: #"(?i)\b(?:in|on|within|using|from|my|me|our)\b"#, options: .regularExpression) == nil {
+                parts[i] = "search \(Config.defaultSearchSite) for " + part[intro.upperBound...]
+            }
+            // Only an explicit search is an exact site step. A search followed by a
+            // target or a second command still needs its original site plan.
+            guard parts[i].range(of: #"(?i)^(?:google (?!docs?\b|drive\b|chrome\b|sheets?\b|maps\b|calendar\b|mail\b)|search )"#, options: .regularExpression) != nil,
+                  let steps = SiteShortcuts.plan(parts[i], host: nil), steps.count == 1,
+                  case .search = steps.first else { return nil }
+        }
+        return parts
+    }
+
+    private func runLocal(_ parts: [String], _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End {
+        var progress = Progress()
+        var end = End.stuck
+        for part in parts {
+            guard await isCurrent(mine, mark) else { return .cancelled }
+            if let title = Playback.title(part) {
+                end = await play(title, mine, dry, Mono.now(), mark)
+            } else if MailRoute.takesWhole(part), let route = MailRoute.match(part) {
+                end = await mail(route, part, mine, dry, mark)
+            } else {
+                end = await go(part, mine, dry, progress.count == 0 ? input : Mono.now(), mark, &progress,
+                               mode: .words(tier: "local_shortcut"))
+            }
+            if dry, case .shown = end { continue }
+            guard end == .done || end == .alreadyOpen else { return end }
+        }
+        return end
+    }
+
+    /// Whether one exact local rule takes every word of the request. A second command after it ("… and email Sam the notes"),
+    /// or a rule that only guesses at free text (typing, clicking, writing), leaves the request to the route head.
+    private func wholeLocal(_ goal: String) -> Bool {
+        if router.keepsWhole(goal) || MailRoute.takesWhole(goal) { return true }
+        guard !hasSecondCommand(goal) else { return false }
         if let flow = SystemWorkflow.match(goal) {
             if case .pane(let name) = flow { return SystemWorkflow.settingsPane(named: name) != nil }
             return true

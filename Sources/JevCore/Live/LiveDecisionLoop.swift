@@ -12,7 +12,7 @@ public enum EarlyStart {
 
     /// The first clause and what follows it, when the words already hold a second clause. Nil while there is only one.
     public static func leadingClause(_ text: String) -> (clause: String, rest: String)? {
-        guard RequestGuard.inspect(text) == .proceed else { return nil }
+        guard RequestGuard.inspect(text) == .proceed, !RequestGuard.ambiguousAction(text) else { return nil }
         let clauses = Questions.goalClauses(text, preservingPIM: true)
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;")) }
         guard clauses.count >= 2, let first = clauses.first, first.split(separator: " ").count >= 2 else { return nil }
@@ -36,7 +36,7 @@ public enum EarlyStart {
 
     /// - Parameter keysHeld: the talk keys are down. A new tab is a keystroke, which held modifiers would change.
     public static func judge(_ clause: String, picker: any CommandPicker, apps: [Config.AppEntry], keysHeld: Bool) -> Verdict {
-        guard RequestGuard.inspect(clause) == .proceed else { return .wait("guarded") }
+        guard RequestGuard.inspect(clause) == .proceed, !RequestGuard.ambiguousAction(clause) else { return .wait("guarded") }
         guard let r = try? picker.pick(clause) else { return .wait("picker_unavailable") }
         guard r.routeHead == nil || r.routeHead == .easy else { return .wait("route") }
         guard r.multi <= PickerPolicy.multiThreshold else { return .wait("multi") }
