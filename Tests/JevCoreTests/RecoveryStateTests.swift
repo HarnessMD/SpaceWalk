@@ -3,6 +3,13 @@ import Testing
 @testable import JevCore
 
 struct RecoveryStateTests {
+    @Test func neverMindStops() {
+        for phrase in ["never mind", "nevermind", "SpaceWalk, never mind"] {
+            #expect(RecoveryCommand.parse(phrase) == .stop)
+            #expect(SpokenCommand.isStop(phrase))
+        }
+    }
+
     @Test func testWholePhrases() {
         for (command, phrases) in [(RecoveryCommand.more, ["more", "thoda aur"]),
                                    (.retry, ["try again", "dobara try karo"]),

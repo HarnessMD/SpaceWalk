@@ -45,9 +45,9 @@ public enum RecoveryCommand: Equatable, Sendable {
         case "redo", "re do", "redo that", "redo it", "redo karo": return .redo
         case "go back", "back", "go previous", "go to previous page", "back please", "go one step back",
              "back jao", "wapas jao", "peeche jao": return .back
-        case "close", "close that", "close this", "close it", "never mind", "nevermind", "band karo": return .close
+        case "close", "close that", "close this", "close it", "band karo": return .close
         case "what did you just do", "what did you do", "what you did", "what was the last action": return .explain
-        case "stop", "stop now", "stop that": return .stop
+        case "never mind", "nevermind", "stop", "stop now", "stop that": return .stop
         default: break
         }
         guard words.first == "undo" else { return nil }

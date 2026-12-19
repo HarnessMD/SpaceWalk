@@ -276,7 +276,7 @@ public final class VoiceLoop: @unchecked Sendable {
     static let phraseQuietMs = 700.0
 
     private func forward(_ rev: TranscriptRevision) async {
-        guard let onRequest, !Spans.isKillPhrase(rev.text) || RecoveryCommand.parse(rev.text) == .close else { return await session.handleTranscript(rev) }
+        guard let onRequest, !Spans.isKillPhrase(rev.text) else { return await session.handleTranscript(rev) }
         if rev.isFinal { onRequest(rev.text) }
     }
 
@@ -304,7 +304,7 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
         guard handsFree else { if let rev { await forward(rev) }; return }
         // Nothing goes on before the phrase has ended, except "stop": at once, also right after other words.
-        guard let rev, let said = [rev.text, t.segmentText].first(where: { SpokenCommand.isStop($0) && RecoveryCommand.parse($0) != .close }) else { return }
+        guard let rev, let said = [rev.text, t.segmentText].first(where: SpokenCommand.isStop) else { return }
         if SpokenCommand.isMute(said) { onMute?() }
         state.withLockUnchecked { s in if !s.assembler.volatile.isEmpty { s.carryOver = s.assembler.volatile } }
         await session.cancelAll(.killPhrase)
