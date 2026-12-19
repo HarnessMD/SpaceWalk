@@ -1,9 +1,13 @@
 import Foundation
 
-/// Hands-free listening hears everything in the room. This decides, on this Mac and in code, which words are
-/// for SpaceWalk: those that name it, and those that start like a command. Everything else is dropped here,
-/// before any model, log or screen sees it. It is strict on purpose: saying "SpaceWalk" first always works.
+/// First pass for hands-free speech. Only the local picker may inspect an unrecognized phrase.
 public enum SpokenCommand {
+    public static func confident(_ pick: PickerResult?) -> Bool {
+        guard let pick, !pick.bestId.isEmpty, pick.bestId != "none", pick.routeHead != .some(.none),
+              pick.noneProbability < pick.confidence else { return false }
+        return pick.confidence >= 0.99
+    }
+
     /// The request in what was heard, without the name, or nil when it isn't for SpaceWalk.
     public static func request(in raw: String) -> String? {
         var words = raw.split(whereSeparator: \.isWhitespace).map(String.init)

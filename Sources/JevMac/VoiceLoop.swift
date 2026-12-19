@@ -26,6 +26,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let audio: AudioInput
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
+    private let pick: @Sendable (String) async -> PickerResult?
     private let notice: @Sendable (String) -> Void
     private let onMute: (@Sendable () -> Void)?
     private let needsName: (@Sendable () async -> Bool)?
@@ -81,7 +82,7 @@ public final class VoiceLoop: @unchecked Sendable {
     /// - Parameter onRequest: takes what was said, as one request (the agent panel's `submit`). With it the session
     ///   decides nothing: it only gets the stop words, at once. In hold-to-talk a request is everything said in
     ///   one hold, when the key comes up. Hands-free it is one phrase, when the voice stops, and only if
-    ///   `SpokenCommand` says it is for SpaceWalk. Other speech is dropped here: no model, log or screen gets it.
+    ///   `SpokenCommand` says it is for SpaceWalk. Only the on-device picker sees other speech.
     /// - Parameter onMute: "stop listening" was said, hands-free.
     /// - Parameter needsName: hands-free, whether only a phrase that starts with "SpaceWalk" counts now. Asked for
     ///   each request: after a takeover or a stop, a voice in the room must not start SpaceWalk again.
@@ -90,9 +91,10 @@ public final class VoiceLoop: @unchecked Sendable {
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
                 apps: [Config.AppEntry] = [],
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
+                pick: @escaping @Sendable (String) async -> PickerResult? = { _ in nil },
                 notice: @escaping @Sendable (String) -> Void = { _ in },
                 onNo: (@Sendable () -> Void)? = nil) {
-        self.apps = apps; self.notice = notice
+        self.apps = apps; self.notice = notice; self.pick = pick
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
@@ -387,7 +389,9 @@ public final class VoiceLoop: @unchecked Sendable {
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
-        var allowed = request != nil
+        let candidate = request == nil && !named && !SpokenCommand.isNo(phrase.text) ? await pick(phrase.text) : nil
+        let accepted = request ?? (SpokenCommand.confident(candidate) ? phrase.text : nil)
+        var allowed = accepted != nil
         if allowed, !named, await needsName?() ?? false { allowed = false }
 
         // Don't erase a continuation that arrived during the name check. Install
@@ -405,7 +409,7 @@ public final class VoiceLoop: @unchecked Sendable {
         publish()
         if named && request == nil { notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
-        guard allowed, let request, !timing.cancelled else { return }
+        guard allowed, let request = accepted, !timing.cancelled else { return }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
         let timeline = RequestTimeline(origin: sound ?? now, source: .handsFree)
         timeline.mark(.speechFinal)

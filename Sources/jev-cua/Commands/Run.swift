@@ -246,6 +246,10 @@ enum Run {
                 await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
                 return true
             },
+            pick: { words in
+                let picker = await MainActor.run { typedRef.value?.picker }
+                return try? picker?.pick(words)
+            },
             notice: { message in Task { @MainActor in ui.apply(.notice(message)) } },
             onNo: { Task { @MainActor in typedRef.value?.cards.decline() } }
         )
