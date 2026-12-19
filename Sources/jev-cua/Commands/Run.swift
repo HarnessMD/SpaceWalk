@@ -1072,6 +1072,7 @@ final class RunUI: NSObject {
     /// the request's first stage takes over. Nothing may follow (only noise was heard), so it lapses by itself.
     func heard(keyUp up: TimeInterval) {
         guard !closed, !suspended, let notch = renderer as? NotchWindow else { return }
+        speechEnd = up
         notch.heard = true
         let ms = (Mono.now() - up) * 1000
         RequestTimeline.heard(keyUp: up, ms: ms)
@@ -1097,7 +1098,26 @@ final class RunUI: NSObject {
         default: nil
         }
         notch.checklist = notch.task == nil ? nil : plan?.line
-        if was != nil, activity == .ready { loop?.answered(); notch.finish(host.notice, unverified: host.hasUnverifiedStep) }
+        if let task = notch.checklist ?? notch.task {
+            if task != lastStage {
+                if was == nil { speechEnd = lastLoud ?? speechEnd }
+                recordNotch(task, state: "working", code: "step")
+            }
+            lastStage = task
+        } else {
+            lastStage = nil
+        }
+        if was != nil, activity == .ready {
+            loop?.answered()
+            notch.finish(host.notice, unverified: host.hasUnverifiedStep)
+            if let notice = host.notice {
+                if notice != model.notice { recordNotice(notice) }
+            } else {
+                recordNotch(host.hasUnverifiedStep ? "Finished" : "Done",
+                            state: host.hasUnverifiedStep ? "not_checked" : "done", code: "finished")
+            }
+            speechEnd = nil
+        }
         if case .stopped = activity { notch.stopped = true } else { notch.stopped = false }
         if case .paused(_, let reason) = activity { notch.pauseReason = reason } else { notch.pauseReason = nil }
     }
@@ -1121,6 +1141,7 @@ final class RunUI: NSObject {
 
     func apply(_ st: VoiceLoop.Status) {
         guard !closed else { return }
+        if !st.holdToTalk { lastLoud = st.lastLoudAt }
         model.rawText = st.text; model.listening = st.listening; model.micLoud = st.micLoud; model.level = st.level
         model.holdToTalk = st.holdToTalk
         if st.forMe { model.engaged = true }
@@ -1191,7 +1212,32 @@ final class RunUI: NSObject {
         }
     }
 
+    private var lastLoud: TimeInterval?
+    private var speechEnd: TimeInterval?
+    private var lastStage: String?
+
+    // Emit only constants from this list. Dynamic steps and details never cross the log boundary.
+    private func recordNotch(_ text: String, state: String, code: String) {
+        guard !suspended, !closed, renderer is NotchWindow else { return }
+        let fixed = ["Thinking…", "Looking…", "Checking…", "Trying a better plan", "Working",
+                     "Got it", "I’m listening", "Say SpaceWalk first", "Stopped", "Finished", "Done"]
+        var fields: [String: JSONValue] = ["state": .string(state)]
+        if let sentence = fixed.first(where: { $0 == text }) { fields["text"] = .string(sentence) }
+        else { fields["code"] = .string(code) }
+        if let end = RequestTimeline.current?.origin ?? speechEnd ?? lastLoud {
+            fields["ms"] = .number(max(0, (Mono.now() - end) * 1000).rounded())
+        }
+        trace?("notch", fields)
+    }
+
+    private func recordNotice(_ text: String) {
+        let failed = text.hasPrefix("Failed") || text == "Say SpaceWalk first"
+        let state = failed ? "failed" : text == "Got it" ? "working" : "done"
+        recordNotch(text, state: state, code: failed ? "failure_detail" : "notice")
+    }
+
     private func show(notice text: String) {
+        recordNotice(text)
         model.notice = text
         noticeClear?.cancel()
         noticeClear = Task { [weak self] in

@@ -13,6 +13,7 @@ public final class VoiceLoop: @unchecked Sendable {
         public var text = ""
         public var isFinal = false
         public var micLoud = false
+        public var lastLoudAt: TimeInterval?
         /// Smoothed microphone RMS (0...~0.5), for level meters.
         public var level: Float = 0
         /// Hold-to-talk is on: `listening` is true only while the key is held.
@@ -434,6 +435,7 @@ public final class VoiceLoop: @unchecked Sendable {
                 if duration > 0 { s.loudIntervals.append((level.at, duration)) }
                 s.continuePhrase(at: level.at)
                 s.lastSound = level.at
+                s.status.lastLoudAt = level.at
                 s.assembler.noteLoud(at: level.at)
             }
             let was = s.status.micLoud; s.status.micLoud = loud
