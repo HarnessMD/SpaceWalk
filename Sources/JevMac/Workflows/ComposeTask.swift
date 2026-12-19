@@ -68,10 +68,17 @@ final class ComposeTask {
             try job.check()
         }
         // No writer can start while a private origin is still in front.
-        let prepared = job.privateOrigin || plan.needsReplyText
-        if job.privateOrigin { try await job.prepare() }
+        let gmail = plan.target == "Gmail" && plan.id != "gmail.send"
+        let prepareFirst = job.privateOrigin || gmail
+        if prepareFirst {
+            do { try await job.prepare() }
+            catch WritingError.limit { throw PIMFailure("mail_load", "The mail editor wasn’t ready in time.") }
+            // The site, headers and editor are now checked. The provider and
+            // insertion share a fresh four seconds, including the final check.
+            job.deadline = Mono.now() + 4
+        }
         try await Composition.run(plan, writer: writer, selection: selection, replyText: replyText, deadline: job.deadline,
-                                  prepare: { if !prepared { try await job.prepare() } },
+                                  prepare: { if !prepareFirst && !plan.needsReplyText { try await job.prepare() } },
                                   insert: { try await job.insert($0) },
                                   finish: { try await job.finish() })
     }
