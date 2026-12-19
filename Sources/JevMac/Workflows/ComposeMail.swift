@@ -57,8 +57,8 @@ extension ComposeTask {
                   let send = try button(web, "send") else { throw WritingError.interrupted }
             try check()
             guard let editor, AX.focusedElement(pid: app.pid).map({ CFEqual($0, editor) }) == true,
-                  AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-            try await wait { AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == "" }
+                  AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
+            try await pressSend(send, editor: editor)
             return
         }
         if plan.reply || plan.forward {
@@ -169,9 +169,26 @@ extension ComposeTask {
             }) != nil else { throw PIMFailure("recipient", "Couldn’t verify the recipient. The message remains a draft.") }
         }
         try check()
-        guard AX.string(editor, kAXValueAttribute) == expected, AX.press(send) else { throw WritingError.interrupted }
-        try await wait {
-            AX.string(editor, kAXRoleAttribute) == nil || AX.string(editor, kAXValueAttribute) == ""
+        guard AX.string(editor, kAXValueAttribute) == expected else { throw WritingError.interrupted }
+        try await pressSend(send, editor: editor)
+    }
+
+    private func pressSend(_ button: AXUIElement, editor: AXUIElement) async throws {
+        switch AXUIElementPerformAction(button, kAXPressAction as CFString) {
+        case .success: break
+        case .cannotComplete: throw UncheckedInput()
+        default: throw WritingError.interrupted
         }
+        do {
+            try await wait {
+                AX.string(editor, kAXValueAttribute) == "" ||
+                    editorStatus(editor) == .invalidUIElement
+            }
+        } catch WritingError.limit { throw UncheckedInput() }
+    }
+
+    private func editorStatus(_ editor: AXUIElement) -> AXError {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(editor, kAXRoleAttribute as CFString, &role)
     }
 }
