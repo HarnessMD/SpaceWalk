@@ -73,6 +73,23 @@ public enum SpokenCommand {
         return words.joined(separator: " ")
     }
 
+    /// Keep this separate from shortcut parsing. A name anywhere addresses the assistant,
+    /// but a name inside dictated text must survive an already recognized command.
+    public static func addressed(_ raw: String) -> (named: Bool, request: String?) {
+        let words = raw.split(whereSeparator: \.isWhitespace)
+        let plain = words.map { Transcript.normalizeToken(String($0)) }
+        let parsed = request(in: raw)
+        for i in plain.indices {
+            guard let count = name(plain[i...]) else { continue }
+            if let parsed { return (true, parsed) }
+            let end = i + count
+            let body = end == words.count ? words[..<i] : words[end...]
+            if body.allSatisfy({ fillers.contains(Transcript.normalizeToken(String($0))) }) { return (true, nil) }
+            return (true, rest(body.map(String.init)[...]))
+        }
+        return (false, parsed)
+    }
+
     /// Whether it starts with the name, apart from small words before it.
     public static func isNamed(_ raw: String) -> Bool {
         name(raw.split(whereSeparator: \.isWhitespace).map { Transcript.normalizeToken(String($0)) }.drop { fillers.contains($0) }) != nil

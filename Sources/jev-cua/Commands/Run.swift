@@ -246,6 +246,7 @@ enum Run {
                 await MainActor.run { ui.apply(.notice("Say “SpaceWalk” first, then what you want.")) }
                 return true
             },
+            notice: { message in Task { @MainActor in ui.apply(.notice(message)) } },
             onNo: { Task { @MainActor in typedRef.value?.cards.decline() } }
         )
         // Hovering the notch suggests a phrase for the app in front (item 3d).

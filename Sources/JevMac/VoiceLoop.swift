@@ -26,6 +26,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let audio: AudioInput
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
+    private let notice: @Sendable (String) -> Void
     private let onMute: (@Sendable () -> Void)?
     private let needsName: (@Sendable () async -> Bool)?
     private let onNo: (@Sendable () -> Void)?
@@ -89,8 +90,9 @@ public final class VoiceLoop: @unchecked Sendable {
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
                 apps: [Config.AppEntry] = [],
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
+                notice: @escaping @Sendable (String) -> Void = { _ in },
                 onNo: (@Sendable () -> Void)? = nil) {
-        self.apps = apps
+        self.apps = apps; self.notice = notice
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
@@ -296,7 +298,7 @@ public final class VoiceLoop: @unchecked Sendable {
                 else { s.continuePhrase(at: t.at) }
             }
             let r = s.assembler.apply(segmentText: text, isFinal: t.isFinal, at: t.at)
-            let forMe = handsFree ? SpokenCommand.request(in: s.assembler.text) : s.assembler.text
+            let forMe = handsFree ? SpokenCommand.addressed(s.assembler.text).request : s.assembler.text
             s.status.text = forMe ?? ""; s.status.forMe = handsFree && forMe != nil
             s.status.isFinal = false; s.status.utteranceId = s.assembler.utteranceId
             return r
@@ -379,14 +381,14 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         guard !inactive, !phrase.text.isEmpty else { return }
         let ordinary = phrase.quietMs(now: now) >= Self.phraseQuietMs
-        let request = SpokenCommand.request(in: phrase.text)
+        let (named, request) = SpokenCommand.addressed(phrase.text)
         guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
         let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
         guard ordinary || (fast != nil && phrase.lastChangeAt >= (sound ?? 0)) else { return }
         guard phrase.allFinal else { await provider.commitSegment(); return }
         var allowed = request != nil
-        if allowed, restored || !SpokenCommand.isNamed(phrase.text), await needsName?() ?? false { allowed = false }
+        if allowed, !named, await needsName?() ?? false { allowed = false }
 
         // Don't erase a continuation that arrived during the name check. Install
         // cancellation before releasing the same lock used for audio and words.
@@ -401,6 +403,7 @@ public final class VoiceLoop: @unchecked Sendable {
         guard consumed else { return }
         await session.endUtterance(reason: "phrase")
         publish()
+        if named && request == nil { notice("I’m listening"); return }
         if SpokenCommand.isNo(phrase.text) { onNo?(); return }
         guard allowed, let request, !timing.cancelled else { return }
         // Hands-free has no key: the last sound is the end of speech, and now is when its words were final.
