@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One live model on the person's own key that carries a request through: it hears the words, sees the named
 /// controls, calls tools and is told what each one changed. `LiveSession` is the one implementation; the provider
@@ -24,6 +25,12 @@ public protocol LiveBrain: Sendable {
 }
 
 public enum BrainDisplay {
+    final class AnswerFlag: Sendable {
+        private let value = Mutex(false)
+        func mark() { value.withLock { $0 = true } }
+        var shown: Bool { value.withLock { $0 } }
+    }
+    @TaskLocal static var answered: AnswerFlag?
     /// Cumulative answer, checklist and number of completed steps for this request.
     @TaskLocal public static var update: (@Sendable (String, [String], Int) -> Void)?
 }

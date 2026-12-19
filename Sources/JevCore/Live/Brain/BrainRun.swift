@@ -56,9 +56,16 @@ struct BrainRun: Sendable {
 
     private struct State {
         var seen: Observation
+        var front: LiveFront
+        // Screen changes after a later step cannot confirm an earlier press.
+        var unknownPresses: [(window: LiveFront, control: String)] = []
         var picture: HardPicture?
         var written: Set<String> = []
-        var points: [(String, ScreenPoint)] = []
+        var draftWritten = false
+        var draftTargets: [Element] = []
+        var lookedAfterMiss = false
+        // An unknown result or possible send stays blocked for this request.
+        var points: [(app: String, point: ScreenPoint, before: Observation, permanent: Bool)] = []
         var checklist: [String] = []
         var completed = 0
         var response = ""
@@ -81,7 +88,7 @@ struct BrainRun: Sendable {
     func run() async -> BrainEnd {
         let first = await see()
         guard case .screen(let seen, let front) = first else { return await blind(first, ranSome: !body.ran.isEmpty) }
-        var state = State(seen: seen), voice = body.voice(), tries = 0
+        var state = State(seen: seen, front: front), voice = body.voice(), tries = 0
         state.did = body.ran
         var front0 = front
         body.stage("Thinking…")
@@ -117,6 +124,7 @@ struct BrainRun: Sendable {
                     }
                 case .done:
                     if state.steps == 0, state.misses == 0, !state.response.isEmpty {
+                        BrainDisplay.answered?.mark()
                         await brain.finish(words: body.goal, outcome: "answered", last: [])
                         return .done(say: BrainDisplay.update == nil ? state.response : nil)
                     }
@@ -141,7 +149,7 @@ struct BrainRun: Sendable {
             try? await Task.sleep(for: .milliseconds(320))
             let look = await see()
             guard case .screen(let now, let at) = look else { return await blind(look, ranSome: !state.did.isEmpty) }
-            state.seen = now; front0 = at
+            state.seen = now; state.front = at; front0 = at
         }
         await brain.cancel()
         return .cancelled
@@ -212,6 +220,7 @@ struct BrainRun: Sendable {
 
             switch BrainHands(goal: body.goal, apps: body.apps, seen: state.seen, dry: body.dry).move(call, picture: state.picture) {
             case .answer(let text):
+                BrainDisplay.answered?.mark()
                 BrainDisplay.update?(text, state.checklist, state.completed)
                 results.append(BrainResult(call: call, body: ["result": "answered"]))
                 note("answered")
@@ -227,7 +236,12 @@ struct BrainRun: Sendable {
                 said["result"] = "Plan shown."
                 note("planned")
             case .finish(let done, let say):
-                if state.missed != nil {
+                if done, let failure = state.missed {
+                    note("unresolved")
+                    results.append(BrainResult(call: call, body: ["result": "unresolved"]))
+                    return .over(state.lookedAfterMiss ? .notChecked : .failed(failure), results)
+                }
+                if !done, state.missed != nil {
                     missed = state.missed ?? Self.line(say) ?? "SpaceWalk couldn’t finish that request."
                     said["result"] = "Try a different way first."
                     broken = true
@@ -245,9 +259,9 @@ struct BrainRun: Sendable {
                 if wait > 0 { await settle(quiet: 0.3, limit: wait, from: await body.fingerprint()) }
                 let look = await see()
                 guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: !state.did.isEmpty), []) }
-                state.seen = now
+                state.seen = now; state.front = front
                 // The screen may show that it is done after all, but no step showed it.
-                if state.missed != nil { state.checked = false }
+                if state.missed != nil { state.checked = false; state.lookedAfterMiss = true }
                 if state.adrift, await body.arrived() != false { state.adrift = false }
                 said = ["result": "ok", "screen": .object(BrainFacts.screen(now, front: front, before: before))]
                 state.picture = await body.picture(front)
@@ -259,14 +273,27 @@ struct BrainRun: Sendable {
                 broken = true
                 note(miss == nil ? "unclear" : "no_target")
             case .act(let candidate, let span):
-                if state.again, let field = candidate.writingField(in: state.seen), state.written.contains(field) {
-                    said["result"] = "Already typed in that field. Continue without typing again."
-                    broken = true
-                    break
+                // Names can change as the caret moves. Only a distinct, explicitly requested
+                // second field is safe after a connection drops.
+                if state.again, let field = candidate.writingField(in: state.seen) {
+                    let other = candidate.targetElementId.flatMap { state.seen.element(id: $0) }
+                    let named = other.map { !$0.text.isEmpty && $0.hasTwin != true && BrainHands.fold(body.goal).contains(BrainHands.fold($0.text)) } ?? false
+                    let multiple = body.goal.range(of: #"(?i)\b(and|both|each|fields|form)\b"#, options: .regularExpression) != nil
+                    let distinct = other.map { target in
+                        !state.draftTargets.isEmpty && state.draftTargets.allSatisfy {
+                            $0.id != target.id && $0.frame != target.frame && $0.text != target.text
+                        }
+                    } ?? false
+                    if state.written.contains(field) || (state.draftWritten && !(multiple && named && distinct)) {
+                        said["result"] = "Already typed in that field. Continue without typing again."
+                        broken = true
+                        break
+                    }
                 }
                 if case .gesture(.point(let p, _)) = candidate.brainInput {
                     guard let frame = state.picture, !state.points.contains(where: {
-                        $0.0 == state.seen.app.bundleId && hypot($0.1.x - p.x, $0.1.y - p.y) <= 20
+                        $0.app == state.seen.app.bundleId && hypot($0.point.x - p.x, $0.point.y - p.y) <= 20
+                            && ($0.permanent || $0.before.sameScreen(as: state.seen))
                     }) else {
                         missed = "SpaceWalk couldn’t safely repeat this click."
                         said["result"] = "Use another control."
@@ -287,6 +314,21 @@ struct BrainRun: Sendable {
                 picture = nil
                 guard !state.adrift else { return .over(.skipped(candidate.plainWords), results) }
                 guard state.steps < body.limit else { return .over(.tooManySteps, results) }
+                let control: String?
+                switch candidate.action {
+                case .clickElement(let id):
+                    control = state.seen.element(id: id).map { $0.role + "|" + BrainHands.fold($0.text) }
+                case .menuItem(_, let path): control = "menu|" + BrainHands.fold(path)
+                default: control = nil
+                }
+                let window = state.front
+                if let control, state.unknownPresses.contains(where: { $0.control == control && $0.window.sameWindow(as: window) }) {
+                    said["result"] = "This press was sent but not confirmed. Do not press it again. Look or report what could not be checked."
+                    state.checked = false
+                    broken = true
+                    note("unconfirmed_repeat")
+                    break
+                }
                 let key = candidate.action.kind + "|" + (TypedLoop.key(candidate, on: state.seen) ?? candidate.payload ?? candidate.action.kind)
                 if let last = state.last, last.key == key, last.on.sameScreen(as: state.seen), !candidate.repeatableKey, !Self.mayRepeat(candidate.action) {
                     missed = "That step already ran on this screen."
@@ -332,7 +374,10 @@ struct BrainRun: Sendable {
                     break
                 }
                 if let field = candidate.writingField(in: before) { state.written.insert(field) }
-                if case .gesture(.point(let point, _)) = candidate.brainInput { state.points.append((before.app.bundleId, point)) }
+                if candidate.brainInput == .writing {
+                    state.draftWritten = true
+                    if let id = candidate.targetElementId, let target = before.element(id: id) { state.draftTargets.append(target) }
+                }
                 state.did.append(.string(candidate.plainWords))
                 if body.dry { said["result"] = "Shown to the person."; note("shown"); break }
                 let pace = Self.pace(candidate.action)
@@ -342,8 +387,13 @@ struct BrainRun: Sendable {
                 guard await body.isCurrent() else { return .over(.cancelled, []) }
                 let look = await see()
                 guard case .screen(let now, let front) = look else { return .over(await blind(look, ranSome: true), []) }
-                state.seen = now
+                state.seen = now; state.front = front
                 let moved = !before.sameScreen(as: now)
+                if case .gesture(.point(let point, _)) = candidate.brainInput {
+                    let maySend = body.goal.range(of: #"(?i)\b(send|submit|post|publish|reply|forward)\b"#, options: .regularExpression) != nil
+                    let uncertain = outcome.verification.outcome != .verified && !moved
+                    state.points.append((before.app.bundleId, point, before, maySend || uncertain))
+                }
                 // Only evidence that it did not happen is a failure. Nothing to see is "not checked".
                 if outcome.verification.outcome == .failed {
                     if final { return .over(.notChecked, []) }
@@ -357,11 +407,12 @@ struct BrainRun: Sendable {
                     note("adrift")
                 } else if outcome.verification.outcome == .verified || there == true || moved {
                     said["result"] = "Done."
-                    state.checked = true
+                    state.checked = state.unknownPresses.isEmpty
                     note("verified")
                 } else {
                     said["result"] = "Sent, but nothing changed on the screen that SpaceWalk can see."
                     state.checked = false
+                    if let control { state.unknownPresses.append((window, control)) }
                     // What comes next was planned for a screen that may not be there.
                     broken = !Self.mayRepeat(candidate.action) && candidate.targetElementId != nil
                     note("unseen")
@@ -373,6 +424,7 @@ struct BrainRun: Sendable {
 
             if let missed {
                 state.misses += 1
+                state.lookedAfterMiss = false
                 state.missed = missed
                 if state.misses >= 3 {
                     results.append(BrainResult(call: call, body: said))

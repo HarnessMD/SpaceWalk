@@ -154,7 +154,10 @@ public actor TypedLoop {
         if !dryRun() {
             recovery.attempt(pick.candidate.action, irreversible: Self.irreversible(pick.candidate, on: pick.observation))
         }
-        let outcome = await execute(pick)
+        var attempt = pick
+        // A failed first attempt is not the result of the whole request.
+        if macOnly { attempt.hard = true }
+        let outcome = await execute(attempt)
         guard mine == epoch else { return outcome }
         if !dryRun(), outcome.result.status == .acknowledged, outcome.verification.outcome == .unknown {
             switch pick.candidate.action {
@@ -374,12 +377,12 @@ public actor TypedLoop {
                                steps: plan.steps, mine, dry, mark)
     }
 
-    private func localStep(_ candidate: Candidate, on seen: Observation, tier: String, steps: [String],
+    private func localStep(_ candidate: Candidate, on seen: Observation, span: Range<Int>? = nil, tier: String, steps: [String],
                            _ mine: Int, _ dry: Bool, _ mark: Int) async -> End {
         if let speech = SpeechTiming.current, !(await speech.waitIfNeeded(for: candidate)) { return .cancelled }
         guard await isCurrent(mine, mark) else { return .cancelled }
         RequestTimeline.current?.decided(tier: tier)
-        let out = await run(Pick(candidate: candidate, span: nil, riskHigh: false, unsure: false,
+        let out = await run(Pick(candidate: candidate, span: span, riskHigh: false, unsure: false,
                                  observation: seen, mark: mark))
         RequestTimeline.current?.stepRan()
         guard await isCurrent(mine, mark) else { return .cancelled }
@@ -1398,6 +1401,37 @@ extension TypedLoop {
     private func basic(_ goal: String, _ mine: Int, _ dry: Bool, _ input: Double, _ mark: Int) async -> End? {
         let words = StepCandidates.tokens(SpokenCommand.shortcut(goal))
         if Playback.withdrawn(words) || words == ["stop"] { return .cancelled }
+        if decider is EverydayDecider, !hasSecondCommand(goal), RequestGuard.inspect(goal) == .proceed,
+           let verb = words.first, ["click", "tap", "press", "type"].contains(verb), words.count > 1 {
+            let seen = await perception.observe(app: await app())
+            guard await isCurrent(mine, mark), !seen.unavailable, !seen.localOnly else { return nil }
+            macOnly = true
+            if verb == "type" {
+                let text = Transcript.tokens(SpokenCommand.shortcut(goal)).dropFirst().joined(separator: " ")
+                guard let field = seen.focusedField, !field.secure, LockedListGate.isTextEntry(field),
+                      let (span, payload) = BrainHands.spoken(text, in: goal) else { return nil }
+                let type = Candidate(id: "local_dictation", snapshotId: seen.snapshotId, action: .typeText(text: payload),
+                                     payload: payload, expectedPostcondition: "field changed")
+                return await localStep(type, on: seen, span: span, tier: "local_shortcut", steps: ["Type"], mine, dry, mark)
+            }
+            guard !seen.truncated else { return nil }
+            let name = words.dropFirst().joined(separator: " ")
+            let hits = seen.elements.filter {
+                !$0.secure && !$0.isRecognisedText && ["button", "link", "tab", "menuitem"].contains($0.role.lowercased())
+                    && BrainHands.fold($0.text) == name
+            }
+            let menus = seen.menus.filter { BrainHands.fold($0.path.components(separatedBy: " › ").last ?? "") == name }
+            guard hits.count + menus.count == 1 else { return nil }
+            let candidate: Candidate
+            if let hit = hits.first, hit.hasTwin != true {
+                candidate = Candidate(id: "local_press", snapshotId: seen.snapshotId, action: .clickElement(elementId: hit.id),
+                                      targetElementId: hit.id, expectedPostcondition: "verified screen change", label: hit.text)
+            } else if let menu = menus.first {
+                candidate = Candidate(id: "local_menu", snapshotId: seen.snapshotId, action: .menuItem(id: menu.id, path: menu.path),
+                                      expectedPostcondition: "verified screen change", label: menu.path)
+            } else { return nil }
+            return await localStep(candidate, on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark)
+        }
         guard decider is EverydayDecider, RequestGuard.inspect(goal) == .proceed,
               !hasSecondCommand(goal), Questions.goalClauses(goal, preservingPIM: true).count == 1,
               goal.range(of: #"(?i)\b(what|who|which|why|where|when|how|write|draft|compose|reply|summari[sz]e|translate|likho|selected|highlighted|read|describe|explain|click|tap|fill|type|dictate)\b"#, options: .regularExpression) == nil,
@@ -1546,6 +1580,8 @@ extension TypedLoop {
     /// ran in this request. After a hand-over or a dropped connection, nothing is sent a second time in any other way.
     private func ranAlready(_ c: Candidate, on seen: Observation, before: Set<String>, again: Bool) -> Bool {
         let key = Self.liveKey(c, on: seen), sends = Self.sends(c, on: seen)
+        // BrainRun checks point distance and screen changes together.
+        if case .gesture(.point) = c.brainInput { return false }
         if c.repeatableKey { return false }
         if before.contains(key), !c.action.repeatable { return true }
         if dispatched.contains(key), sends || Self.final(c, on: seen) { return true }
