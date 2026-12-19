@@ -77,8 +77,8 @@ extension WayBack {
             }
             let source = redo ? entry.before : entry.after
             let current = Context(manual.value)
-            guard source.matches(current) else {
-                reasons.append("The window, field or manual input changed. I stopped there.")
+            guard source.matches(current, for: entry.reverse) else {
+                reasons.append("The window, tab or field changed. I stopped there.")
                 break
             }
             guard await runner.mark == mark, await apply(entry, redo: redo, current: current) else {

@@ -8,9 +8,9 @@ extension WayBack {
         let to = redo ? entry.after : entry.before
         let now = current ?? Context(manual.value)
         let pid = now.app.pid
-        guard from.matches(now), LiveInput.isAllowed(), !Task.isCancelled,
-              from.generation == manual.value, !Apps.keyboardIsOurs else { return false }
-        let enabled: @Sendable () -> Bool = { [manual, generation = from.generation] in
+        guard from.matches(now, for: entry.reverse), LiveInput.isAllowed(), !Task.isCancelled,
+              now.generation == manual.value, !Apps.keyboardIsOurs else { return false }
+        let enabled: @Sendable () -> Bool = { [manual, generation = now.generation] in
             LiveInput.isAllowed() && manual.value == generation && !Task.isCancelled
         }
         if case .setting(let old, let new) = entry.reverse {

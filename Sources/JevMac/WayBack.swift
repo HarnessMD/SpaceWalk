@@ -2,7 +2,7 @@ import AppKit
 import JevCore
 import Synchronization
 
-/// Owned by one panel session. Invalidate on manual input and whenever monitoring stops.
+/// Owned by one panel session. Detect input during an action and whenever monitoring stops.
 public final class ManualInput: Sendable {
     private let generation = Mutex(0)
     var value: Int { generation.withLock { $0 } }
@@ -90,11 +90,32 @@ public actor WayBack: ActionHistory {
             return title
         }
 
-        func matches(_ current: Context) -> Bool {
-            safe && current.safe && generation == current.generation && app.isSame(as: current.app)
-                && window == current.window && title == current.title && tab == current.tab
-                && tabCount == current.tabCount && page == current.page && field == current.field && transient == current.transient
+        func matches(_ current: Context, for reverse: Reverse) -> Bool {
+            guard safe, current.safe else { return false }
+            switch reverse {
+            case .setting, .minimize: return true // checked directly against the saved target
+            default: break
+            }
+            guard app.isSame(as: current.app), window == current.window,
+                  transient == current.transient else { return false }
+            switch reverse {
+            case .frame, .full, .activate: return true
+            default: break
+            }
+            guard tab == current.tab, page == current.page else { return false }
+            if Browser.isBrowser(app.bundleId), page == nil, title != current.title { return false }
+            switch reverse {
+            case .edit: return field != nil && field == current.field && WayBack.sameText(value, current.value)
+            case .quit, .closeWindow, .closeTab:
+                return title == current.title && tabCount == current.tabCount && field == current.field
+            case .reopen: return tabCount == current.tabCount
+            default: return true
+            }
         }
+    }
+
+    static func sameText(_ expected: Int?, _ actual: Int?) -> Bool {
+        expected != nil && expected == actual
     }
 
     enum Reverse {
