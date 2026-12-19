@@ -42,15 +42,15 @@ struct OpenAIWire: LiveWire {
     mutating func begin(_ turn: BrainTurn) -> [String] {
         var content: [[String: Any]] = [["type": "input_text", "text": turn.text]]
         if let voice = turn.voice, !voice.isEmpty { content.append(["type": "input_audio", "audio": voice.base64EncodedString()]) }
-        return (turn.picture.map { show($0) } ?? []) + [Self.message(content)] + create()
+        return (turn.picture.map { show($0) } ?? drop()) + [Self.message(content)] + create()
     }
 
     mutating func answer(_ results: [BrainResult]) -> [String] {
         guard !results.isEmpty else { return [] }
         return outputs(results) + (results.compactMap(\.picture).last.map { show($0) } ?? []) + create()
     }
-    /// The request is over, so no picture goes with it: the next one brings its own.
-    mutating func close(_ results: [BrainResult]) -> [String] { outputs(results) }
+    /// The request is over, and its picture goes too, so later requests do not carry it. The next one brings its own.
+    mutating func close(_ results: [BrainResult]) -> [String] { outputs(results) + drop() }
 
     private func outputs(_ results: [BrainResult]) -> [String] {
         results.map {
@@ -60,12 +60,17 @@ struct OpenAIWire: LiveWire {
         }
     }
 
+    private mutating func drop() -> [String] {
+        guard let old = shown else { return [] }
+        shown = nil
+        return [WireJSON.text(["type": "conversation.item.delete", "item_id": old, "event_id": Self.dropping + old])]
+    }
     private mutating func show(_ jpeg: Data) -> [String] {
+        let old = drop()
         pictures += 1
-        let id = "picture_\(pictures)", old = shown
+        let id = "picture_\(pictures)"
         shown = id
-        return (old.map { [WireJSON.text(["type": "conversation.item.delete", "item_id": $0, "event_id": Self.dropping + $0])] } ?? [])
-            + [WireJSON.text(["type": "conversation.item.create", "item": ["id": id, "type": "message", "role": "user", "content": [
+        return old + [WireJSON.text(["type": "conversation.item.create", "item": ["id": id, "type": "message", "role": "user", "content": [
                 ["type": "input_image", "image_url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]]] as [String: Any]])]
     }
     private static func message(_ content: [[String: Any]]) -> String {
