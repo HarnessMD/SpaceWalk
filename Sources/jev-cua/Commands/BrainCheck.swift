@@ -24,10 +24,10 @@ enum BrainCheck {
         let open = Mono.now()
         await brain.warm()
         let warmMs = (Mono.now() - open) * 1000
-        // Half a second of the room, then one second of "speech", then the key comes up.
-        for i in 0..<15 {
-            tape.add(Data(repeating: i < 5 ? 0 : 7, count: VoiceTape.rate / 10 * 2), loud: i >= 5, at: Mono.now() - Double(14 - i) * 0.1)
-        }
+        // Half a second of the room, then the key goes down for one and a half seconds. Only the hold may go out.
+        let down = Mono.now() - 1.5
+        tape.open(at: down)
+        for i in 0..<20 { tape.add(Data(repeating: 7, count: VoiceTape.rate / 10 * 2), loud: true, at: down + Double(i - 4) * 0.1) }
         let start = Mono.now(), timeline = RequestTimeline(origin: start, source: .hold)
         let request = Task { await RequestTimeline.$current.withValue(timeline) { await loop.start(words) } }
         if stop {
@@ -49,7 +49,8 @@ enum BrainCheck {
         func check(_ ok: Bool, _ what: String) { if !ok { wrongs.append(what) } }
         check(server.keyOK, "the key was not in its header")
         check(server.heardWords, "the words did not arrive")
-        check(server.voiceBytes >= VoiceTape.rate, "the voice did not arrive")
+        check(server.voiceBytes >= VoiceTape.rate * 2, "the voice did not arrive")
+        check(server.voiceBytes <= VoiceTape.rate * 3 * server.connections, "sound from before the key went down was sent")
         check(spend.dailySpendUSD > 0, "nothing was counted")
         if stop {
             check(end == .cancelled, "it was not cancelled")
@@ -70,7 +71,7 @@ enum BrainCheck {
         print("ok")
     }
 
-    private struct NoDecider: Decider {
+    struct NoDecider: Decider {
         let name = "none"
         let capabilities = DeciderCapabilities(nativeMultiQuestion: false, acceptsImages: false, hosted: false)
         func decide(_ batch: DecisionBatch) async throws -> StepDecisions { throw DeciderError.unavailable("brain-check") }
@@ -117,18 +118,22 @@ enum BrainCheck {
 }
 
 /// The provider's side of the socket: it waits for the set-up, the words and each result, and plays two steps.
-private final class FakeModel: Sendable {
+final class FakeModel: Sendable {
     private struct State {
         var step = 0, connections = 0, callsSent = 0, voiceBytes = 0
         var keyOK = false, heardWords = false, seen: [String] = [], contents = 0
         var peers: [NWConnection] = []
+        var script: [[Call]] = []
     }
     private let state = Mutex(State())
     private let openAI: Bool, together: Bool, drop: Bool, slow: Bool, wrong: Bool
+    /// What to play for the words of each request, in place of the one request of `brain-check`.
+    private let scripts: [String: [[Call]]]
     private let queue = DispatchQueue(label: "fake-model")
     private let listener = Mutex<NWListener?>(nil)
 
-    init(openAI: Bool, together: Bool, drop: Bool, slow: Bool, wrong: Bool) {
+    init(openAI: Bool, together: Bool, drop: Bool, slow: Bool, wrong: Bool, scripts: [String: [[Call]]] = [:]) {
+        self.scripts = scripts
         self.openAI = openAI; self.together = together; self.drop = drop; self.slow = slow; self.wrong = wrong
     }
     var seen: [String] { state.withLock { $0.seen } }
@@ -189,7 +194,10 @@ private final class FakeModel: Sendable {
 
     private func heard(_ text: String) {
         let done = text.contains("already_done") && text.contains("Add item")
+        // Earlier requests may stand in front of it.
+        let mine = scripts.first { text.contains("\"person_said\":\"\($0.key)\",\"screen\"") }?.value
         state.withLock { s in
+            if let mine { s.script = mine; s.step = 0; s.heardWords = true }
             if text.contains(BrainCheck.words) { s.heardWords = true }
             if done { s.step = 1 }
         }
@@ -202,12 +210,16 @@ private final class FakeModel: Sendable {
         return !cut
     }
 
-    private typealias Call = (name: String, args: [String: Any])
+    struct Call: Sendable {
+        let name: String, args: [String: String]
+        init(_ name: String, _ args: [String: String]) { self.name = name; self.args = args }
+    }
     private var batch: [Call] {
-        let step = state.withLock { $0.step }
-        if wrong { return [("click", ["name": ["Save", "Export", "Archive", "Print"][min(step, 3)]])] }
-        let click: Call = ("click", ["name": "Add item"]), type: Call = ("type_text", ["text": "Buy milk"])
-        let end: Call = ("finish", ["outcome": "done", "say": "Added buy milk."])
+        let (step, mine) = state.withLock { ($0.step, $0.script) }
+        if !mine.isEmpty { return mine[min(step, mine.count - 1)] }
+        if wrong { return [Call("click", ["name": ["Save", "Export", "Archive", "Print"][min(step, 3)]])] }
+        let click = Call("click", ["name": "Add item"]), type = Call("type_text", ["text": "Buy milk"])
+        let end = Call("finish", ["outcome": "done", "say": "Added buy milk."])
         let script = together ? [[click, type], [end]] : [[click], [type], [end]]
         return script[min(step, script.count - 1)]
     }

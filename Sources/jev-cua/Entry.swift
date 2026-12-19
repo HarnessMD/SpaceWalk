@@ -62,6 +62,7 @@ enum Entry {
                 case "picker-score": try await PickerScore.run(args)
                 case "live-bench": try await LiveBench.run(args)
                 case "brain-check": try await BrainCheck.run(args)
+                case "brain-trial": try await BrainTrial.run(args)
                 default:
                     print(Usage.text)
                     throw UsageError("unknown command: \(args.command ?? "")")
