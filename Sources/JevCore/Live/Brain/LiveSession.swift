@@ -432,7 +432,7 @@ public actor LiveSession: LiveBrain {
         guess.audioOut = 150; guess.textOut = 150
         let usd = prices.cost(guess)
         reserved = nil
-        guard let day = await costs.reserveLive(usd: usd, vision: picture) else {
+        guard let day = await costs.reserveLive(usd: usd, picture: Double(guess.imageIn) * prices.imageIn / 1_000_000) else {
             hangUp(.budget)
             throw BrainFailure.budget
         }
