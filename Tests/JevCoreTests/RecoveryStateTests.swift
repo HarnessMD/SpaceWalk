@@ -17,7 +17,7 @@ struct RecoveryStateTests {
                                    (.carryOn, ["carry on", "aage badho"])] {
             for phrase in phrases {
                 #expect(RecoveryCommand.parse(phrase) == command)
-                #expect(SpokenCommand.request(in: phrase) != nil)
+                #expect(SpokenCommand.request(in: phrase, recentRequest: true) != nil)
                 #expect(RecoveryCommand.parse("type " + phrase) == nil)
             }
         }
@@ -58,5 +58,24 @@ struct RecoveryStateTests {
         state.finish(.cancelled)
         #expect(state.take(.carryOn) == "scroll down")
         #expect(state.take(.carryOn) == nil)
+    }
+}
+
+extension RecoveryStateTests {
+    @Test func handsFreeFollowUps() {
+        #expect(!ActionRunner.acceptsFollowUp(open: 0, ended: nil, now: 0))
+        #expect(ActionRunner.acceptsFollowUp(open: 1, ended: nil, now: 100))
+        #expect(ActionRunner.acceptsFollowUp(open: 0, ended: 1, now: 11))
+        #expect(!ActionRunner.acceptsFollowUp(open: 0, ended: 1, now: 11.01))
+        for phrase in ["that's wrong", "put it back", "take that back", "no not that", "back", "close",
+                       "more", "try again", "carry on", "show that again", "please close that"] {
+            #expect(SpokenCommand.request(in: phrase) == nil)
+            #expect(SpokenCommand.request(in: phrase, recentRequest: true) != nil)
+            #expect(SpokenCommand.request(in: "SpaceWalk " + phrase) == phrase)
+            #expect(SpokenCommand.request(in: phrase + " SpaceWalk") != nil)
+        }
+        for phrase in ["undo", "redo", "go back", "stop"] {
+            #expect(SpokenCommand.request(in: phrase) == phrase)
+        }
     }
 }

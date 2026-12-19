@@ -244,6 +244,10 @@ enum Run {
                 }
             },
             apps: args.flag("panel") ? InstalledApps.entries() : [],
+            acceptsFollowUp: {
+                guard let runner = await MainActor.run(body: { typedRef.value?.panel.host.runner }) else { return false }
+                return await runner.acceptsFollowUp
+            },
             onRequest: args.flag("panel") ? toLive : nil,
             onMute: { Task { @MainActor in handsFreeRef.value?.setMuted(true) } },
             needsName: {

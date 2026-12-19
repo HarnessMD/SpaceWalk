@@ -277,8 +277,22 @@ public actor ActionRunner {
         if pinnedApp == nil { targetApp = pid }
     }
 
+    private var lastRequestEnd: Double?
+
+    public var acceptsFollowUp: Bool {
+        Self.acceptsFollowUp(open: openTasks, ended: lastRequestEnd, now: now())
+    }
+
+    static func acceptsFollowUp(open: Int, ended: Double?, now: Double) -> Bool {
+        open > 0 || ended.map { (0...10).contains(now - $0) } == true
+    }
+
     /// The request has ended: done, failed, stopped or replaced by a fresh one.
-    public func taskEnded() { openTasks = max(0, openTasks - 1) }
+    public func taskEnded() {
+        guard openTasks > 0 else { return }
+        openTasks -= 1
+        if openTasks == 0 { lastRequestEnd = now() }
+    }
 
     /// Why `enqueue` refused steps: paused, stopped, or decided before a takeover or stop that the
     /// user has resumed from since.

@@ -27,6 +27,7 @@ public final class VoiceLoop: @unchecked Sendable {
     private let session: CommandSession
     private let onRequest: (@Sendable (String) -> Void)?
     private let onMute: (@Sendable () -> Void)?
+    private let acceptsFollowUp: @Sendable () async -> Bool
     private let needsName: (@Sendable () async -> Bool)?
     private let onNo: (@Sendable () -> Void)?
     private let onStatus: @Sendable (Status) -> Void
@@ -88,11 +89,13 @@ public final class VoiceLoop: @unchecked Sendable {
     public init(provider: any SpeechProvider, audio: AudioInput, session: CommandSession, loudThreshold: Float = 0.015,
                 utteranceGapMs: Int = 1500, tickMs: Int = 100, onStatus: @escaping @Sendable (Status) -> Void = { _ in },
                 apps: [Config.AppEntry] = [],
+                acceptsFollowUp: @escaping @Sendable () async -> Bool = { false },
                 onRequest: (@Sendable (String) -> Void)? = nil, onMute: (@Sendable () -> Void)? = nil, needsName: (@Sendable () async -> Bool)? = nil,
                 onNo: (@Sendable () -> Void)? = nil) {
         self.apps = apps
         self.provider = provider; self.audio = audio; self.session = session
         self.loudThreshold = loudThreshold; self.tickMs = tickMs
+        self.acceptsFollowUp = acceptsFollowUp
         self.onRequest = onRequest; self.onMute = onMute; self.needsName = needsName; self.onNo = onNo; self.onStatus = onStatus
         self.state = OSAllocatedUnfairLock(uncheckedState: State(assembler: UtteranceAssembler(gapMs: utteranceGapMs)))
         audio.onlyWhile { [state] in state.withLockUnchecked { !$0.paused } }
@@ -379,7 +382,12 @@ public final class VoiceLoop: @unchecked Sendable {
         }
         guard !inactive, !phrase.text.isEmpty else { return }
         let ordinary = phrase.quietMs(now: now) >= Self.phraseQuietMs
-        let request = SpokenCommand.request(in: phrase.text)
+        var request = SpokenCommand.request(in: phrase.text)
+        if request == nil, ordinary, phrase.allFinal,
+           let candidate = SpokenCommand.request(in: phrase.text, recentRequest: true),
+           await acceptsFollowUp() {
+            request = candidate
+        }
         guard ordinary || (!restored && now - (sound ?? phrase.lastChangeAt) >= 0.3) else { return }
         let fast = ordinary ? nil : request.flatMap { SpokenCommand.earlyAction($0, apps: apps) }
         // A final chunk preceding the latest speech may still have a tail in the recognizer.
