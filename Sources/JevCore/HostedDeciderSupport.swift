@@ -286,6 +286,23 @@ public actor HostedCostTracker {
         dailySpendUSD += actual - reserved
     }
 
+    /// One turn of the live brain. The reservation stays if its usage never arrives.
+    func reserveLive(usd: Double, vision: Bool) -> String? {
+        rolloverIfNeeded()
+        guard usd > 0, dailySpendUSD + usd <= Double(dailyCapCents) / 100, !vision || visionSpendUSD + usd <= 1 else { return nil }
+        dailySpendUSD += usd
+        if vision { visionSpendUSD += usd }
+        callCount += 1
+        return currentDayUTC
+    }
+
+    /// Usage that no reservation covers is added in full.
+    func settleLive(day: String?, reserved: Double, actual: Double) {
+        rolloverIfNeeded()
+        guard actual.isFinite, actual >= 0, day == nil || day == currentDayUTC else { return }
+        dailySpendUSD += actual - reserved
+    }
+
     public func snapshot() -> HostedCostSnapshot {
         rolloverIfNeeded()
         let cap = Double(dailyCapCents) / 100.0

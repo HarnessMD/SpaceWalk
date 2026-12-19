@@ -3,7 +3,10 @@ import Foundation
 public struct HardModels: Codable, Sendable {
     public struct Pair: Codable, Sendable {
         public var hard, escalation: String
+        /// The live brain's model. Nil in a table saved before there was one.
+        public var live: String?
     }
+    static let liveGemini = "gemini-4-live", liveOpenAI = "gpt-realtime-2.1"
     public var openAI, gemini: Pair
     public static let overrides = "hard.models"
     public static let vision = "hard.vision"
@@ -20,7 +23,7 @@ public struct HardModels: Codable, Sendable {
     }
 
     public var valid: Bool {
-        [openAI.hard, openAI.escalation, gemini.hard, gemini.escalation].allSatisfy {
+        ([openAI.hard, openAI.escalation, gemini.hard, gemini.escalation] + [openAI.live, gemini.live].compactMap(\.self)).allSatisfy {
             $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"#, options: .regularExpression) != nil
         }
     }
@@ -100,6 +103,9 @@ public actor HardPlanner {
     let front: Front
     let capture: Capture
     let context: ContextStore
+    /// Takes the request first when its setting is on. This planner is what is left without it.
+    public nonisolated let brain: (any LiveBrain)?
+    nonisolated let tape: VoiceTape?
     private let store: any CredentialStoring
     private let costs: HostedCostTracker
     private let preferred: @Sendable () async -> DeciderBackendID
@@ -110,21 +116,21 @@ public actor HardPlanner {
 
     public init(store: any CredentialStoring, costs: HostedCostTracker, context: ContextStore,
                 preferred: @escaping @Sendable () async -> DeciderBackendID, front: @escaping Front,
-                capture: @escaping Capture) {
+                capture: @escaping Capture, brain: (any LiveBrain)? = nil, tape: VoiceTape? = nil) {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpShouldSetCookies = false
         config.timeoutIntervalForResource = 10
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        self.init(store: store, costs: costs, context: context, preferred: preferred, front: front, capture: capture,
+        self.init(store: store, costs: costs, context: context, preferred: preferred, front: front, capture: capture, brain: brain, tape: tape,
                   send: { try await session.data(for: $0) })
     }
 
     init(store: any CredentialStoring, costs: HostedCostTracker, context: ContextStore,
          preferred: @escaping @Sendable () async -> DeciderBackendID, front: @escaping Front,
-         capture: @escaping Capture, send: @escaping Transport) {
+         capture: @escaping Capture, brain: (any LiveBrain)? = nil, tape: VoiceTape? = nil, send: @escaping Transport) {
         self.store = store; self.costs = costs; self.context = context
-        self.preferred = preferred; self.front = front; self.capture = capture
+        self.preferred = preferred; self.front = front; self.capture = capture; self.brain = brain; self.tape = tape
         self.send = send
     }
 
