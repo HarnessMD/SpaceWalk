@@ -1444,10 +1444,15 @@ extension TypedLoop {
             case "escape", "esc", "escape key": .pressEscape
             default: nil
             }
-            if let key {
-                return await localStep(Candidate(id: "local_key", snapshotId: seen.snapshotId, action: key, expectedPostcondition: "the screen changed"),
-                                       on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark)
+            var press = key.map { Candidate(id: "local_key", snapshotId: seen.snapshotId, action: $0, expectedPostcondition: "the screen changed") }
+            // "press space", "press page down": the keys the live model can press too.
+            let named = name.replacingOccurrences(of: " ", with: "_")
+            if press == nil, let combo = BrainHands.shortcuts[named == "space_bar" ? "space" : named] {
+                press = Candidate(id: "local_key", snapshotId: seen.snapshotId, action: .menuItem(id: "shortcut", path: named),
+                                  expectedPostcondition: "the screen changed")
+                press?.brainInput = .shortcut(combo)
             }
+            if let press { return await localStep(press, on: seen, tier: "local_shortcut", steps: ["Press"], mine, dry, mark) }
         }
         guard decider is EverydayDecider, RequestGuard.inspect(goal) == .proceed,
               !hasSecondCommand(goal), Questions.goalClauses(goal, preservingPIM: true).count == 1,
